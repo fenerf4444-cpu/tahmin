@@ -1,0 +1,8 @@
+{
+  "name": "GanyanRadar",
+  "description": "GanyanRadar — Akıllı TJK yarış programı, olasılık analizi, Altılı şablonları ve 3D yarış simülasyonu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

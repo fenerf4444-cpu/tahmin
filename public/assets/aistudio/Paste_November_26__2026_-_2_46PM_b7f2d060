@@ -1,0 +1,2292 @@
+
+
+Yapıştırılan metin(4).txt
+Belge
+bu verileri ve bunun uzerine kurulan alagoritmayı incele ve daha yuksek kalitede  hesaplama doğru tahmin alaogoritması geliştir ayrıca daha ahangi verileri alabilirsek onun ya veri noktasında caresini bul yada oneride bulun .. cok gelişmiş olsun
+TJK RACE INTELLIGENCE 2.0 — Gelişmiş Yarış Tahmin ve Öğrenme Motoru
+Yüklediğin Master Prompt'u baştan sona inceledim. Mevcut sistem; TJK yarış programı, AGF, ganyan, safkan geçmişi, idman dereceleri, handikap, ortak koşular, pist koşulları ve 3D simülasyon açısından kapsamlı bir altyapıya sahip.
+
+Ancak mevcut algoritma ağırlıklı olarak önceden belirlenmiş katsayılara, sabit bonuslara ve cezalara dayanan bir puanlama sistemi. Henüz gerçek anlamda olasılık hesaplayan, hatalarından öğrenen ve tahminlerinin güvenilirliğini ölçen bir istatistiksel tahmin motoru değil.
+
+Ben bu sistemi üç temel soruya cevap verecek şekilde yeniden tasarlardım:
+
+Bu atın bugünkü rakipleri karşısındaki gerçek performans kapasitesi nedir?
+
+Yarışın temposu, mesafesi, pisti, kilosu ve rakipleri değiştiğinde bu kapasite nasıl etkilenir?
+
+Modelin hesapladığı kazanma olasılığı ne kadar güvenilirdir?
+
+Hedef yalnızca favoriyi bulmak değil; formu yükselen atları, yanıltıcı geçmiş performansları, gözden kaçan rakipleri ve yarışın gidişatına göre avantaj kazanabilecek safkanları bilimsel yöntemlerle tespit etmek olmalı.
+
+1. Mevcut algoritmadaki kritik problemler
+Mevcut yöntem
+
+Tespit ettiğim problem
+
+AGF ağırlığı %24
+
+Modelin piyasa favorilerini tekrar etmesine neden olabilir.
+
+10 günlük kalibrasyon
+
+Öğrenme için çok kısa; geçici tesadüflere aşırı uyum riski var.
+
+Hash ile koşu stili belirleme
+
+Bilimsel dayanağı yok. Safkanın kimliğinden koşu karakteri üretilemez.
+
+5–99 arası puanlama
+
+90 puan, %90 kazanma olasılığı anlamına gelmiyor.
+
+Sabit pist ve mesafe katsayıları
+
+Hipodrom, at ırkı, mesafe ve pist koşullarındaki farklılıkları yeterince karşılamıyor.
+
+AGF1–AGF2 karşılaştırması
+
+Farklı bahis havuzlarının karşılaştırılması, tek başına akıllı para hareketi değildir.
+
+HP/kg oranı
+
+Handikap puanı ve taşınan kilo arasındaki karmaşık ilişkiyi fazla basitleştiriyor.
+
+18 sinyalli sürpriz motoru
+
+Birbiriyle ilişkili sinyaller aynı avantajı birkaç defa puanlayabilir.
+
+Son 3 koşunun derin analizi
+
+Safkanın performans döngüsünü ve uzun vadeli kapasitesini kaçırabilir.
+
+Simülasyonda ±%20 rastgele şans
+
+Gerçek performans değişkenliğine dayanmıyor.
+
+İlk dört isabetine dayalı optimizasyon
+
+Kazanma olasılıklarının doğruluğunu ve kalibrasyonunu ölçmüyor.
+
+Özellikle hash ile koşu stili belirleme, sabit pist dönüşüm katsayıları ve sadece 10 günlük öğrenme yöntemleri değiştirilmesi gereken öncelikli alanlar.
+
+2. Yeni nesil tahmin motorunun mimarisi
+Tek bir ağırlıklı puanlama algoritması yerine birbirini denetleyen bağımsız matematiksel modeller kullanılmalı.
+
+TJK + Harici Veri Kaynakları
+
+Geçmiş yarışlar · İdman · Kronometrik veriler · Hava · Soy ağacı
+Veri doğrulama ve tarihsel veri deposu
+
+Eksik veri kontrolü · Zaman damgası · Normalizasyon
+01
+Dinamik güç modeli
+
+Bayesian Rating / Kalman
+02
+Performans modeli
+
+Speed & Class Figures
+03
+Makine öğrenmesi
+
+CatBoost / Ranking
+04
+Tempo modeli
+
+Pace & Sectional Analysis
+05
+Form ve kondisyon
+
+Fitness / Fatigue Model
+06
+Piyasa modeli
+
+AGF / Ganyan analizi
+Adaptive Ensemble Engine
+
+Modellerin güvenilirliğe göre birleştirilmesi
+50.000 senaryoya kadar Monte Carlo simülasyonu
+
+Tempo · Start · Kondisyon · Rakip etkileşimleri
+Kalibre edilmiş yarış tahmini
+
+Kazanma olasılığı · İlk 3/4 · Belirsizlik · Beklenen derece
+Resmi sonuç → Hata analizi → Model güncelleme
+
+Bu mimaride hiçbir model tek başına yarış sonucunu belirlemeyecek. Ağırlıklar geçmiş yarışlardaki doğrulanmış performansa göre öğrenilecek.
+
+At yarışları üzerine yapılan akademik çalışmalarda koşullu lojistik regresyon, yarış içindeki safkanların birbirleriyle bağlantısını koruduğu için önemli bir tahmin yaklaşımı olarak kullanılıyor. Düzenlileştirilmiş modeller ve daha uzun dönemli veriyle eğitim de araştırılmış durumda. 
+
+ubplj.org
++1
+
+3. Alabileceğimiz yeni veriler ve veri kaynakları
+Araştırmada özellikle önemli üç veri kaynağı tespit ettim: TJK Kronometrik Sonuçlar, Komiser Raporları ve CSV Sonuç Arşivleri. TJK'nın resmi sonuç sayfalarında bu üç kaynağa da bağlantılar bulunuyor. Mevcut promptunda bunlar bağımsız birer veri sağlayıcısı olarak tanımlanmamış. 
+
+tjk.org
++2
+
+Yeni veri
+
+Önerilen önem
+
+Kullanım amacı
+
+Kronometrik ara dereceler
+
+Çok yüksek
+
+Gerçek koşu karakteri ve hızlanma
+
+Yarış komiser raporları
+
+Çok yüksek
+
+Engellenme, geç çıkış ve anormal performans
+
+Uzun dönemli yarış arşivi
+
+Çok yüksek
+
+Makine öğrenmesi
+
+Hipodrom günlük pist hızı
+
+Çok yüksek
+
+Yanıltıcı dereceleri düzeltme
+
+Rakiplerin geçmiş güç değerleri
+
+Çok yüksek
+
+Yarışın gerçek zorluğu
+
+Jokey–at performansı
+
+Yüksek
+
+Biniş uyumu
+
+Antrenörün güncel performansı
+
+Yüksek
+
+Eküri kondisyon eğilimi
+
+İdman gelişim grafiği
+
+Yüksek
+
+Form artışı ve düşüşü
+
+Soy ağacı ve kardeş performansı
+
+Yüksek
+
+Tecrübesiz safkan tahmini
+
+Geçmiş hava ve yağış
+
+Yüksek
+
+Pist koşulu tahmini
+
+Yarış videosu analizi
+
+Potansiyel olarak çok yüksek
+
+Trafik, tempo, dış kulvar kaybı
+
+Atın seyahat geçmişi
+
+Orta
+
+Şehir değişikliği etkisi
+
+Kulvar–mesafe–hipodrom ilişkisi
+
+Yüksek
+
+Gerçek start avantajı
+
+Pist geometrisi
+
+Yüksek
+
+Viraj ve dış kulvar kaybı
+
+Aynı havuzun zamana bağlı AGF değişimi
+
+Yüksek
+
+Piyasa hareketi
+
+Deklare ve ekipman değişiklikleri
+
+Yüksek
+
+Yarış öncesi koşul değişiklikleri
+
+Safkanın gerçek vücut ağırlığı
+
+Araştırılmalı
+
+Taşınan kilo/vücut ağırlığı ilişkisi
+
+Buradaki önem dereceleri başlangıç önerilerimdir. Her veri ailesinin gerçekten ne kadar katkı sağladığı geriye dönük testlerle ölçülmeli.
+
+3.1. Yeni veri sağlayıcılarının bağlantıları
+Kaynak
+
+Bağlantı
+
+TJK resmi sorgulamalar ve istatistikler
+
+TJK Site Haritası
+
+CSV, kronometrik sonuçlar ve komiser raporları
+
+Örnek resmi sonuç sayfası
+
+Yarış deklareleri
+
+TJK Deklareler
+
+Cezalı jokey ve olay bilgileri
+
+TJK Cezalı Jokey Sorgulama
+
+Geçmiş meteorolojik veriler
+
+Open-Meteo Historical API
+
+Geçmiş hava tahminleri
+
+Open-Meteo Historical Forecast
+
+Makine öğrenmesi
+
+CatBoost
+
+Olasılık kalibrasyonu
+
+Scikit-learn
+
+TJK'nın site haritasında ayrıca aygır, kısrak babası, yetiştirici, antrenör, at ve handikap istatistiklerine yönelik sorgulamalar bulunuyor. 
+
+tjk.org
++1
+
+TJK'nın bazı sayfaları otomatik erişim kısıtlaması uyguladığı için yeni uç noktaların tamamını doğrudan test edemedim. Bu nedenle uygulama, resmi sayfalarda bulunan gerçek bağlantıları keşfetmeli; tahmini URL uydurmamalı. Otomatik veri erişim izni ve kullanım koşulları da kontrol edilmeli.
+
+4. Akıllı safkan performans profili — Horse DNA Engine
+Her safkanın sadece son altı koşusuna değil, kariyerinin tamamına bakılarak sürekli güncellenen dijital performans profili oluşturulmalı.
+
+It's Mehmas' world - two new 2yo stakes winners on Super Saturday
+Horse DNA Profile
+Örnek safkan profili — temsili değerler
+Dinamik güç derecesi: 87,4 / 100
+
+
+Maksimum hız
+
+89/100
+
+Son 600 hızlanma kapasitesi
+
+94/100
+
+Pist adaptasyonu
+
+93/100
+
+Güncel kondisyon
+
+85/100
+
+Start güvenilirliği
+
+62/100
+
+Dayanıklılık
+
+74/100
+
+Safkanın profili değişmez özellikler ve zamana bağlı değişkenler olarak ikiye ayrılmalı.
+
+Uzun vadeli özellikler
+
+Dinamik özellikler
+
+Genetik kapasite
+
+Güncel form
+
+İdeal mesafe
+
+Kondisyon
+
+Pist yatkınlığı
+
+Yorgunluk
+
+Doğal koşu karakteri
+
+İdman gelişimi
+
+Maksimum hız kapasitesi
+
+Son yarıştan toparlanma
+
+Dayanıklılık
+
+Start güvenilirliği
+
+Mesafe esnekliği
+
+Jokey ve ekipman uyumu
+
+Böylelikle geçmişte çok başarılı olan ama formdan düşmüş bir at ile henüz gerçek kapasitesini gösterememiş, gelişmekte olan bir at birbirinden ayrılabilir.
+
+5. Gerçek hız figürü — Advanced Speed Figure
+Mevcut algoritmada dereceler sabit saniye katsayılarıyla düzeltiliyor. Bu yöntemi tamamen değiştirmek gerekiyor.
+
+5.1. Türkiye pist referans veri tabanı
+Her hipodrom için aşağıdaki kombinasyonların geçmiş derece dağılımı öğrenilmeli:
+
+Hipodrom ve pist türü
+
+Mesafe ve pist ağırlığı
+
+İngiliz veya Arap safkanı
+
+Yaş ve cinsiyet kategorisi
+
+Yarış sınıfı ve rakiplerin seviyesi
+
+Taşınan kilo
+
+Mevsim ve hava koşulları
+
+Pistteki günlük hız değişimi
+
+Örneğin Ankara 1400 metre kum ile İstanbul 1400 metre kum aynı performans standardına sahip kabul edilmemeli.
+
+5.2. Düzeltilmiş performans formülü
+S
+F
+i
+=
+100
++
+10
+(
+T
+^
+i
+−
+T
+i
+σ
+i
+)
+SF 
+i
+​
+ =100+10( 
+σ 
+i
+​
+ 
+T
+^
+  
+i
+​
+ −T 
+i
+​
+ 
+​
+ )
+Burada:
+
+S
+F
+i
+SF 
+i
+​
+ : Safkanın hız figürü.
+
+T
+^
+i
+T
+^
+  
+i
+​
+ : İlgili koşullar altında modelin beklediği referans derece.
+
+T
+i
+T 
+i
+​
+ : Safkanın gerçekleşen derecesi.
+
+σ
+i
+σ 
+i
+​
+ : Benzer koşuların derece değişkenliği.
+
+Referans dereceyi hesaplayan model:
+
+T
+^
+i
+=
+f
+(
+D
+,
+H
+,
+S
+,
+C
+,
+W
+,
+A
+,
+B
+,
+V
+)
+T
+^
+  
+i
+​
+ =f(D,H,S,C,W,A,B,V)
+Mesafe, hipodrom, zemin, sınıf, kilo, yaş, ırk ve günlük pist varyantı beraber değerlendirilir.
+
+5.3. Günlük pist varyantı — Track Variant
+Aynı hipodromda pist bazı günler normalden hızlı, bazı günler normalden yavaş olabilir.
+
+Aynı gün içerisinde pist hızının değişimi
+
+Temsili veriler — beklenen dereceye göre fark (saniye)
+-0,65 sn
+0 sn
+0,65 sn
+1,3 sn
+1,95 sn
+1. koşu
+2. koşu
+3. koşu
+4. koşu
+5. koşu
+6. koşu
+7. koşu
+8. koşu
+1. koşu: Pist hız farkı -0,3 sn
+2. koşu: Pist hız farkı -0,1 sn
+3. koşu: Pist hız farkı 0,2 sn
+4. koşu: Pist hız farkı 0,6 sn
+5. koşu: Pist hız farkı 0,9 sn
+6. koşu: Pist hız farkı 1,2 sn
+7. koşu: Pist hız farkı 1,5 sn
+8. koşu: Pist hız farkı 1,7 sn
+Yağış, pist bakımı ve yüzey değişiklikleri ilerleyen koşuları etkileyebilir.
+Sistem tamamlanan yarışların beklenen ve gerçekleşen derece farklarını analiz ederek, aynı gün henüz koşulmamış yarışların pist varyantını güncellemeli.
+
+Burada önemli ayrıntı, ilk koşunun tahmini yapılırken daha sonra koşulacak yarışların sonuçlarının kullanılamamasıdır.
+
+5.4. Safkanın gelişim eğrisi
+Sadece en iyi derece değil, performansın gelişim yönü de değerlendirilmelidir.
+
+Gizli form yükselişi tespiti
+
+Temsili iki safkanın düzeltilmiş hız figürleri
+
+Safkan A
+
+Safkan B
+70
+77
+84
+91
+98
+6 önce
+5 önce
+4 önce
+3 önce
+2 önce
+Son koşu
+6 önce: Safkan A 72, Safkan B 96
+5 önce: Safkan A 75, Safkan B 94
+4 önce: Safkan A 81, Safkan B 90
+3 önce: Safkan A 84, Safkan B 87
+2 önce: Safkan A 90, Safkan B 84
+Son koşu: Safkan A 95, Safkan B 79
+Safkan A: Kapasitesi yükseliyor.
+
+Safkan B: Geçmişte daha güçlü olmasına rağmen güncel performansı geriliyor.
+
+Model son performansın yanı sıra son 3, 5 ve 10 koşuluk eğimi, değişkenliği, toparlanmayı ve geçmiş kapasiteden uzaklaşmayı hesaplamalı.
+
+6. Rakip kalitesi — Dynamic Class & Strength Rating
+Bir atın kaçıncı olduğu kadar, hangi atlarla koştuğu da önemlidir.
+
+Zayıf bir maiden yarışında birinci olan bir safkan, güçlü bir KV yarışında beşinci olan bir safkandan mutlaka daha iyi değildir.
+
+Bu nedenle her safkan için dinamik bir güç derecesi ve bu derecenin belirsizliği tutulmalı.
+
+Başlangıçta Bayesian Rating, Glicko benzeri veya Bradley–Terry tabanlı bir model uygulanabilir.
+
+P
+(
+i
+>
+j
+)
+=
+1
+1
++
+e
+−
+(
+R
+i
+−
+R
+j
+)
+/
+s
+P(i>j)= 
+1+e 
+−(R 
+i
+​
+ −R 
+j
+​
+ )/s
+ 
+1
+​
+ 
+R
+i
+R 
+i
+​
+ : Birinci safkanın dinamik güç değeri.
+
+R
+j
+R 
+j
+​
+ : Rakibin güç değeri.
+
+s
+s: Geçmiş veriden öğrenilen ölçek.
+
+Her yarış sonrasında safkanın güç derecesi;
+
+Rakiplerin yarış öncesi güçleri,
+
+Beklenen sıralaması,
+
+Gerçekleşen sıralaması,
+
+Derece ve fark bilgisi,
+
+Pist ve mesafe uyumu,
+
+Performansı etkileyen belgelenmiş yarış olayları
+
+üzerinden güncellenir.
+
+Dolaylı ortak koşu analizi
+Mevcut H2H algoritmasını bir rakip ağına dönüştürmek gerekiyor.
+
+
+A ve D daha önce hiç karşılaşmamış olsa bile ortak rakipleri üzerinden göreceli güç tahmini yapılabilir. Ancak bu bağlantılar kesin üstünlük olarak kabul edilmemeli; yarış koşulları ve aradan geçen süre hesaba katılmalıdır.
+
+7. Kronometrik yarış zekâsı — Pace Intelligence
+Bence mevcut uygulamanın en fazla gelişebileceği alanlardan biri burası.
+
+Atların numarasından, hash değerinden veya start kulvarından koşu karakteri üretme tamamen kaldırılmalı.
+
+Gerçek koşu karakterleri
+Temsili yarış boyunca hız profilleri
+
+Kaçak
+
+Takipçi
+
+Sprinter
+52
+56
+60
+64
+68
+%10
+%25
+%40
+%60
+%80
+%100
+%10: Kaçak 61, Takipçi 57, Sprinter 54
+%25: Kaçak 63, Takipçi 59, Sprinter 55
+%40: Kaçak 61, Takipçi 60, Sprinter 56
+%60: Kaçak 59, Takipçi 60, Sprinter 58
+%80: Kaçak 57, Takipçi 62, Sprinter 63
+%100: Kaçak 54, Takipçi 60, Sprinter 65
+Hız birimi: km/sa. Gerçek safkanlara ait ölçüm değildir.
+Koşu karakteri
+
+Özellik
+
+Front Runner
+
+Lider gitmeyi tercih eden
+
+Early Presser
+
+Liderin hemen arkasında baskı kuran
+
+Stalker
+
+Ön grubu kontrollü takip eden
+
+Midfield
+
+Orta grupta bekleyen
+
+Deep Closer
+
+Gerilerden kuvvetli gelen
+
+Sustained Runner
+
+Uzun süre yüksek tempo koruyan
+
+Adaptive Runner
+
+Yarışa göre koşu tarzını değiştiren
+
+Her at tek bir kategoriye zorlanmamalı. Örneğin bir safkan %60 takipçi, %25 lider ve %15 bekleme karakterine sahip olabilir.
+
+Kronometrik veri üzerinden hesaplanacak özellikler
+Özellik
+
+Hesaplanacak değer
+
+Early Pace
+
+İlk bölüm temposu
+
+Middle Pace
+
+Yarış ortası hız koruma
+
+Late Pace
+
+Son bölüm temposu
+
+Acceleration
+
+Hızlanma kapasitesi
+
+Deceleration
+
+Yarış sonunda hız kaybı
+
+Sustained Speed
+
+Uzun süreli hız koruma
+
+Finishing Speed %
+
+Son bölüm hızının genel hıza oranı
+
+Pace Pressure
+
+Önde gitmek isteyen rakiplerin yarattığı baskı
+
+Son bölüm hız yüzdesi:
+
+F
+S
+%
+=
+D
+s
+/
+T
+s
+D
+/
+T
+×
+100
+FS%= 
+D/T
+D 
+s
+​
+ /T 
+s
+​
+ 
+​
+ ×100
+Bu değer tek başına kalite göstergesi değildir; düşük tempolu yarışlarda son bölümün hızlı olması yanıltıcı olabilir.
+
+Önemli veri problemi: TJK'dan alınan SON800 değerinin yarışa mı yoksa her bir safkana mı ait olduğu doğrulanmalı. Yarış genelindeki son 800 derecesi bütün atlara bireysel dereceymiş gibi yazılmamalı.
+
+Kronometrik sonuçlar safkan bazında yeterli veri sağlamıyorsa, izinli yarış videolarından konum takibi veya manuel işaretleme altyapısı kullanılabilir. İkisi de yoksa koşu karakteri bilinmiyor olarak bırakılmalıdır.
+
+8. İdman ve kondisyon — Fitness–Fatigue Engine
+İdman analizi sadece 400 veya 600 metreyi kaç saniyede geçtiğine dayanmamalı.
+
+İdman verisi safkanın kendi geçmiş performansı ve benzer idman koşullarıyla kıyaslanmalı.
+
+Kondisyon ve yorgunluk döngüsü
+
+Temsili 60 günlük model
+
+Kondisyon
+
+Yorgunluk
+
+Yarışa hazırlık
+0
+25
+50
+75
+100
+-60
+-50
+-40
+-30
+-20
+-10
+-5
+Bugün
+-60: Kondisyon 32, Yorgunluk 15, Yarışa hazırlık 17
+-50: Kondisyon 39, Yorgunluk 22, Yarışa hazırlık 17
+-40: Kondisyon 50, Yorgunluk 34, Yarışa hazırlık 16
+-30: Kondisyon 64, Yorgunluk 39, Yarışa hazırlık 25
+-20: Kondisyon 76, Yorgunluk 31, Yarışa hazırlık 45
+-10: Kondisyon 84, Yorgunluk 24, Yarışa hazırlık 60
+-5: Kondisyon 85, Yorgunluk 14, Yarışa hazırlık 71
+Bugün: Kondisyon 82, Yorgunluk 8, Yarışa hazırlık 74
+Kondisyon için iki ayrı üstel hafıza kullanılabilir:
+
+F
+i
+t
+n
+e
+s
+s
+(
+t
+)
+=
+k
+1
+∑
+u
+w
+u
+e
+−
+(
+t
+−
+u
+)
+/
+τ
+1
+Fitness(t)=k 
+1
+​
+  
+u
+∑
+​
+ w 
+u
+​
+ e 
+−(t−u)/τ 
+1
+​
+ 
+ 
+F
+a
+t
+i
+g
+u
+e
+(
+t
+)
+=
+k
+2
+∑
+u
+w
+u
+e
+−
+(
+t
+−
+u
+)
+/
+τ
+2
+Fatigue(t)=k 
+2
+​
+  
+u
+∑
+​
+ w 
+u
+​
+ e 
+−(t−u)/τ 
+2
+​
+ 
+ 
+R
+e
+a
+d
+i
+n
+e
+s
+s
+=
+F
+i
+t
+n
+e
+s
+s
+−
+F
+a
+t
+i
+g
+u
+e
+Readiness=Fitness−Fatigue
+Burada antrenman yükü, idman mesafesi, hızı, çalışma şekli ve yarış yükünden tahmin edilir. Parametreler geçmiş yarışlar üzerinden öğrenilir.
+
+Sistem şu sorulara yanıt aramalı:
+
+Safkanın idman dereceleri kendi normalinden daha mı iyi?
+
+Uzun aradan sonra yeterli hazırlık çalışması yapmış mı?
+
+Son yarışında olağan dışı efor sarf etmiş mi?
+
+İdman temposu giderek yükseliyor mu?
+
+İdman jokeyi ile yarış jokeyi aynı mı?
+
+Yarış mesafesine uygun çalışmalar yapmış mı?
+
+Önceki başarılı yarışları öncesinde nasıl hazırlanmış?
+
+Bu model gerçek fizyolojik kondisyon ölçümü değildir. Nabız, laktat ve bireysel sağlık kayıtları yoksa yalnızca mevcut verilerden üretilen istatistiksel kondisyon tahminidir.
+
+9. Yarış komiser raporlarından yapay zekâ ile veri çıkarma
+Mevcut sistem beşinci olan bir safkanı kötü koşmuş sayabilir. Oysa safkan startta gecikmiş, yarış içerisinde engellenmiş veya olağan dışı bir olay yaşamış olabilir.
+
+Komiser raporlarını geçmiş performansın açıklanması için kullanmak gerekiyor.
+
+TJK'nın resmi sonuç sayfalarında komiser raporları yer alıyor. Ayrıca cezalı jokey sorgulamalarında yarış içi kulvar değişikliği ve engelleme gibi olaylara ilişkin açıklamalar bulunabiliyor. 
+
+tjk.org
++1
+
+Tespit edilen olay
+
+Algoritmik karşılığı
+
+Startta gecikme
+
+Start güvenilirliği
+
+Rakibi tarafından engellenme
+
+Performans düzeltme değişkeni
+
+Dış kulvardan fazla mesafe koşma
+
+Mesafe kaybı
+
+Yarışı tamamlayamama
+
+Ayrı olay sınıfı
+
+Jokeyin üzerinden düşmesi
+
+Anormal yarış sonucu
+
+Belgelenmiş sağlık olayı
+
+Belirsizlik ve risk artışı
+
+Protesto veya diskalifiye
+
+Resmi sonuç ile fiziksel bitirişin ayrılması
+
+Rapor işleme motoru şu formatta kayıt üretmeli:
+
+{
+  "horseId": null,
+  "raceId": null,
+  "incidentType": "INTERFERENCE",
+  "racePhase": "FINAL_STRAIGHT",
+  "severity": null,
+  "source": "TJK_STEWARDS_REPORT",
+  "publishedAt": null,
+  "extractionConfidence": null,
+  "verified": false
+}
+
+Bu örnekte hiçbir gerçek safkan veya olay uydurulmuyor. Alanlar resmi veri bulunduğunda doldurulacak.
+
+Olay meydana geldi diye sabit bonus verilmemeli. Olayın şiddeti, koşunun hangi bölümünde yaşandığı ve geçmiş örneklerde performansa ne ölçüde etki ettiği öğrenilmeli.
+
+10. Jokey, antrenör ve soy ağacı zekâsı
+Jokey analiz motoru
+Bir jokeyin genel birincilik oranı tek başına yeterli değildir. Güçlü atlara binen jokeylerin kazanma oranı doğal olarak yüksek olabilir.
+
+Yeni göstergeler:
+
+Son 14, 30, 90 ve 365 günlük performans.
+
+Pist ve mesafe uzmanlığı.
+
+Safkanla daha önceki uyumu.
+
+Start performansı.
+
+Benzer koşu karakterine sahip atlarla başarısı.
+
+Beklenen performansın üzerinde veya altında bitirme.
+
+Apranti indirimi ve jokey değişikliği etkisi.
+
+Jokey etkisini ölçerken safkanın yarış öncesi kazanma olasılığı da hesaba katılmalı.
+
+J
+o
+c
+k
+e
+y
+R
+e
+s
+i
+d
+u
+a
+l
+=
+∑
+r
+(
+y
+r
+−
+p
+r
+)
+JockeyResidual= 
+r
+∑
+​
+ (y 
+r
+​
+ −p 
+r
+​
+ )
+Buradaki 
+p
+r
+p 
+r
+​
+ , jokey etkisini doğrudan kullanmayan bir referans modelden gelmelidir. Az sayıda yarışta elde edilen yüksek değerler istatistiksel küçültme ile dengelenmelidir.
+
+Antrenör analiz motoru
+Antrenörün özellikle hangi koşullarda başarılı olduğu öğrenilmeli. Uzun aradan dönen atlar, maiden safkanlar, pist değişiklikleri, mesafe uzatma, ekipman değiştirme ve idman sonrası ilk koşular ayrı ayrı analiz edilmelidir.
+
+Genetik performans motoru
+Özellikle ilk defa koşacak veya az yarış görmüş safkanlarda aşağıdaki veriler çok kıymetli olabilir:
+
+Genetik veri
+
+Tahmin amacı
+
+Baba yavrularının performansı
+
+Genel kapasite
+
+Anne kardeşlerinin performansı
+
+Aile yatkınlığı
+
+Kısrak babası
+
+Mesafe ve pist uyumu
+
+Öz kardeşler
+
+Benzer genetik geçmiş
+
+Yavruların yaşa göre gelişimi
+
+Erken/geç gelişim
+
+Yavruların kum/çim başarısı
+
+Pist yatkınlığı
+
+Az yarış görmüş atlarda soy ağacı verisine daha fazla, çok yarış görmüş atlarda kendi doğrulanmış performansına daha fazla güvenilmelidir.
+
+11. Safkanın mesafe kapasitesi — Distance Intelligence
+Mevcut ±250 metre uyumluluk kuralı yerine her safkan için sürekli bir mesafe performans eğrisi oluşturulmalı.
+
+Safkana özgü ideal mesafe eğrisi
+
+Temsili performans endeksi
+
+Kum
+
+Çim
+
+Sentetik
+25
+50
+75
+100
+125
+1000
+1200
+1400
+1600
+1800
+2000
+2200
+2400
+1000: Kum 71, Çim 66, Sentetik 70
+1200: Kum 84, Çim 73, Sentetik 81
+1400: Kum 96, Çim 82, Sentetik 90
+1600: Kum 93, Çim 94, Sentetik 93
+1800: Kum 80, Çim 97, Sentetik 85
+2000: Kum 65, Çim 91, Sentetik 74
+2200: Kum 53, Çim 79, Sentetik 59
+2400: Kum 41, Çim 65, Sentetik 47
+Bu örnekte safkanın tahmini ideal mesafesi kumda 1400 m, çimde 1800 m.
+Safkanın daha önce koşmadığı mesafelerde model doğrudan sıfır puan vermemeli. Benzer mesafeler, soy ağacı, koşu karakteri ve dayanıklılık özelliklerinden tahmin üretmeli; ancak belirsizlik aralığını genişletmelidir.
+
+12. Meteorolojik yarış analiz motoru
+Mevcut TJK hava durumu verilerini harici meteorolojik verilerle zenginleştirebiliriz.
+
+Open-Meteo geçmiş hava verilerinde sıcaklık, nem, yağış ve rüzgâr gibi saatlik değişkenler sunuyor. Ayrıca geçmişte yayımlanmış hava tahminlerini sağlayan ayrı bir arşivi var. 
+
+open-meteo.com
++1
+
+API şablonu:
+
+https://archive-api.open-meteo.com/v1/archive
+?latitude={hipodrom_lat}
+&longitude={hipodrom_lon}
+&start_date={date}
+&end_date={date}
+&hourly=temperature_2m,relative_humidity_2m,
+precipitation,wind_speed_10m,wind_direction_10m
+&timezone=Europe/Istanbul
+Sistem yarış öncesindeki 3, 6, 24 ve 72 saatlik yağış toplamını hesaplamalı. Rüzgâr yönü pistin geometrisiyle karşılaştırılmalı. Hava koşullarının etkisi pist türü ve hipodrom bazında ayrı ayrı öğrenilmeli.
+
+Meteorolojik geçmiş analizlerinde gerçekleşen hava kullanılabilir; gerçek zamanlı tahminin geriye dönük testinde ise yalnızca o anda yayımlanmış hava tahmini ve mevcut gözlemler kullanılmalıdır.
+
+13. Yapay zekâ modelinin matematiksel çekirdeği
+Tek bir algoritma yerine aşağıdaki modelleri birlikte kullanmayı öneriyorum.
+
+Model
+
+Görevi
+
+Conditional Logistic Regression
+
+Yarış içi kazanma olasılığı
+
+CatBoost Ranker
+
+Safkanları göreceli olarak sıralama
+
+Bayesian Dynamic Rating
+
+Zamana bağlı gerçek safkan gücü
+
+Gradient Boosting Regression
+
+Beklenen derece tahmini
+
+Quantile Regression
+
+Performans belirsizliği
+
+Bradley–Terry
+
+Rakipler arası güç ilişkisi
+
+Pace Simulator
+
+Tempo ve rakip etkileşimleri
+
+Market Model
+
+AGF ve ganyan bilgisini değerlendirme
+
+CatBoost'un QuerySoftMax, YetiRank ve ikili sıralama amaç fonksiyonları bulunuyor. Yarış kimliği grup olarak tanımlanarak bu modellerden yararlanılabilir. 
+
+CatBoost
++1
+
+Önerilen başlangıç model ağırlıkları
+Adaptive Ensemble Engine
+Başlangıç ağırlıklarını değiştirerek dağılımı inceleyebilirsin.
+Safkan performans modeli
+
+%25.0
+
+Makine öğrenmesi
+
+%30.0
+
+Dinamik güç modeli
+
+%20.0
+
+Tempo ve yarış senaryosu
+
+%15.0
+
+Piyasa modeli
+
+%10.0
+
+Bunlar doğrulanmış optimum ağırlıklar değil, eğitim için başlangıç değerleridir. Nihai sistem bu ağırlıkları yarış türü, veri kalitesi ve geçmiş doğrulama başarısına göre öğrenmelidir.
+
+Olasılık hesaplaması
+Her model, her safkan için geçerli bir yarış içi olasılık dağılımı üretmeli.
+
+p
+i
+=
+e
+z
+i
+/
+T
+∑
+j
+=
+1
+N
+e
+z
+j
+/
+T
+p 
+i
+​
+ = 
+∑ 
+j=1
+N
+​
+ e 
+z 
+j
+​
+ /T
+ 
+e 
+z 
+i
+​
+ /T
+ 
+​
+ 
+Burada 
+z
+i
+z 
+i
+​
+  modelin ürettiği ham değer, 
+T
+T doğrulama verisinde öğrenilen kalibrasyon parametresidir.
+
+Modellerin birleştirilmesi:
+
+P
+i
+f
+i
+n
+a
+l
+=
+∑
+m
+=
+1
+M
+w
+m
+P
+i
+,
+m
+P 
+i
+final
+​
+ = 
+m=1
+∑
+M
+​
+ w 
+m
+​
+ P 
+i,m
+​
+ 
+∑
+m
+w
+m
+=
+1
+,
+∑
+i
+P
+i
+f
+i
+n
+a
+l
+=
+1
+m
+∑
+​
+ w 
+m
+​
+ =1, 
+i
+∑
+​
+ P 
+i
+final
+​
+ =1
+Böylece bir yarış içerisindeki tüm aktif safkanların kazanma olasılığı toplamı %100 olur.
+
+14. AGF'den bağımsız tahmin ve piyasa analizi
+En önemli tasarım kararlarımdan biri, uygulamanın iki bağımsız tahmin üretmesidir.
+
+Model A — Fundamental: AGF ve ganyan bilgisi kullanmadan safkanın gerçek performansını hesaplar.
+
+Model B — Market Aware: Performans modeli ile yarış öncesi mevcut piyasa verilerini birleştirir.
+
+Örnek bir yarış:
+
+Tamamen temsili yarış — iki modelin karşılaştırılması
+Performans modeli
+Normalize AGF
+1 numaralı safkan
+
+%26
+
+%42
+
+2 numaralı safkan
+
+%31
+
+%18
+
+3 numaralı safkan
+
+%18
+
+%15
+
+4 numaralı safkan
+
+%13
+
+%11
+
+5 numaralı safkan
+
+%8
+
+%9
+
+6 numaralı safkan
+
+%4
+
+%5
+
+Bu şekilde modelin piyasa ile nerelerde aynı fikirde olduğu ve nerelerde farklılaştığı görülebilir. Farklılaşma tek başına modelin daha doğru olduğunu göstermez.
+
+AGF hareketleri için aynı havuzun yarışa 60, 30, 15, 5 ve 1 dakika kala alınan zaman damgalı görüntüleri saklanabilir. Farklı havuzların oranları zamansal para hareketi gibi yorumlanmamalı.
+
+15. Gelişmiş Monte Carlo yarış simülasyonu
+Mevcut 3D simülasyonda safkan puanına ±%20 rastgele değer ekleniyor. Bu yöntem kaldırılmalı.
+
+Her safkanın rastgele performans değişkenliği kendi geçmiş yarışlarından öğrenilmeli.
+
+U
+i
+(
+s
+)
+=
+μ
+i
++
+β
+i
+Z
+s
++
+σ
+i
+ϵ
+i
+U 
+i
+(s)
+​
+ =μ 
+i
+​
+ +β 
+i
+​
+ Z 
+s
+​
+ +σ 
+i
+​
+ ϵ 
+i
+​
+ 
+μ
+i
+μ 
+i
+​
+ : Safkanın beklenen performansı.
+
+Z
+s
+Z 
+s
+​
+ : Ortak tempo ve pist senaryosu.
+
+β
+i
+β 
+i
+​
+ : Safkanın senaryoya duyarlılığı.
+
+σ
+i
+σ 
+i
+​
+ : Safkana özgü performans değişkenliği.
+
+ϵ
+i
+ϵ 
+i
+​
+ : Bireysel rastgele performans etkisi.
+
+Her senaryoda safkanların start durumu, koşu temposu, kondisyonu, olası mesafe kaybı ve rakipleriyle etkileşimi yeniden örneklenir.
+
+Yarış başına başlangıçta 5.000, ayrıntılı analizde 20.000–50.000 simülasyon çalıştırılabilir. Simülasyon sayısı yakınsama ve donanım performansına göre belirlenmeli.
+
+Kazanma olasılığı:
+
+P
+i
+(
+win
+)
+=
+Kazandı
+g
+˘
+ı sim
+u
+¨
+lasyon
+N
+P 
+i
+​
+ (win)= 
+N
+Kazandı 
+g
+˘
+​
+ ı sim 
+u
+¨
+ lasyon
+​
+ 
+İlk üç olasılığı:
+
+P
+i
+(
+top3
+)
+=
+I
+˙
+lk 3’e girdi
+g
+˘
+i sim
+u
+¨
+lasyon
+N
+P 
+i
+​
+ (top3)= 
+N
+I
+˙
+ lk 3’e girdi 
+g
+˘
+​
+ i sim 
+u
+¨
+ lasyon
+​
+ 
+İnteraktif tempo senaryosu örneği
+Yarış temposu duyarlılık analizi
+Tempo değiştiğinde temsili kazanma olasılıklarının nasıl değiştiğini incele.
+Yavaş
+Normal
+Sert
+2 – Takipçi
+
+%28
+
+1 – Kaçak
+
+%27
+
+3 – Sprinter
+
+%23
+
+4 – Dayanıklı
+
+%13
+
+5 – Bekleme
+
+%9
+
+Takipçi safkanlar ile liderler arasında daha dengeli bir senaryo oluşuyor.
+
+3D simülasyon, matematiksel modelin örneklediği senaryoyu görselleştirmeli. Güzel görünen bir animasyonun kendi başına tahmin doğruluğunu artırdığı düşünülmemeli.
+
+16. Çok gelişmiş veri tabanı ve arşiv sistemi
+Mevcut 10 günlük kalibrasyon arşivini uzun dönemli bir öğrenme altyapısına çevirmeliyiz.
+
+Tablo
+
+İçerik
+
+horses
+
+Safkan kimliği ve orijin
+
+races
+
+Tüm yarış kayıtları
+
+race_entries
+
+Yarış öncesi safkan bilgileri
+
+race_results
+
+Resmi sonuçlar
+
+sectionals
+
+Kronometrik ara dereceler
+
+workouts
+
+İdman geçmişi
+
+jockeys
+
+Jokey profilleri
+
+trainers
+
+Antrenör profilleri
+
+pedigrees
+
+Soy ağacı ilişkileri
+
+race_incidents
+
+Komiser raporları ve olaylar
+
+track_variants
+
+Pist hız değişimleri
+
+weather_history
+
+Meteorolojik geçmiş
+
+market_snapshots
+
+Zaman damgalı AGF/ganyan
+
+feature_snapshots
+
+Yarış öncesi hesaplanmış özellikler
+
+prediction_snapshots
+
+Değiştirilemez tahmin geçmişi
+
+horse_ratings
+
+Dinamik safkan güç değerleri
+
+model_versions
+
+Model sürümleri
+
+backtest_results
+
+Doğrulama sonuçları
+
+data_quality_logs
+
+Eksik ve hatalı veri kayıtları
+
+Ne kadar geçmiş veri toplanmalı?
+Veri süresi
+
+Kullanım
+
+Son 10 gün
+
+Kısa vadeli değişim takibi
+
+Son 30 gün
+
+Güncel form ve eğilim
+
+Son 90 gün
+
+Mevsimsel performans
+
+Son 365 gün
+
+Güncel model davranışı
+
+Son 3 yıl
+
+Ana eğitim arşivi
+
+Son 5 yıl
+
+Geniş kapsamlı öğrenme
+
+Son 10 yıl
+
+Genetik ve uzun vadeli pist analizi
+
+Eski veriler de otomatik olarak eşit ağırlıkta kullanılmamalı. Veri miktarı ile güncel koşullara uygunluğu doğrulama üzerinden dengelenmeli.
+
+Mevcut Firebase yapısı kullanıcı ayarları ve tahmin kayıtları için korunabilir. Büyük tarihsel veri tabanı için DuckDB ve Parquet, merkezi sistem istenirse PostgreSQL kullanılmasını öneriyorum.
+
+17. Eksik verilerin çözümü
+Bütün verileri doğrudan temin edemeyebiliriz. Uygulama eksik veride çökmeden ve sahte bilgi üretmeden çalışmalı.
+
+Eksik veri
+
+Alternatif çözüm
+
+Ara dereceler
+
+İzinli video analizi veya manuel işaretleme
+
+Safkanın koşu karakteri
+
+Gerçek gözlem varsa olasılıksal sınıflandırma
+
+Geçmiş AGF hareketi
+
+Bugünden itibaren zaman damgalı arşiv oluşturma
+
+Gerçek vücut ağırlığı
+
+Bilinmiyor; taşınan kilo ile karıştırmama
+
+Nabız ve sağlık parametreleri
+
+İdman/yarış performansı üzerinden dolaylı tahmin
+
+İlk kez koşan safkan
+
+Soy ağacı, kardeşler, idman, antrenör
+
+Yetersiz pist geçmişi
+
+Benzer safkan ve pistlerden istatistiksel aktarım
+
+Eksik idman bilgisi
+
+Kondisyon belirsizliğini artırma
+
+TJK JSON erişim hatası
+
+Resmi HTML veya CSV yedeği
+
+Eksik komiser raporu
+
+Olay durumunu bilinmiyor olarak işaretleme
+
+Pist geometrisi
+
+İzinli harita verisi ve resmi pist bilgileri
+
+Veri kalite sınıfları oluşturulmalı:
+
+A
+
+Doğrulanmış resmi ölçüm
+
+B
+
+Güvenilir veriden matematiksel türetim
+
+C
+
+İstatistiksel tahmin
+
+D
+
+Düşük güvenli veri
+
+E
+
+Bilinmiyor veya eksik
+
+Veri güven puanı ile kazanma olasılığı farklı kavramlardır. %95 veri güvenilirliği olan bir atın kazanma olasılığı %5 olabilir.
+
+18. Kendi kendine öğrenen algoritma — Self-Learning Engine
+Mevcut sistemin her 10 günde ağırlık değiştirmesi yerine, geçmişten öğrenen ancak kısa süreli tesadüflerden etkilenmeyen bir sistem kurulmalı.
+
+1. Yarış öncesi tahmini kaydet
+
+Veriler ve model sürümü dondurulur.
+2. Resmi sonuçları al
+
+Dereceler, sıralama ve olaylar eşleştirilir.
+3. Tahmin hatasını analiz et
+
+Hangi özellik ve modellerin yanıldığı araştırılır.
+4. Yeni model adayını eğit
+
+Geçmiş veriyle ağırlıkları ve parametreleri öğrenir.
+5. Görmediği yarışlarla test et
+
+Mevcut model ve AGF referansıyla kıyasla.
+6. Başarılıysa yeni modeli yayımla
+
+Değilse mevcut modeli koru.
+Geriye dönük doğrulama — Walk Forward Validation
+Rastgele eğitim/test ayrımı kesinlikle kullanılmamalı.
+
+Eğitim
+Kalibrasyon
+Test
+Test döngüsü 1
+Test döngüsü 2
+Test döngüsü 3
+Test döngüsü 4
+Geçmiş
+Gelecek
+Model sadece o yarış öncesinde bilinebilecek verilerle tahmin üretmeli.
+
+Özellikle bugün elde edilen safkan kariyer özetini geçmiş bir yarışa doğrudan uygulamak, gelecekteki sonuçların geçmiş tahminlere sızmasına neden olabilir. Bu durum yapay olarak çok yüksek isabet oranları üretir.
+
+Yeni başarı ölçütleri
+Metrik
+
+Kullanım
+
+Race Log Loss
+
+Kazananın olasılığını ne kadar doğru tahmin ettiği
+
+Brier Score
+
+Genel olasılık hatası
+
+Top-1 Accuracy
+
+Birinci tercihinin kazanma oranı
+
+Top-3 Coverage
+
+Kazananın ilk üç tahminde bulunması
+
+Top-4 Coverage
+
+Kazananın ilk dört tahminde bulunması
+
+Mean Reciprocal Rank
+
+Gerçek kazananın tahmin sırası
+
+Calibration Error
+
+Olasılıkların gerçekleşen sıklıkla uyumu
+
+Market Baseline Comparison
+
+AGF referansına karşı performans
+
+Bootstrap Confidence Interval
+
+Başarının tesadüfi olma belirsizliği
+
+Log Loss:
+
+L
+=
+−
+1
+R
+∑
+r
+=
+1
+R
+log
+⁡
+(
+p
+r
+,
+w
+i
+n
+n
+e
+r
+)
+L=− 
+R
+1
+​
+  
+r=1
+∑
+R
+​
+ log(p 
+r,winner
+​
+ )
+Brier Score:
+
+B
+S
+=
+1
+R
+∑
+r
+=
+1
+R
+∑
+i
+(
+p
+r
+,
+i
+−
+y
+r
+,
+i
+)
+2
+BS= 
+R
+1
+​
+  
+r=1
+∑
+R
+​
+  
+i
+∑
+​
+ (p 
+r,i
+​
+ −y 
+r,i
+​
+ ) 
+2
+ 
+Scikit-learn dokümantasyonu da Brier Score ve Log Loss ölçütlerinin olasılıksal tahminlerin değerlendirilmesinde kullanılmasını açıklıyor. 
+
+scikit-learn 1.9.1 documentation
++1
+
+Kalibrasyon kalitesi
+Model olasılıklarının gerçek sonuçlarla uyumu
+
+Örnek kalibrasyon grafiği — ölçülmüş başarı değildir
+
+İdeal kalibrasyon
+
+Kalibre edilmemiş model
+
+Kalibre edilmiş model
+0
+30
+60
+90
+120
+0
+25
+50
+75
+100
+0: İdeal kalibrasyon 0, Kalibre edilmemiş model 0, Kalibre edilmiş model 0
+10: İdeal kalibrasyon 10, Kalibre edilmemiş model 4, Kalibre edilmiş model 9
+20: İdeal kalibrasyon 20, Kalibre edilmemiş model 11, Kalibre edilmiş model 19
+30: İdeal kalibrasyon 30, Kalibre edilmemiş model 19, Kalibre edilmiş model 31
+40: İdeal kalibrasyon 40, Kalibre edilmemiş model 29, Kalibre edilmiş model 39
+50: İdeal kalibrasyon 50, Kalibre edilmemiş model 37, Kalibre edilmiş model 51
+60: İdeal kalibrasyon 60, Kalibre edilmemiş model 45, Kalibre edilmiş model 59
+70: İdeal kalibrasyon 70, Kalibre edilmemiş model 53, Kalibre edilmiş model 69
+80: İdeal kalibrasyon 80, Kalibre edilmemiş model 63, Kalibre edilmiş model 81
+90: İdeal kalibrasyon 90, Kalibre edilmemiş model 74, Kalibre edilmiş model 89
+100: İdeal kalibrasyon 100, Kalibre edilmemiş model 100, Kalibre edilmiş model 100
+Model benzer yarışlarda bir safkana %30 kazanma olasılığı veriyorsa, uzun vadede bu safkanların yaklaşık %30'unun kazanması beklenir. Bu, 90 puan gibi karşılığı belirsiz değerlerden daha anlamlıdır.
+
+19. Nihai tahmin ekranı nasıl olmalı?
+Sadece toplam puan değil, bütün performans ailesi kullanıcıya açıklanabilmeli.
+
+RACE INTELLIGENCE 2.0 / DEMO
+1400 m Kum — Yarış analizi
+8 safkan · Temsili analiz
+Örnek
+4
+Safkan A
+
+Güç 91 · Veri kalitesi %94
+%32
+Birincilik
+İlk 3 olasılığı
+%77
+
+2
+Safkan B
+
+Güç 88 · Veri kalitesi %92
+%24
+Birincilik
+İlk 3 olasılığı
+%67
+
+7
+Safkan C
+
+Güç 84 · Veri kalitesi %87
+%16
+Birincilik
+İlk 3 olasılığı
+%52
+
+1
+Safkan D
+
+Güç 78 · Veri kalitesi %96
+%11
+Birincilik
+İlk 3 olasılığı
+%39
+
+5
+Safkan E
+
+Güç 74 · Veri kalitesi %81
+%7
+Birincilik
+İlk 3 olasılığı
+%27
+
+3
+Safkan F
+
+Güç 69 · Veri kalitesi %84
+%5
+Birincilik
+İlk 3 olasılığı
+%18
+
+8
+Safkan G
+
+Güç 65 · Veri kalitesi %72
+%3
+Birincilik
+İlk 3 olasılığı
+%12
+
+6
+Safkan H
+
+Güç 58 · Veri kalitesi %79
+%2
+Birincilik
+İlk 3 olasılığı
+%8
+
+Model değerlendirmesi
+
+4 numaralı safkanın pist uyumu ve güncel performansı güçlü. 2 numaralı safkan tempo değişiminden avantaj kazanabilir. Yarış sonucu kesin değildir.
+
+Her safkanın detayına girildiğinde tahmini neden yükseldi, neden düştü, hangi veriler eksik, hangi model farklı düşünüyor ve tahmin hangi yarış senaryosuna duyarlı gibi açıklamalar bulunmalı.
+
+20. Uygulamaya entegre edilecek modüller
+Mevcut uygulamayı tamamen çöpe atmadan şu modüler yapı üzerinden geliştirebiliriz:
+
+TJK-RACE-INTELLIGENCE/
+│
+├── data_engine/
+│   ├── tjk_program_provider
+│   ├── tjk_results_provider
+│   ├── tjk_csv_provider
+│   ├── sectional_provider
+│   ├── stewards_report_provider
+│   ├── pedigree_provider
+│   ├── workout_provider
+│   ├── weather_provider
+│   └── market_snapshot_provider
+│
+├── feature_engine/
+│   ├── horse_dna
+│   ├── speed_figures
+│   ├── track_variant
+│   ├── class_rating
+│   ├── distance_intelligence
+│   ├── fitness_fatigue
+│   ├── pace_intelligence
+│   ├── jockey_trainer
+│   ├── pedigree_intelligence
+│   └── incident_adjustment
+│
+├── prediction_engine/
+│   ├── conditional_logit
+│   ├── catboost_ranker
+│   ├── bayesian_rating
+│   ├── time_regression
+│   ├── uncertainty_model
+│   ├── market_model
+│   ├── adaptive_ensemble
+│   └── probability_calibrator
+│
+├── simulation_engine/
+│   ├── pace_scenarios
+│   ├── monte_carlo
+│   ├── finishing_distribution
+│   └── threejs_bridge
+│
+├── learning_engine/
+│   ├── historical_backfill
+│   ├── walk_forward_validation
+│   ├── feature_importance
+│   ├── model_comparison
+│   ├── drift_detection
+│   └── model_registry
+│
+└── database/
+    ├── raw_data
+    ├── feature_store
+    ├── predictions
+    └── official_results
+Ana algoritmanın çalışma mantığı
+def analyze_race(race_id, prediction_time):
+
+    race = load_race_as_of(race_id, prediction_time)
+
+    horses = get_active_horses(race)
+    data = collect_verified_data(horses, prediction_time)
+
+    features = feature_engine.transform(data)
+
+    quality = assess_data_quality(features)
+
+    speed = speed_model.predict(features)
+    rating = dynamic_rating.predict(features)
+    pace = pace_model.predict(features)
+    ranking = catboost_model.predict(features)
+
+    fundamental = combine_models(
+        speed, rating, pace, ranking,
+        data_quality=quality
+    )
+
+    market = market_model.predict(race)
+
+    probabilities = adaptive_ensemble(
+        fundamental, market, quality
+    )
+
+    scenarios = monte_carlo_simulate(
+        race=race,
+        features=features,
+        probabilities=probabilities,
+        adaptive_iterations=True
+    )
+
+    prediction = calibrate_race_distribution(
+        scenarios,
+
+Bu kod çalıştırılabilir tamamlanmış bir uygulama değil, mevcut yazılımın yeni matematiksel mimarisinin sözde kodudur.
+
+21. Hangi geliştirmeler öncelikli olmalı?
+Ben geliştirme sırasını aşağıdaki gibi belirlerdim.
+
+Öncelik
+
+Geliştirme
+
+Beklenen katkı potansiyeli
+
+1
+
+Gelecek veri sızıntısını önleme
+
+2
+
+3–5 yıllık yarış arşivi
+
+3
+
+Gerçek hız figürü ve pist varyantı
+
+4
+
+Kronometrik sonuçlar
+
+5
+
+Rakip güç modeli
+
+6
+
+CatBoost ve olasılık kalibrasyonu
+
+7
+
+Komiser raporu analizi
+
+8
+
+Kondisyon ve idman zekâsı
+
+9
+
+Monte Carlo senaryoları
+
+10
+
+Soy ağacı zekâsı
+
+11
+
+Video görüntü işleme
+
+Çubuklar benim geliştirme önceliği değerlendirmemi gösteriyor; ölçülmüş başarı artışı değildir.
+22. Kullanılacak yazılım teknolojileri
+Teknoloji
+
+Görevi
+
+Python
+
+Matematiksel tahmin motoru
+
+Polars
+
+Büyük veri işleme
+
+DuckDB
+
+Tarihsel yarış veri tabanı
+
+Apache Parquet
+
+Sıkıştırılmış arşiv
+
+CatBoost
+
+Makine öğrenmesi
+
+Scikit-learn
+
+Model değerlendirme ve kalibrasyon
+
+NumPy
+
+Sayısal hesaplama
+
+Numba
+
+Hızlandırılmış Monte Carlo
+
+SciPy
+
+İstatistiksel optimizasyon
+
+Optuna
+
+Model parametre optimizasyonu
+
+PyMuPDF
+
+Komiser raporlarını okuma
+
+OpenCV
+
+Yarış videosu analizi
+
+SHAP
+
+Tahmin nedenlerini açıklama
+
+FastAPI
+
+Tahmin motoru ile arayüz bağlantısı
+
+Firebase
+
+Kullanıcı ve tahmin kayıtları
+
+Three.js
+
+3D yarış görselleştirmesi
+
+Sonuç
+Mevcut uygulamayı TJK RACE INTELLIGENCE 2.0 — Adaptive Quantitative Racing Engine adı altında geliştirirdim.
+
+En önemli değişiklik, sabit bonuslarla at sıralayan bir yazılımdan; her safkanın gerçek kapasitesini, güncel formunu, rakiplerinin gücünü, pist uyumunu ve olası yarış senaryolarını birlikte değerlendiren, geçmiş hatalarını ölçebilen olasılıksal bir sisteme geçmek olur.
+
+Özellikle üç yeni veri ailesine odaklanırdım:
+
+Kronometrik sonuçlar + Komiser raporları + Uzun dönemli rakip performans ağı.
+
+Bu üç kaynağın doğru işlenmesi, klasik yarış bülteni analizinden daha derin bir performans değerlendirmesi sağlayabilir.
+
+Yüklediğin dosya bir sistem tasarım promptu içeriyor; ham yarış veri tabanı, gerçek uygulama kaynak kodu ve geçmiş tahmin sonuçlarını içermiyor. Dolayısıyla burada daha gelişmiş bir matematiksel mimari tasarladım ancak gerçek TJK verileri üzerinde eğitilmiş bir modelin isabet oranını henüz ölçmüş değilim. Hiçbir algoritma için doğrulanmamış başarı oranı veya kesin kazanç iddiasında bulunulmamalı.
+
+
+
+
+
+30

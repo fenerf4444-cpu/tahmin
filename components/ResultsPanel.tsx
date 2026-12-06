@@ -1,0 +1,1335 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Archive,
+  ArrowUpRight,
+  Award,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
+  Database,
+  Flag,
+  History,
+  LogIn,
+  LogOut,
+  Play,
+  RefreshCw,
+  Sparkles,
+  Target,
+  Ticket,
+  Timer,
+  Trophy,
+  Tv,
+} from 'lucide-react';
+import {
+  ArchivedRacePrediction,
+  Hippodrome,
+  Horse,
+  Race,
+  SimulatedRaceResult,
+  WinningCouponRecord,
+} from '../types';
+import SocialCouponShareModal, {
+  formatTlCurrency,
+  ShareableCouponData,
+} from './SocialCouponShareModal';
+import WinningCouponTemplateCard from './WinningCouponTemplateCard';
+
+interface ResultsPanelProps {
+  hippodrome: Hippodrome;
+  selectedRace: Race | null;
+  simResultsMap: Record<string, SimulatedRaceResult>;
+  onFetchOfficialResults: (hippo: Hippodrome) => void;
+  resultsRefreshing: boolean;
+  lastAutoResultsSyncAt?: number | null;
+  onSelectRaceIndex: (idx: number) => void;
+  onSyncRaceIndex?: (idx: number) => void;
+  onStartSimulation: (raceIdxOverride?: number) => void;
+  onInspectHorse?: (raceIndex: number, horse: Horse) => void;
+  raceArchives: ArchivedRacePrediction[];
+  archiveSyncing: boolean;
+  archiveStatusMsg: string;
+  archiveLatestDate: string | null;
+  onArchiveLatestDay: () => void;
+  firebaseUser: User | null;
+  authBusy: boolean;
+  onSignInGoogle: () => void;
+  onSignOutGoogle: () => void;
+  winningCoupons?: WinningCouponRecord[];
+  requestedSubTab?: ResultsSubTab;
+  requestedSubTabNonce?: number;
+}
+
+type ResultsSubTab = 'bulletin' | 'simulation' | 'winning' | 'archive';
+type ArchiveDateFilter = 'all' | 'latest_past' | 'today' | string;
+
+export const ResultsPanel: React.FC<ResultsPanelProps> = ({
+  hippodrome,
+  selectedRace,
+  simResultsMap,
+  onFetchOfficialResults,
+  resultsRefreshing,
+  lastAutoResultsSyncAt,
+  onSelectRaceIndex,
+  onSyncRaceIndex,
+  onStartSimulation,
+  onInspectHorse,
+  raceArchives,
+  archiveSyncing,
+  archiveStatusMsg,
+  archiveLatestDate,
+  onArchiveLatestDay,
+  firebaseUser,
+  authBusy,
+  onSignInGoogle,
+  onSignOutGoogle,
+  winningCoupons = [],
+  requestedSubTab,
+  requestedSubTabNonce = 0,
+}) => {
+  const [subTab, setSubTab] = useState<ResultsSubTab>(requestedSubTab || 'bulletin');
+  const [shareCoupon, setShareCoupon] = useState<ShareableCouponData | null>(null);
+  const [bulletinRaceIdx, setBulletinRaceIdx] = useState<number>(() => {
+    if (!selectedRace) return 0;
+    const idx = hippodrome.races.findIndex((r) => r.number === selectedRace.number);
+    return idx >= 0 ? idx : 0;
+  });
+
+  useEffect(() => {
+    if (requestedSubTab && requestedSubTabNonce > 0) {
+      setSubTab(requestedSubTab);
+    }
+  }, [requestedSubTab, requestedSubTabNonce]);
+
+  useEffect(() => {
+    if (!selectedRace) return;
+    const idx = hippodrome.races.findIndex((r) => r.number === selectedRace.number);
+    if (idx >= 0) setBulletinRaceIdx(idx);
+  }, [hippodrome.key, hippodrome.races, selectedRace]);
+
+  const [showAllBulletinRows, setShowAllBulletinRows] = useState<boolean>(false);
+  const [dateFilter, setDateFilter] = useState<ArchiveDateFilter>('all');
+  const [hippoFilter, setHippoFilter] = useState<string>('ALL');
+
+  const simEntries = useMemo(
+    () => Object.values(simResultsMap).sort((a, b) => b.simulatedAt - a.simulatedAt),
+    [simResultsMap]
+  );
+
+  const activeRaceIdx =
+    bulletinRaceIdx >= 0 && bulletinRaceIdx < hippodrome.races.length ? bulletinRaceIdx : 0;
+  const activeBulletinRace = hippodrome.races[activeRaceIdx] || selectedRace || hippodrome.races[0];
+  const activeRaceKey = activeBulletinRace
+    ? `${hippodrome.date}_${hippodrome.key}_${activeBulletinRace.number}`
+    : '';
+  const activeSim = activeRaceKey ? simResultsMap[activeRaceKey] : undefined;
+
+  const officialFinishedRaces = useMemo(
+    () =>
+      hippodrome.races.filter(
+        (r) =>
+          r.hasOfficialResults && r.horses.some((h) => h.officialResult && h.officialResult.rank > 0)
+      ),
+    [hippodrome.races]
+  );
+
+  // Build bulletin-style rows for the currently inspected race (İlk 6 or all)
+  const bulletinTableData = useMemo(() => {
+    if (!activeBulletinRace) return null;
+    const activeHorses = activeBulletinRace.horses.filter((h) => !h.scratched);
+    const byPrediction = [...activeHorses].sort((a, b) => b.predictionScore - a.predictionScore);
+    const byAgf = [...activeHorses].sort((a, b) => (b.agfPercentage || 0) - (a.agfPercentage || 0));
+
+    const predRankMap = new Map<string, number>();
+    byPrediction.forEach((h, i) => predRankMap.set(h.id, i + 1));
+
+    const agfRankMap = new Map<string, number>();
+    byAgf.forEach((h, i) =>
+      agfRankMap.set(h.id, h.agfRank > 0 ? h.agfRank : (h.agfPercentage || 0) > 0 ? i + 1 : 0)
+    );
+
+    const simRankMap = new Map<string, { rank: number; time: string; margin: string }>();
+    if (activeSim) {
+      activeSim.rows.forEach((sr) =>
+        simRankMap.set(sr.id, {
+          rank: sr.rank,
+          time: sr.officialTimeStr,
+          margin: sr.rank === 1 ? 'Kazanan' : sr.marginLabel,
+        })
+      );
+    }
+
+    const hasOfficial = activeHorses.some((h) => h.officialResult && h.officialResult.rank > 0);
+    const ordered = [...activeHorses].sort((a, b) => {
+      if (hasOfficial) {
+        const ra = a.officialResult?.rank || 999;
+        const rb = b.officialResult?.rank || 999;
+        if (ra !== rb) return ra - rb;
+      } else if (activeSim) {
+        const sa = simRankMap.get(a.id)?.rank || 999;
+        const sb = simRankMap.get(b.id)?.rank || 999;
+        if (sa !== sb) return sa - sb;
+      }
+      return b.predictionScore - a.predictionScore;
+    });
+
+    const displayed = showAllBulletinRows ? ordered : ordered.slice(0, 6);
+    const top1Pred = byPrediction[0];
+    const winnerHorse = hasOfficial ? ordered.find((h) => h.officialResult?.rank === 1) : undefined;
+
+    return {
+      hasOfficial,
+      totalActive: ordered.length,
+      displayed,
+      predRankMap,
+      agfRankMap,
+      simRankMap,
+      top4Ids: new Set(byPrediction.slice(0, 4).map((h) => h.id)),
+      top1Hit: Boolean(winnerHorse && top1Pred && winnerHorse.id === top1Pred.id),
+    };
+  }, [activeBulletinRace, activeSim, showAllBulletinRows]);
+
+  // Archive metadata & filters
+  const distinctDates = useMemo(() => {
+    const map = new Map<string, string>();
+    raceArchives.forEach((r) => {
+      if (!map.has(r.raceDate)) map.set(r.raceDate, r.raceDateFormatted);
+    });
+    return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [raceArchives]);
+
+  const latestPastDateYmd = useMemo(() => {
+    if (archiveLatestDate) return archiveLatestDate;
+    const past = raceArchives.find((r) => r.isYesterdayOrPast);
+    return past ? past.raceDate : null;
+  }, [archiveLatestDate, raceArchives]);
+
+  const filteredArchives = useMemo(() => {
+    return raceArchives.filter((r) => {
+      if (dateFilter === 'latest_past') {
+        if (latestPastDateYmd && r.raceDate !== latestPastDateYmd) return false;
+        if (!latestPastDateYmd && !r.isYesterdayOrPast) return false;
+      } else if (dateFilter === 'today') {
+        if (r.raceDate !== hippodrome.date) return false;
+      } else if (dateFilter !== 'all') {
+        if (r.raceDate !== dateFilter) return false;
+      }
+      if (hippoFilter !== 'ALL' && r.hippodromeName !== hippoFilter) return false;
+      return true;
+    });
+  }, [raceArchives, dateFilter, latestPastDateYmd, hippodrome.date, hippoFilter]);
+
+  const archiveHippos = useMemo(() => {
+    const set = new Set<string>();
+    raceArchives.forEach((r) => {
+      if (dateFilter === 'latest_past' && latestPastDateYmd && r.raceDate !== latestPastDateYmd) {
+        return;
+      }
+      if (dateFilter === 'today' && r.raceDate !== hippodrome.date) return;
+      if (
+        dateFilter !== 'all' &&
+        dateFilter !== 'latest_past' &&
+        dateFilter !== 'today' &&
+        r.raceDate !== dateFilter
+      ) {
+        return;
+      }
+      set.add(r.hippodromeName);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr-TR'));
+  }, [raceArchives, dateFilter, latestPastDateYmd, hippodrome.date]);
+
+  const archiveKpis = useMemo(() => {
+    const finished = filteredArchives.filter((r) => r.hasOfficialResults);
+    const totalFinished = finished.length;
+    if (totalFinished === 0) {
+      return {
+        totalRecords: filteredArchives.length,
+        totalFinished: 0,
+        top1WinPct: 0,
+        top1PlacePct: 0,
+        top3CoveragePct: 0,
+      };
+    }
+    const wins = finished.filter((r) => r.top1WinHit).length;
+    const places = finished.filter((r) => r.top1PlaceHit).length;
+    const totalTop3Slots = finished.reduce(
+      (s, r) => s + Math.min(3, r.officialTop6.filter((o) => o.rank >= 1 && o.rank <= 3).length),
+      0
+    );
+    const coveredSlots = finished.reduce((s, r) => s + (r.top3InTop4Count || 0), 0);
+    return {
+      totalRecords: filteredArchives.length,
+      totalFinished,
+      top1WinPct: Math.round((wins / totalFinished) * 100),
+      top1PlacePct: Math.round((places / totalFinished) * 100),
+      top3CoveragePct:
+        totalTop3Slots > 0 ? Math.round((coveredSlots / totalTop3Slots) * 100) : 0,
+    };
+  }, [filteredArchives]);
+
+  return (
+    <div className="space-y-3 sm:space-y-4">
+      {/* Top Clean Header + Sub-Tab Switcher */}
+      <section className="neu-card rounded-2xl p-3 sm:p-5 space-y-2.5 sm:space-y-3.5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 sm:gap-3">
+          <div>
+            <h2 className="inline-flex items-center gap-2 font-display text-sm sm:text-lg font-extrabold text-slate-900">
+              <Trophy className="w-4 h-4 sm:w-5 sm:h-5 text-amber-600 shrink-0" strokeWidth={2.2} />
+              <span>Sonuçlar &amp; Karne · {hippodrome.name}</span>
+            </h2>
+            <p className="hidden sm:block text-xs text-slate-600 mt-0.5">
+              Resmi TJK sonuçları, simülasyon dereceleri, bülten tahmin sırası ve AGF oranları tek tabloda
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="neu-inset-sm px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-xl text-[10.5px] sm:text-[11px] font-mono tabular-nums text-emerald-800 inline-flex items-center gap-1">
+              <Timer className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-emerald-700" strokeWidth={2.2} />
+              <span>
+                Oto Aktarım
+                {lastAutoResultsSyncAt
+                  ? ` · ${new Date(lastAutoResultsSyncAt).toLocaleTimeString('tr-TR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}`
+                  : ' (60s)'}
+              </span>
+            </div>
+            <button
+              onClick={() => onFetchOfficialResults(hippodrome)}
+              disabled={resultsRefreshing}
+              className="neu-btn-emerald min-h-[34px] sm:min-h-[40px] px-3 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${resultsRefreshing ? 'animate-spin' : ''}`}
+                strokeWidth={2.2}
+              />
+              <span>{resultsRefreshing ? 'Alınıyor...' : 'Sonuçları Çek'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Organized Sub-Tabs + Koşu Simülasyonu Strip */}
+        <div className="pt-2 border-t border-slate-300/60 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            <button
+              type="button"
+              onClick={() => setSubTab('bulletin')}
+              className={`min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3.5 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition ${
+                subTab === 'bulletin' ? 'neu-btn-active' : 'neu-btn text-slate-700'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+              <span>Bülten Sonucu</span>
+              {officialFinishedRaces.length > 0 && (
+                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                  {officialFinishedRaces.length}/{hippodrome.races.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('simulation')}
+              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition ${
+                subTab === 'simulation' ? 'neu-btn-active' : 'neu-btn text-slate-700'
+              }`}
+            >
+              <Flag className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+              <span>Simülasyon Sonuçları</span>
+              <span className="font-mono text-[10px] opacity-80">({simEntries.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('winning')}
+              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition ${
+                subTab === 'winning' ? 'neu-btn-active' : 'neu-btn text-slate-700'
+              }`}
+            >
+              <Ticket className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+              <span>Tutan Kuponlar</span>
+              <span className="font-mono text-[10px] opacity-80">({winningCoupons.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('archive')}
+              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition ${
+                subTab === 'archive' ? 'neu-btn-active' : 'neu-btn text-slate-700'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+              <span>Geçmiş &amp; Bulut Arşivi</span>
+              <span className="font-mono text-[10px] opacity-80">({raceArchives.length})</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="text-[11px] font-mono text-slate-600 hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg neu-inset-sm">
+              {firebaseUser?.emailVerified ? (
+                <>
+                  <Cloud className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Bulut Arşivi Eşitli</span>
+                </>
+              ) : (
+                <>
+                  <Database className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Yerel Arşiv</span>
+                </>
+              )}
+            </div>
+            {activeBulletinRace && (
+              <button
+                type="button"
+                onClick={() => onStartSimulation(activeRaceIdx)}
+                className="neu-btn-accent min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+              >
+                <Tv className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                <span>Koşu Simülasyonu ({activeBulletinRace.number}.K)</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* SUB-TAB 1: BÜLTEN STİLİNDE SONUÇLAR */}
+      {subTab === 'bulletin' && activeBulletinRace && bulletinTableData && (
+        <div className="space-y-4">
+          {/* Race Selector Bar */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap py-0.5">
+            {hippodrome.races.map((race, rIdx) => {
+              const isSelected = activeRaceIdx === rIdx;
+              const isOffDone = race.hasOfficialResults;
+              const isSimDone = Boolean(simResultsMap[`${hippodrome.date}_${hippodrome.key}_${race.number}`]);
+              return (
+                  <button
+                    key={`res-race-pill-${race.number}-${rIdx}`}
+                    type="button"
+                    onClick={() => {
+                      setBulletinRaceIdx(rIdx);
+                      onSyncRaceIndex?.(rIdx);
+                    }}
+                    className={`min-h-[38px] px-3 rounded-xl font-mono text-xs font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition ${
+                      isSelected ? 'neu-btn-accent' : 'neu-btn text-slate-700'
+                    }`}
+                  >
+                  <span>
+                    {race.number}. Koşu · {race.time}
+                  </span>
+                  {isOffDone && (
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        isSelected ? 'bg-emerald-300' : 'bg-emerald-600'
+                      }`}
+                      title="Resmi TJK sonucu mevcut"
+                    />
+                  )}
+                  {!isOffDone && isSimDone && (
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        isSelected ? 'bg-amber-300' : 'bg-amber-500'
+                      }`}
+                      title="Simülasyon sonucu mevcut"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* TJK Bulletin Style Race Result Table */}
+          <section className="neu-card rounded-2xl overflow-hidden">
+            <div className="bg-slate-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-display text-sm sm:text-base font-extrabold">
+                    {activeBulletinRace.number}. Koşu
+                  </span>
+                  <span className="font-mono text-xs text-amber-300">
+                    {activeBulletinRace.time}
+                  </span>
+                  <span className="text-xs font-semibold text-slate-200">
+                    {activeBulletinRace.distance} {activeBulletinRace.surfaceLabel}
+                  </span>
+                  <span className="text-xs text-slate-400 hidden sm:inline">
+                    {activeBulletinRace.type} {activeBulletinRace.groupInfo}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {bulletinTableData.hasOfficial
+                    ? 'Resmi TJK Koşu Sonucu · İlk 6 ve Bülten Tahmin Karşılaştırması'
+                    : activeSim
+                      ? 'Simülasyon Sıralaması · Bülten Tahmini & AGF Karşılaştırması'
+                      : 'Koşu henüz sonuçlanmadı — Bülten Tahmin Sıralaması ve AGF önizlemesi'}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {bulletinTableData.top1Hit && (
+                  <span className="text-[10.5px] font-mono font-extrabold px-2 py-1 rounded-lg bg-emerald-600 text-white">
+                    1. Aday Kazandı!
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onStartSimulation(activeRaceIdx)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  <span>Koştur</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectRaceIndex(activeRaceIdx)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-amber-300 text-xs font-bold transition"
+                >
+                  <span>Program</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#dfe5ee] text-[10.5px] font-bold text-slate-700 border-b border-slate-300/80 uppercase tracking-wider">
+                    <th className="py-2 px-2.5 text-center w-12">Sıra</th>
+                    <th className="py-2 px-2 text-center w-10">No</th>
+                    <th className="py-2 px-2.5">At İsmi / Takı</th>
+                    <th className="py-2 px-2 hidden md:table-cell">Yaş</th>
+                    <th className="py-2 px-2 text-center hidden sm:table-cell">Kilo</th>
+                    <th className="py-2 px-2.5">Jokey</th>
+                    <th className="py-2 px-2 text-right">Gny</th>
+                    <th className="py-2 px-2.5 text-right">AGF</th>
+                    <th className="py-2 px-2.5 text-center">Bülten Tahmini</th>
+                    <th className="py-2 px-2 text-center hidden sm:table-cell">Sim</th>
+                    <th className="py-2 px-2.5 text-right">Fark / Derece</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-300/60">
+                  {bulletinTableData.displayed.map((horse, idx) => {
+                    const off = horse.officialResult;
+                    const simRow = bulletinTableData.simRankMap.get(horse.id);
+                    const displayRank = off?.rank || simRow?.rank || idx + 1;
+                    const predRank = bulletinTableData.predRankMap.get(horse.id) || idx + 1;
+                    const agfRank = bulletinTableData.agfRankMap.get(horse.id) || 0;
+                    const gny = off?.ganyan || horse.ganyan || 0;
+                    const agfPct = off?.agfPct || horse.agfPercentage || 0;
+
+                    return (
+                      <tr
+                        key={`blt-res-${activeBulletinRace.number}-${horse.id}-${idx}`}
+                        onClick={() => onInspectHorse?.(activeRaceIdx, horse)}
+                        className={`transition-colors ${
+                          onInspectHorse ? 'cursor-pointer hover:bg-white/60' : 'hover:bg-white/40'
+                        } ${displayRank === 1 && (off || simRow) ? 'bg-emerald-500/8' : ''}`}
+                      >
+                        <td className="py-2 px-2.5 text-center">
+                          <span
+                            className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-mono text-[11px] font-extrabold ${
+                              !off && !simRow
+                                ? 'bg-slate-200 text-slate-600'
+                                : displayRank === 1
+                                  ? 'bg-emerald-600 text-white'
+                                  : displayRank === 2
+                                    ? 'bg-blue-600 text-white'
+                                    : displayRank === 3
+                                      ? 'bg-amber-600 text-white'
+                                      : 'bg-slate-200 text-slate-800'
+                            }`}
+                          >
+                            {off || simRow ? `${displayRank}.` : '-'}
+                          </span>
+                        </td>
+
+                        <td className="py-2 px-2 text-center font-mono font-bold text-slate-700">
+                          {horse.startNumber}
+                        </td>
+
+                        <td className="py-2 px-2.5 min-w-[140px]">
+                          <div className="flex items-center gap-1.5">
+                            {horse.formaUrl && (
+                              <img
+                                src={horse.formaUrl}
+                                alt=""
+                                className="w-5 h-5 object-contain shrink-0"
+                                loading="lazy"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="font-display font-extrabold text-slate-900 truncate">
+                                {horse.name}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {horse.equipment || '-'} · {horse.scoreBreakdown?.runningStyle || 'Takipçi'}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-2 px-2 text-[11px] text-slate-600 whitespace-nowrap hidden md:table-cell">
+                          {horse.age}
+                        </td>
+
+                        <td className="py-2 px-2 text-center font-mono font-semibold text-slate-700 hidden sm:table-cell">
+                          {horse.weight}
+                        </td>
+
+                        <td className="py-2 px-2.5 text-slate-800 font-medium truncate max-w-[120px]">
+                          {horse.jockey}
+                        </td>
+
+                        <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                          {gny > 0 && gny < 900 ? (
+                            <span
+                              className={
+                                displayRank === 1 && (off || simRow)
+                                  ? 'inline-block px-1.5 py-0.5 rounded bg-emerald-600 text-white font-extrabold'
+                                  : displayRank <= 3 && (off || simRow)
+                                    ? 'font-extrabold text-emerald-800'
+                                    : 'font-bold text-slate-900'
+                              }
+                            >
+                              {gny.toFixed(2)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">-</span>
+                          )}
+                        </td>
+
+                        <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="font-bold text-slate-900">
+                            {agfPct > 0 ? `%${agfPct.toFixed(1)}` : '-'}
+                          </div>
+                          {agfRank > 0 && (
+                            <div className="text-[10px] text-slate-500">{agfRank}. AGF</div>
+                          )}
+                        </td>
+
+                        <td className="py-2 px-2.5 text-center font-mono tabular-nums whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-extrabold ${
+                              predRank === 1
+                                ? 'bg-emerald-600 text-white'
+                                : predRank <= 3
+                                  ? 'bg-blue-600/15 text-blue-900'
+                                  : predRank === 4
+                                    ? 'bg-amber-500/20 text-amber-900'
+                                    : 'bg-slate-200/80 text-slate-700'
+                            }`}
+                          >
+                            <span>{predRank}. Tahmin</span>
+                            <span className="opacity-80">({Math.round(horse.predictionScore)}p)</span>
+                          </span>
+                        </td>
+
+                        <td className="py-2 px-2 text-center font-mono font-bold text-slate-700 hidden sm:table-cell">
+                          {simRow ? `${simRow.rank}.` : '-'}
+                        </td>
+
+                        <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          {off ? (
+                            <div>
+                              <div className="font-extrabold text-emerald-800">{off.time || '-'}</div>
+                              <div className="text-[10px] text-slate-600">
+                                {off.margin || (off.rank === 1 ? 'Kazanan' : '')}
+                              </div>
+                            </div>
+                          ) : simRow ? (
+                            <div>
+                              <div className="font-bold text-slate-900">{simRow.time}</div>
+                              <div className="text-[10px] text-slate-600">{simRow.margin}</div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Bekleniyor</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {bulletinTableData.totalActive > 6 && (
+              <div className="px-4 py-2.5 bg-[#dfe5ee]/65 border-t border-slate-300/60 flex items-center justify-between text-xs">
+                <span className="text-slate-600">
+                  İlk 6 gösteriliyor (Toplam {bulletinTableData.totalActive} safkan)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllBulletinRows((prev) => !prev)}
+                  className="font-bold text-rose-700 hover:underline"
+                >
+                  {showAllBulletinRows
+                    ? 'Sadece İlk 6’yı Göster'
+                    : `Tüm Koşuyu Göster (${bulletinTableData.totalActive})`}
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Summary Grid of All Officially Finished Races in Hippodrome */}
+          {officialFinishedRaces.length > 0 && (
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between px-1">
+                <h3 className="font-display text-sm font-extrabold text-slate-900">
+                  Biten Koşular Özeti ({officialFinishedRaces.length}/{hippodrome.races.length})
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {officialFinishedRaces.map((race) => {
+                  const rIdx = hippodrome.races.findIndex((r) => r.number === race.number);
+                  const ranked = race.horses
+                    .filter((h) => h.officialResult && h.officialResult.rank > 0)
+                    .sort((a, b) => (a.officialResult?.rank || 99) - (b.officialResult?.rank || 99))
+                    .slice(0, 6);
+                  const byPred = [...race.horses]
+                    .filter((h) => !h.scratched)
+                    .sort((a, b) => b.predictionScore - a.predictionScore);
+                  const predMap = new Map(byPred.map((h, i) => [h.id, i + 1]));
+
+                  return (
+                    <button
+                      key={`sum-off-${race.number}`}
+                      type="button"
+                      onClick={() => {
+                        if (rIdx >= 0) setBulletinRaceIdx(rIdx);
+                      }}
+                      className="neu-card-sm rounded-xl p-3 text-left space-y-2 hover:translate-y-[-1px] transition-all"
+                    >
+                      <div className="flex items-center justify-between text-xs border-b border-slate-300/60 pb-1.5">
+                        <span className="font-display font-extrabold text-slate-900">
+                          {race.number}. Koşu · {race.time}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-600">
+                          {race.distance} {race.surfaceLabel}
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        {ranked.map((h) => {
+                          const pRank = predMap.get(h.id);
+                          const gny = h.officialResult?.ganyan || h.ganyan || 0;
+                          return (
+                            <div
+                              key={`sum-row-${race.number}-${h.id}`}
+                              className="flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className={`font-mono font-extrabold w-4 ${
+                                    h.officialResult!.rank === 1
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-700'
+                                  }`}
+                                >
+                                  {h.officialResult!.rank}.
+                                </span>
+                                <span className="font-mono text-slate-500">#{h.startNumber}</span>
+                                <span className="font-bold text-slate-900 truncate">{h.name}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-[10px]">
+                                {pRank && (
+                                  <span className="px-1 rounded bg-rose-600/15 text-rose-800 font-bold">
+                                    T{pRank}
+                                  </span>
+                                )}
+                                {gny > 0 && gny < 900 && (
+                                  <span
+                                    className={`font-bold ${
+                                      h.officialResult!.rank === 1
+                                        ? 'text-emerald-800'
+                                        : 'text-slate-800'
+                                    }`}
+                                  >
+                                    Gny {gny.toFixed(2)}
+                                  </span>
+                                )}
+                                <span className="text-slate-600">
+                                  {h.agfPercentage > 0 ? `%${h.agfPercentage.toFixed(1)}` : ''}
+                                </span>
+                                <span className="font-bold text-emerald-800">
+                                  {h.officialResult!.time || '-'}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 2: SİMÜLASYON SONUÇLARI (BULLETIN STYLE WITH İLK 6, BÜLTEN TAHMİNİ & AGF) */}
+      {subTab === 'simulation' && (
+        <section className="neu-card rounded-2xl p-4 sm:p-5 space-y-4">
+          {simEntries.length === 0 ? (
+            <div className="neu-inset rounded-xl p-6 text-center space-y-2">
+              <div className="font-display text-sm font-bold text-slate-800">
+                Henüz Simülasyon Sonucu Bulunmuyor
+              </div>
+              <p className="text-xs text-slate-600 max-w-md mx-auto">
+                Dashboard veya Program üzerinden bir koşuyu simüle ettiğinizde İlk 6 sıralama, fotofiniş farkları, bülten tahmini ve AGF karşılaştırması burada kaydedilir.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {simEntries.map((sim) => {
+                const byScore = [...sim.rows].sort((a, b) => b.score - a.score);
+                const rankByScore = new Map(byScore.map((r, i) => [r.id, i + 1]));
+                const simRaceObj = hippodrome.races.find((r) => r.number === sim.raceNumber);
+
+                return (
+                  <div key={sim.raceKey} className="neu-inset rounded-xl overflow-hidden">
+                    <div className="px-3.5 sm:px-4 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="font-display font-bold">
+                        {sim.hippodromeName} · {sim.raceNumber}. Koşu ({sim.raceTime}) —{' '}
+                        {sim.distanceMeters}m {sim.surface}
+                      </div>
+                      <div className="inline-flex items-center gap-1 font-mono text-amber-300">
+                        <Timer className="w-3.5 h-3.5" strokeWidth={2.2} />
+                        <span>Şans: ±%{sim.luckPct} · İlk 6</span>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left border-collapse">
+                        <thead>
+                          <tr className="text-[10.5px] text-slate-600 border-b border-slate-300/70 bg-[#dfe5ee]/75">
+                            <th className="py-2 px-2.5 font-bold">Sıra</th>
+                            <th className="py-2 px-2.5 font-bold">No / Safkan</th>
+                            <th className="py-2 px-2.5 font-bold">Jokey</th>
+                            <th className="py-2 px-2.5 font-bold text-center">Bülten Tahmini</th>
+                            <th className="py-2 px-2.5 font-bold text-right">Gny</th>
+                            <th className="py-2 px-2.5 font-bold text-right">AGF</th>
+                            <th className="py-2 px-2.5 font-bold text-right hidden sm:table-cell">Şans</th>
+                            <th className="py-2 px-2.5 font-bold text-right">Fark</th>
+                            <th className="py-2 px-2.5 font-bold text-right">Derece</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-300/50">
+                          {sim.rows.slice(0, 6).map((row, rIdx) => {
+                            const predRank = row.bulletinRank ?? rankByScore.get(row.id) ?? 0;
+                            const matchedHorse = simRaceObj?.horses.find(
+                              (h) => h.id === row.id || h.startNumber === row.startNumber
+                            );
+                            const rowGny =
+                              matchedHorse?.officialResult?.ganyan || matchedHorse?.ganyan || 0;
+                            return (
+                              <tr
+                                key={`${sim.raceKey}-${row.id}-${row.startNumber}-${rIdx}`}
+                                className="hover:bg-white/40"
+                              >
+                                <td className="py-2 px-2.5 font-mono font-extrabold">
+                                  <span
+                                    className={`inline-flex items-center justify-center w-6 h-6 rounded-md text-[11px] ${
+                                      row.rank === 1
+                                        ? 'bg-emerald-600 text-white'
+                                        : row.rank === 2
+                                          ? 'bg-blue-600 text-white'
+                                          : row.rank === 3
+                                            ? 'bg-amber-600 text-white'
+                                            : 'bg-slate-200 text-slate-700'
+                                    }`}
+                                  >
+                                    {row.rank}.
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2.5 font-semibold text-slate-900 whitespace-nowrap">
+                                  <span
+                                    className="inline-block w-2 h-3 rounded-xs mr-1.5 align-middle"
+                                    style={{ backgroundColor: row.color }}
+                                  />
+                                  <span className="font-mono text-slate-500 mr-1">
+                                    #{row.startNumber}
+                                  </span>
+                                  {row.name}
+                                </td>
+                                <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap">
+                                  {row.jockey}
+                                </td>
+                                <td className="py-2 px-2.5 text-center font-mono">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-bold ${
+                                      predRank === 1
+                                        ? 'bg-emerald-600 text-white'
+                                        : predRank <= 3
+                                          ? 'bg-blue-600/15 text-blue-900'
+                                          : 'bg-slate-200 text-slate-700'
+                                    }`}
+                                  >
+                                    T{predRank} · {Math.round(row.score)}p
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                                  {rowGny > 0 && rowGny < 900 ? rowGny.toFixed(2) : '-'}
+                                </td>
+                                <td className="py-2 px-2.5 text-right font-mono font-bold text-slate-800">
+                                  {row.agfPct && row.agfPct > 0 ? `%${row.agfPct.toFixed(1)}` : '-'}
+                                </td>
+                                <td
+                                  className={`py-2 px-2.5 text-right font-mono font-semibold hidden sm:table-cell ${
+                                    row.luckModifierPct >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                                  }`}
+                                >
+                                  {row.luckModifierPct >= 0
+                                    ? `+${row.luckModifierPct}%`
+                                    : `${row.luckModifierPct}%`}
+                                </td>
+                                <td className="py-2 px-2.5 text-right font-mono text-slate-700">
+                                  {row.rank === 1 ? 'Kazanan' : row.marginLabel}
+                                </td>
+                                <td className="py-2 px-2.5 text-right font-mono font-bold text-slate-900">
+                                  {row.officialTimeStr}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SUB-TAB 3: GEÇMİŞ & BULUT ARŞİVİ */}
+      {subTab === 'archive' && (
+        <div className="space-y-4">
+          {/* Cloud Sync Strip */}
+          <section className="neu-card rounded-2xl p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  firebaseUser?.emailVerified
+                    ? 'bg-emerald-600/15 text-emerald-700'
+                    : 'bg-slate-800/10 text-slate-700'
+                }`}
+              >
+                {firebaseUser?.emailVerified ? (
+                  <Cloud className="w-5 h-5" strokeWidth={2.2} />
+                ) : (
+                  <Database className="w-5 h-5" strokeWidth={2.2} />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-display text-xs sm:text-sm font-extrabold text-slate-900">
+                    {firebaseUser?.emailVerified
+                      ? 'Bulut + Yerel Çift Katmanlı Arşiv Aktif'
+                      : 'Yerel Veritabanı (IndexedDB) Arşivi Aktif'}
+                  </span>
+                  <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-900/10 text-slate-700">
+                    {raceArchives.length} Koşu Kayıtlı
+                  </span>
+                </div>
+                <p className="text-[11px] sm:text-xs text-slate-600 truncate mt-0.5">
+                  {firebaseUser?.emailVerified
+                    ? `Eşitlenen Hesap: ${firebaseUser.email || firebaseUser.displayName || 'Doğrulanmış Kullanıcı'}`
+                    : 'Cihazlar arası bulut senkronizasyonu için Google ile bağlanın.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onArchiveLatestDay}
+                disabled={archiveSyncing}
+                className="neu-btn min-h-[40px] px-3.5 rounded-xl text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <History
+                  className={`w-3.5 h-3.5 text-rose-600 ${archiveSyncing ? 'animate-spin' : ''}`}
+                  strokeWidth={2.2}
+                />
+                <span>
+                  {archiveSyncing ? 'Kaydediliyor...' : 'Dünkü / Son Biten Bülteni Kaydet'}
+                </span>
+              </button>
+
+              {firebaseUser?.emailVerified ? (
+                <button
+                  type="button"
+                  onClick={onSignOutGoogle}
+                  disabled={authBusy}
+                  className="neu-btn min-h-[40px] px-3.5 rounded-xl text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <LogOut className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  <span>Çıkış</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignInGoogle}
+                  disabled={authBusy}
+                  className="neu-btn-active min-h-[40px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {authBusy ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" strokeWidth={2.2} />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  )}
+                  <span>Google ile Eşitle</span>
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Archive Filters + KPI Strip + Cards */}
+          <section className="neu-card rounded-2xl p-3.5 sm:p-5 space-y-4">
+            {archiveStatusMsg && (
+              <div className="neu-inset-sm rounded-xl px-3.5 py-2 text-xs text-slate-700 flex items-center gap-2">
+                <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" strokeWidth={2.2} />
+                <span>{archiveStatusMsg}</span>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFilter('all');
+                    setHippoFilter('ALL');
+                  }}
+                  className={`min-h-[36px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                    dateFilter === 'all' ? 'neu-btn-active' : 'neu-btn text-slate-700'
+                  }`}
+                >
+                  Tümü ({raceArchives.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFilter('latest_past');
+                    setHippoFilter('ALL');
+                  }}
+                  className={`min-h-[36px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                    dateFilter === 'latest_past' ? 'neu-btn-accent' : 'neu-btn text-slate-700'
+                  }`}
+                >
+                  Dünkü / Son Biten
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFilter('today');
+                    setHippoFilter('ALL');
+                  }}
+                  className={`min-h-[36px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                    dateFilter === 'today' ? 'neu-btn-active' : 'neu-btn text-slate-700'
+                  }`}
+                >
+                  Bugünkü Bülten
+                </button>
+                {distinctDates.map(([ymd, formatted]) => (
+                  <button
+                    key={ymd}
+                    type="button"
+                    onClick={() => {
+                      setDateFilter(ymd);
+                      setHippoFilter('ALL');
+                    }}
+                    className={`min-h-[36px] px-3 rounded-xl font-mono text-[11px] font-bold whitespace-nowrap transition ${
+                      dateFilter === ymd ? 'neu-btn-active' : 'neu-btn text-slate-700'
+                    }`}
+                  >
+                    {formatted}
+                  </button>
+                ))}
+              </div>
+
+              {archiveHippos.length > 1 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setHippoFilter('ALL')}
+                    className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${
+                      hippoFilter === 'ALL' ? 'neu-btn-active' : 'neu-btn text-slate-700'
+                    }`}
+                  >
+                    Tüm Hipodromlar
+                  </button>
+                  {archiveHippos.map((hName) => (
+                    <button
+                      key={hName}
+                      type="button"
+                      onClick={() => setHippoFilter(hName)}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${
+                        hippoFilter === hName ? 'neu-btn-active' : 'neu-btn text-slate-700'
+                      }`}
+                    >
+                      {hName}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="neu-inset-sm rounded-xl p-3">
+                <div className="text-[11px] font-semibold text-slate-500">Arşivlenen Koşu</div>
+                <div className="font-mono text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                  {archiveKpis.totalRecords}
+                  <span className="text-[11px] font-semibold text-slate-500 ml-1">
+                    ({archiveKpis.totalFinished} bitti)
+                  </span>
+                </div>
+              </div>
+              <div className="neu-inset-sm rounded-xl p-3">
+                <div className="text-[11px] font-semibold text-slate-500">1. Aday Kazandı</div>
+                <div className="font-mono text-lg sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                  %{archiveKpis.top1WinPct}
+                </div>
+              </div>
+              <div className="neu-inset-sm rounded-xl p-3">
+                <div className="text-[11px] font-semibold text-slate-500">1. Aday İlk 3</div>
+                <div className="font-mono text-lg sm:text-xl font-extrabold text-blue-700 mt-0.5 tabular-nums">
+                  %{archiveKpis.top1PlacePct}
+                </div>
+              </div>
+              <div className="neu-inset-sm rounded-xl p-3">
+                <div className="text-[11px] font-semibold text-slate-500">İlk 4’te İlk 3 Kapsama</div>
+                <div className="font-mono text-lg sm:text-xl font-extrabold text-rose-700 mt-0.5 tabular-nums">
+                  %{archiveKpis.top3CoveragePct}
+                </div>
+              </div>
+            </div>
+
+            {filteredArchives.length === 0 ? (
+              <div className="neu-inset rounded-xl p-6 text-center space-y-2">
+                <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-slate-800/10 text-slate-600">
+                  {archiveSyncing ? (
+                    <RefreshCw className="w-5 h-5 animate-spin" strokeWidth={2.2} />
+                  ) : (
+                    <CloudOff className="w-5 h-5" strokeWidth={2.2} />
+                  )}
+                </div>
+                <div className="font-display text-sm font-bold text-slate-800">
+                  {archiveSyncing
+                    ? 'En son biten yarış bülteni ve tahminler kaydediliyor...'
+                    : 'Bu filtre için kayıtlı koşu bulunamadı'}
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {filteredArchives.slice(0, 36).map((rec) => {
+                  const officialCount = rec.officialTop6.length;
+                  return (
+                    <div key={rec.archiveId} className="neu-inset rounded-xl overflow-hidden">
+                      <div className="px-3.5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-display font-bold truncate">
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/15 text-amber-300 shrink-0">
+                              {rec.raceDateFormatted}
+                            </span>
+                            <span className="truncate">
+                              {rec.hippodromeName} · {rec.raceNumber}. Koşu ({rec.raceTime})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                            {rec.distanceMeters}m {rec.surface}
+                            {rec.isYesterdayOrPast ? ' · Son Biten Bülten' : ' · Güncel Bülten'}
+                          </div>
+                        </div>
+
+                        <span
+                          className={`text-[10px] font-mono font-extrabold px-2 py-1 rounded-md shrink-0 ${
+                            !rec.hasOfficialResults
+                              ? 'bg-slate-700 text-slate-200'
+                              : rec.top1WinHit
+                                ? 'bg-emerald-500 text-white'
+                                : rec.top3InTop4Count >= 2
+                                  ? 'bg-blue-500 text-white'
+                                  : 'bg-slate-700 text-amber-200'
+                          }`}
+                        >
+                          {!rec.hasOfficialResults
+                            ? 'Tahmin Kayıtlı'
+                            : rec.top1WinHit
+                              ? '1. Aday Kazandı!'
+                              : `İlk 3’te ${rec.top3InTop4Count}/3`}
+                        </span>
+                      </div>
+
+                      <div className="px-3 py-2 bg-[#dfe5ee]/85 border-b border-slate-300/70 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
+                            <Target className="w-3.5 h-3.5 text-rose-600 shrink-0" strokeWidth={2.2} />
+                            <span>Uygulamanın İlk 4 Tahmini</span>
+                          </span>
+                          <Award className="w-3.5 h-3.5 text-amber-600" />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {rec.top4Predictions.map((pred) => {
+                            const offRank = pred.officialRank;
+                            const isWinner = offRank === 1;
+                            const isTop3 = offRank !== null && offRank >= 1 && offRank <= 3;
+                            return (
+                              <div
+                                key={`${rec.archiveId}-p-${pred.rank}-${pred.startNumber}`}
+                                className={`neu-card-sm rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 ${
+                                  isWinner
+                                    ? 'ring-1 ring-emerald-500/70 bg-emerald-500/10'
+                                    : isTop3
+                                      ? 'ring-1 ring-blue-500/45'
+                                      : ''
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-[10px] font-semibold text-slate-500 truncate">
+                                    {pred.rank}. Tahmin · #{pred.startNumber}
+                                  </div>
+                                  <div className="font-display text-xs font-bold text-slate-900 truncate">
+                                    {pred.name}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0 font-mono tabular-nums">
+                                  <div className="text-[11px] font-extrabold text-slate-800">
+                                    {pred.score}p
+                                  </div>
+                                  {offRank ? (
+                                    <div
+                                      className={`text-[10px] font-extrabold ${
+                                        isWinner
+                                          ? 'text-emerald-700'
+                                          : isTop3
+                                            ? 'text-blue-700'
+                                            : 'text-slate-500'
+                                      }`}
+                                    >
+                                      Sonuç:{offRank}.
+                                    </div>
+                                  ) : (
+                                    <div className="text-[10px] text-slate-400">
+                                      {pred.agfPct > 0 ? `%${pred.agfPct}` : '-'}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {officialCount > 0 ? (
+                        <div className="divide-y divide-slate-300/55">
+                          {rec.officialTop6.map((fin) => (
+                            <div
+                              key={`${rec.archiveId}-off-${fin.rank}-${fin.startNumber}`}
+                              className="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-white/35"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-mono text-[11px] font-extrabold shrink-0 ${
+                                    fin.rank === 1
+                                      ? 'bg-emerald-600 text-white'
+                                      : fin.rank === 2
+                                        ? 'bg-blue-600 text-white'
+                                        : fin.rank === 3
+                                          ? 'bg-amber-600 text-white'
+                                          : 'bg-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  {fin.rank}.
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1 font-display text-xs font-bold text-slate-900 truncate">
+                                    <span className="font-mono text-slate-500">#{fin.startNumber}</span>
+                                    <span className="truncate">{fin.name}</span>
+                                    {fin.appPredRank && (
+                                      <span className="text-[9px] font-mono font-extrabold px-1.5 rounded bg-rose-600/15 text-rose-800 shrink-0">
+                                        T{fin.appPredRank}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10.5px] text-slate-600 truncate">
+                                    {fin.jockey}
+                                    {fin.agfPct > 0 ? ` · AGF %${fin.agfPct.toFixed(1)}` : ''}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="text-right shrink-0 font-mono tabular-nums">
+                                <div className="text-xs font-bold text-emerald-800">
+                                  {fin.time}
+                                  {fin.ganyan > 0 && fin.ganyan < 900 && (
+                                    <span className="ml-1.5 text-slate-900 font-extrabold">
+                                      · Gny {fin.ganyan.toFixed(2)}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-600">
+                                  {fin.margin || (fin.rank === 1 ? 'Kazanan' : '')}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="px-3.5 py-3 text-[11px] text-slate-600">
+                          Koşu öncesi tahminler arşivlendi; resmi TJK sonucu açıklandığında otomatik eşleştirilecek.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* SUB-TAB 3B: TUTAN KUPONLAR */}
+      {subTab === 'winning' && (
+        <section className="neu-card rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-extrabold text-slate-900 inline-flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Tutan Altılı Kuponlar (04.12.2026+)</span>
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Altılı şablonlarından 6/6 kazanan kuponlar ve resmi TJK 6&apos;lı Ganyan ikramiyeleri
+              </p>
+            </div>
+            <span className="font-mono text-xs font-extrabold px-2.5 py-1 rounded-lg bg-emerald-600/15 text-emerald-800">
+              {winningCoupons.length} Kupon
+            </span>
+          </div>
+
+          {winningCoupons.length === 0 ? (
+            <div className="neu-inset rounded-xl p-6 text-center text-xs text-slate-600">
+              04.12.2026 itibarıyla henüz 6/6 tamamlanan tutan kupon kaydı yok. Koşular sonuçlandıkça otomatik kaydedilecektir.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {winningCoupons.map((wc) => (
+                <WinningCouponTemplateCard
+                  key={`res-wc-${wc.couponId}`}
+                  coupon={wc}
+                  onShare={(shareData) => setShareCoupon(shareData)}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      <SocialCouponShareModal coupon={shareCoupon} onClose={() => setShareCoupon(null)} />
+    </div>
+  );
+};
+
+export default ResultsPanel;

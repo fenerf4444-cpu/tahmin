@@ -1,0 +1,465 @@
+{
+  "entities": {
+    "ArchivedRacePrediction": {
+      "title": "ArchivedRacePrediction",
+      "description": "Immutable/updatable race bulletin record storing pre-race Top-4 algorithm predictions, hit metrics, and official TJK race results for today and recently finished racing days.",
+      "type": "object",
+      "properties": {
+        "archiveId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "raceDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 8,
+          "pattern": "^[0-9]{8}$"
+        },
+        "raceDateFormatted": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "hippodromeKey": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hippodromeName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "raceNumber": {
+          "type": "number"
+        },
+        "raceTime": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "distanceMeters": {
+          "type": "number"
+        },
+        "surface": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "isYesterdayOrPast": {
+          "type": "boolean"
+        },
+        "hasOfficialResults": {
+          "type": "boolean"
+        },
+        "top1WinHit": {
+          "type": "boolean"
+        },
+        "top1PlaceHit": {
+          "type": "boolean"
+        },
+        "top3InTop4Count": {
+          "type": "number"
+        },
+        "top4Predictions": {
+          "type": "array"
+        },
+        "officialTop6": {
+          "type": "array"
+        },
+        "settingsSnapshot": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "archiveId",
+        "ownerId",
+        "raceDate",
+        "raceDateFormatted",
+        "hippodromeKey",
+        "hippodromeName",
+        "city",
+        "raceNumber",
+        "raceTime",
+        "distanceMeters",
+        "surface",
+        "isYesterdayOrPast",
+        "hasOfficialResults",
+        "top1WinHit",
+        "top1PlaceHit",
+        "top3InTop4Count",
+        "top4Predictions",
+        "officialTop6",
+        "settingsSnapshot",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArchivedSimResult": {
+      "title": "ArchivedSimResult",
+      "description": "Persisted 3D broadcast simulation result with pre-race Top-4 picks and finish order.",
+      "type": "object",
+      "properties": {
+        "simId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "raceKey": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "hippodromeName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "raceNumber": {
+          "type": "number"
+        },
+        "raceTime": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "distanceMeters": {
+          "type": "number"
+        },
+        "surface": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "luckPct": {
+          "type": "number"
+        },
+        "simulatedAt": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "simId",
+        "ownerId",
+        "raceKey",
+        "hippodromeName",
+        "city",
+        "raceNumber",
+        "raceTime",
+        "distanceMeters",
+        "surface",
+        "luckPct",
+        "simulatedAt",
+        "rows",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserAlgorithmSettings": {
+      "title": "UserAlgorithmSettings",
+      "description": "User algorithm weight preferences synced across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "agfWeight": {
+          "type": "number"
+        },
+        "formCloseWeight": {
+          "type": "number"
+        },
+        "layoffTargetWeight": {
+          "type": "number"
+        },
+        "speedGalopWeight": {
+          "type": "number"
+        },
+        "handicapCityWeight": {
+          "type": "number"
+        },
+        "synergyWeight": {
+          "type": "number"
+        },
+        "simulationLuckPct": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "agfWeight",
+        "formCloseWeight",
+        "layoffTargetWeight",
+        "speedGalopWeight",
+        "handicapCityWeight",
+        "synergyWeight",
+        "simulationLuckPct",
+        "updatedAt"
+      ]
+    },
+    "WinningCouponRecord": {
+      "title": "WinningCouponRecord",
+      "description": "Verified 6/6 winning Altili Ganyan coupon template with official TJK 6'li Ganyan payout amount (strictly non-PII, public readable).",
+      "type": "object",
+      "properties": {
+        "couponId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 8,
+          "pattern": "^20[0-9]{6}$"
+        },
+        "dateFormatted": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "hippodromeKey": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hippodromeName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "window": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "windowLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "templateId": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "sourceLabel": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "templateTitle": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "styleTag": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "combinationCount": {
+          "type": "number"
+        },
+        "unitPrice": {
+          "type": "number"
+        },
+        "totalCostTl": {
+          "type": "number"
+        },
+        "payoutTl": {
+          "type": ["number", "null"]
+        },
+        "payoutLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "legs": {
+          "type": "array"
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "couponId",
+        "ownerId",
+        "dateStr",
+        "dateFormatted",
+        "hippodromeKey",
+        "hippodromeName",
+        "city",
+        "window",
+        "windowLabel",
+        "templateId",
+        "templateTitle",
+        "styleTag",
+        "combinationCount",
+        "unitPrice",
+        "totalCostTl",
+        "payoutTl",
+        "payoutLabel",
+        "legs",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GanyanBotSharedAnalysis": {
+      "title": "GanyanBotSharedAnalysis",
+      "description": "Write-once locked GanyanBot AI Altili or Single-Race analysis shared publicly across all users (strictly non-PII).",
+      "type": "object",
+      "properties": {
+        "analysisId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 8,
+          "pattern": "^20[0-9]{6}$"
+        },
+        "hippoKey": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hippodromeName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "mode": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "windowLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "raceNumber": {
+          "type": "number"
+        },
+        "usedModel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "summaryText": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 24000
+        },
+        "generatedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "analysisId",
+        "ownerId",
+        "dateStr",
+        "hippoKey",
+        "hippodromeName",
+        "mode",
+        "windowLabel",
+        "raceNumber",
+        "usedModel",
+        "summaryText",
+        "payloadJson",
+        "generatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/raceArchives/{archiveId}": {
+      "schema": {
+        "$ref": "#/entities/ArchivedRacePrediction"
+      },
+      "description": "User's archived race predictions and official TJK bulletin results."
+    },
+    "/users/{userId}/simArchives/{simId}": {
+      "schema": {
+        "$ref": "#/entities/ArchivedSimResult"
+      },
+      "description": "User's persisted 3D simulation race finishes."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": {
+        "$ref": "#/entities/UserAlgorithmSettings"
+      },
+      "description": "User's persisted scoring algorithm weights and simulation luck configuration."
+    },
+    "/winningCoupons/{couponId}": {
+      "schema": {
+        "$ref": "#/entities/WinningCouponRecord"
+      },
+      "description": "Publicly visible winning 6/6 Altili Ganyan coupons (GanyanRadar & GanyanBot AI) captured from 2026-12-04 onward."
+    },
+    "/ganyanBotAnalyses/{analysisId}": {
+      "schema": {
+        "$ref": "#/entities/GanyanBotSharedAnalysis"
+      },
+      "description": "Immutable write-once shared GanyanBot Altili and single-race predictions visible to all users."
+    }
+  }
+}

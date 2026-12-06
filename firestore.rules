@@ -1,0 +1,500 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn() &&
+        request.auth.uid == userId &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isValidSettingsMap(s) {
+      return s is map &&
+        s.keys().hasAll([
+          'agfWeight',
+          'formCloseWeight',
+          'layoffTargetWeight',
+          'speedGalopWeight',
+          'handicapCityWeight',
+          'synergyWeight',
+          'simulationLuckPct'
+        ]) &&
+        s.keys().hasOnly([
+          'agfWeight',
+          'formCloseWeight',
+          'layoffTargetWeight',
+          'speedGalopWeight',
+          'handicapCityWeight',
+          'synergyWeight',
+          'simulationLuckPct'
+        ]) &&
+        s.agfWeight is number && s.agfWeight >= 0 && s.agfWeight <= 100 &&
+        s.formCloseWeight is number && s.formCloseWeight >= 0 && s.formCloseWeight <= 100 &&
+        s.layoffTargetWeight is number && s.layoffTargetWeight >= 0 && s.layoffTargetWeight <= 100 &&
+        s.speedGalopWeight is number && s.speedGalopWeight >= 0 && s.speedGalopWeight <= 100 &&
+        s.handicapCityWeight is number && s.handicapCityWeight >= 0 && s.handicapCityWeight <= 100 &&
+        s.synergyWeight is number && s.synergyWeight >= 0 && s.synergyWeight <= 100 &&
+        s.simulationLuckPct is number && s.simulationLuckPct >= 0 && s.simulationLuckPct <= 30;
+    }
+
+    function isValidRaceArchive(data, userId, archiveId) {
+      return data.keys().hasAll([
+          'archiveId',
+          'ownerId',
+          'raceDate',
+          'raceDateFormatted',
+          'hippodromeKey',
+          'hippodromeName',
+          'city',
+          'raceNumber',
+          'raceTime',
+          'distanceMeters',
+          'surface',
+          'isYesterdayOrPast',
+          'hasOfficialResults',
+          'top1WinHit',
+          'top1PlaceHit',
+          'top3InTop4Count',
+          'top4Predictions',
+          'officialTop6',
+          'settingsSnapshot',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'archiveId',
+          'ownerId',
+          'raceDate',
+          'raceDateFormatted',
+          'hippodromeKey',
+          'hippodromeName',
+          'city',
+          'raceNumber',
+          'raceTime',
+          'distanceMeters',
+          'surface',
+          'isYesterdayOrPast',
+          'hasOfficialResults',
+          'top1WinHit',
+          'top1PlaceHit',
+          'top3InTop4Count',
+          'top4Predictions',
+          'officialTop6',
+          'settingsSnapshot',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.archiveId) && data.archiveId == archiveId &&
+        isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.raceDate is string && data.raceDate.size() == 8 && data.raceDate.matches('^[0-9]{8}$') &&
+        data.raceDateFormatted is string && data.raceDateFormatted.size() >= 8 && data.raceDateFormatted.size() <= 16 &&
+        data.hippodromeKey is string && data.hippodromeKey.size() >= 1 && data.hippodromeKey.size() <= 64 &&
+        data.hippodromeName is string && data.hippodromeName.size() >= 1 && data.hippodromeName.size() <= 100 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.raceNumber is number && data.raceNumber >= 1 && data.raceNumber <= 20 &&
+        data.raceTime is string && data.raceTime.size() >= 1 && data.raceTime.size() <= 16 &&
+        data.distanceMeters is number && data.distanceMeters >= 400 && data.distanceMeters <= 5000 &&
+        data.surface is string && data.surface.size() >= 1 && data.surface.size() <= 40 &&
+        data.isYesterdayOrPast is bool &&
+        data.hasOfficialResults is bool &&
+        data.top1WinHit is bool &&
+        data.top1PlaceHit is bool &&
+        data.top3InTop4Count is number && data.top3InTop4Count >= 0 && data.top3InTop4Count <= 3 &&
+        data.top4Predictions is list && data.top4Predictions.size() <= 4 &&
+        (data.top4Predictions.size() == 0 || data.top4Predictions[0] is map) &&
+        data.officialTop6 is list && data.officialTop6.size() <= 6 &&
+        (data.officialTop6.size() == 0 || data.officialTop6[0] is map) &&
+        isValidSettingsMap(data.settingsSnapshot) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSimArchive(data, userId, simId) {
+      return data.keys().hasAll([
+          'simId',
+          'ownerId',
+          'raceKey',
+          'hippodromeName',
+          'city',
+          'raceNumber',
+          'raceTime',
+          'distanceMeters',
+          'surface',
+          'luckPct',
+          'simulatedAt',
+          'rows',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'simId',
+          'ownerId',
+          'raceKey',
+          'hippodromeName',
+          'city',
+          'raceNumber',
+          'raceTime',
+          'distanceMeters',
+          'surface',
+          'luckPct',
+          'simulatedAt',
+          'rows',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.simId) && data.simId == simId &&
+        isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.raceKey is string && data.raceKey.size() >= 1 && data.raceKey.size() <= 128 &&
+        data.hippodromeName is string && data.hippodromeName.size() >= 1 && data.hippodromeName.size() <= 100 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.raceNumber is number && data.raceNumber >= 1 && data.raceNumber <= 20 &&
+        data.raceTime is string && data.raceTime.size() >= 1 && data.raceTime.size() <= 16 &&
+        data.distanceMeters is number && data.distanceMeters >= 400 && data.distanceMeters <= 5000 &&
+        data.surface is string && data.surface.size() >= 1 && data.surface.size() <= 40 &&
+        data.luckPct is number && data.luckPct >= 0 && data.luckPct <= 30 &&
+        data.simulatedAt is number && data.simulatedAt > 0 &&
+        data.rows is list && data.rows.size() >= 1 && data.rows.size() <= 24 &&
+        data.rows[0] is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrefs(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'agfWeight',
+          'formCloseWeight',
+          'layoffTargetWeight',
+          'speedGalopWeight',
+          'handicapCityWeight',
+          'synergyWeight',
+          'simulationLuckPct',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'agfWeight',
+          'formCloseWeight',
+          'layoffTargetWeight',
+          'speedGalopWeight',
+          'handicapCityWeight',
+          'synergyWeight',
+          'simulationLuckPct',
+          'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.agfWeight is number && data.agfWeight >= 0 && data.agfWeight <= 100 &&
+        data.formCloseWeight is number && data.formCloseWeight >= 0 && data.formCloseWeight <= 100 &&
+        data.layoffTargetWeight is number && data.layoffTargetWeight >= 0 && data.layoffTargetWeight <= 100 &&
+        data.speedGalopWeight is number && data.speedGalopWeight >= 0 && data.speedGalopWeight <= 100 &&
+        data.handicapCityWeight is number && data.handicapCityWeight >= 0 && data.handicapCityWeight <= 100 &&
+        data.synergyWeight is number && data.synergyWeight >= 0 && data.synergyWeight <= 100 &&
+        data.simulationLuckPct is number && data.simulationLuckPct >= 0 && data.simulationLuckPct <= 30 &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/raceArchives/{archiveId} {
+      allow get: if isValidId(userId) && isValidId(archiveId) &&
+        isVerifiedOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isValidId(userId) &&
+        isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(userId) && isValidId(archiveId) &&
+        isVerifiedOwner(userId) &&
+        isValidRaceArchive(incoming(), userId, archiveId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) && isValidId(archiveId) &&
+        isVerifiedOwner(userId) &&
+        isValidRaceArchive(incoming(), userId, archiveId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            !existing().hasOfficialResults &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'top4Predictions',
+              'officialTop6',
+              'hasOfficialResults',
+              'top1WinHit',
+              'top1PlaceHit',
+              'top3InTop4Count',
+              'settingsSnapshot',
+              'isYesterdayOrPast',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().hasOfficialResults &&
+            incoming().hasOfficialResults &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'top4Predictions',
+              'officialTop6',
+              'top1WinHit',
+              'top1PlaceHit',
+              'top3InTop4Count',
+              'settingsSnapshot',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isValidId(archiveId) &&
+        isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/simArchives/{simId} {
+      allow get: if isValidId(userId) && isValidId(simId) &&
+        isVerifiedOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isValidId(userId) &&
+        isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(userId) && isValidId(simId) &&
+        isVerifiedOwner(userId) &&
+        isValidSimArchive(incoming(), userId, simId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) && isValidId(simId) &&
+        isVerifiedOwner(userId) &&
+        isValidSimArchive(incoming(), userId, simId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'luckPct',
+          'simulatedAt',
+          'rows',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isValidId(simId) &&
+        isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/preferences/{prefId} {
+      allow get: if isValidId(userId) && isValidId(prefId) &&
+        isVerifiedOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isValidId(userId) &&
+        isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(userId) && isValidId(prefId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserPrefs(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) && isValidId(prefId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserPrefs(incoming(), userId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'agfWeight',
+          'formCloseWeight',
+          'layoffTargetWeight',
+          'speedGalopWeight',
+          'handicapCityWeight',
+          'synergyWeight',
+          'simulationLuckPct',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    function isValidWinningCoupon(data, couponId) {
+      return data.keys().hasAll([
+          'couponId',
+          'ownerId',
+          'dateStr',
+          'dateFormatted',
+          'hippodromeKey',
+          'hippodromeName',
+          'city',
+          'window',
+          'windowLabel',
+          'templateId',
+          'templateTitle',
+          'styleTag',
+          'combinationCount',
+          'unitPrice',
+          'totalCostTl',
+          'payoutTl',
+          'payoutLabel',
+          'legs',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'couponId',
+          'ownerId',
+          'dateStr',
+          'dateFormatted',
+          'hippodromeKey',
+          'hippodromeName',
+          'city',
+          'window',
+          'windowLabel',
+          'templateId',
+          'sourceLabel',
+          'templateTitle',
+          'styleTag',
+          'combinationCount',
+          'unitPrice',
+          'totalCostTl',
+          'payoutTl',
+          'payoutLabel',
+          'legs',
+          'createdAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.couponId) && data.couponId == couponId &&
+        isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+        data.dateStr is string && data.dateStr.size() == 8 && data.dateStr.matches('^20[0-9]{6}$') &&
+        data.dateStr >= '20261204' &&
+        data.dateFormatted is string && data.dateFormatted.size() >= 8 && data.dateFormatted.size() <= 16 &&
+        data.hippodromeKey is string && data.hippodromeKey.size() >= 1 && data.hippodromeKey.size() <= 64 &&
+        data.hippodromeName is string && data.hippodromeName.size() >= 1 && data.hippodromeName.size() <= 100 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.window is string && (data.window == 'first' || data.window == 'second') &&
+        data.windowLabel is string && data.windowLabel.size() >= 1 && data.windowLabel.size() <= 80 &&
+        data.templateId is string && (data.templateId == 'ekonomik' || data.templateId == 'genis' || data.templateId == 'riskli' || data.templateId == 'bot_ekonomik' || data.templateId == 'bot_genis') &&
+        (!data.keys().hasAny(['sourceLabel']) || (data.sourceLabel is string && (data.sourceLabel == 'GanyanRadar' || data.sourceLabel == 'GanyanBot AI'))) &&
+        data.templateTitle is string && data.templateTitle.size() >= 1 && data.templateTitle.size() <= 60 &&
+        data.styleTag is string && data.styleTag.size() >= 1 && data.styleTag.size() <= 40 &&
+        data.combinationCount is number && data.combinationCount >= 1 && data.combinationCount <= 50000 &&
+        data.unitPrice is number && data.unitPrice > 0 && data.unitPrice <= 1000 &&
+        data.totalCostTl is number && data.totalCostTl >= 0 && data.totalCostTl <= 5000000 &&
+        (data.payoutTl == null || (data.payoutTl is number && data.payoutTl >= 0 && data.payoutTl <= 100000000)) &&
+        data.payoutLabel is string && data.payoutLabel.size() >= 1 && data.payoutLabel.size() <= 80 &&
+        data.legs is list && data.legs.size() == 6 && data.legs[0] is map &&
+        data.createdAtMs is number && data.createdAtMs > 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /winningCoupons/{couponId} {
+      allow get: if isValidId(couponId) &&
+        (resource == null || existing().dateStr >= '20261204');
+
+      allow list: if existing().dateStr >= '20261204';
+
+      allow create: if isValidId(couponId) &&
+        isVerifiedOwner(incoming().ownerId) &&
+        isValidWinningCoupon(incoming(), couponId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(couponId) &&
+        isVerifiedOwner(existing().ownerId) &&
+        isValidWinningCoupon(incoming(), couponId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'payoutTl',
+          'payoutLabel',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    function isValidSharedGanyanBotAnalysis(data, analysisId) {
+      return data.keys().hasAll([
+          'analysisId',
+          'ownerId',
+          'dateStr',
+          'hippoKey',
+          'hippodromeName',
+          'mode',
+          'windowLabel',
+          'raceNumber',
+          'usedModel',
+          'summaryText',
+          'payloadJson',
+          'generatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'analysisId',
+          'ownerId',
+          'dateStr',
+          'hippoKey',
+          'hippodromeName',
+          'mode',
+          'windowLabel',
+          'raceNumber',
+          'usedModel',
+          'summaryText',
+          'payloadJson',
+          'generatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.analysisId) && data.analysisId == analysisId &&
+        isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+        data.dateStr is string && data.dateStr.size() == 8 && data.dateStr.matches('^20[0-9]{6}$') &&
+        data.dateStr >= '20261204' &&
+        data.hippoKey is string && data.hippoKey.size() >= 1 && data.hippoKey.size() <= 64 &&
+        data.hippodromeName is string && data.hippodromeName.size() >= 1 && data.hippodromeName.size() <= 100 &&
+        data.mode is string && (data.mode == 'altili' || data.mode == 'race') &&
+        data.windowLabel is string && data.windowLabel.size() >= 1 && data.windowLabel.size() <= 80 &&
+        data.raceNumber is number && data.raceNumber >= 0 && data.raceNumber <= 20 &&
+        data.usedModel is string && data.usedModel.size() >= 1 && data.usedModel.size() <= 64 &&
+        data.summaryText is string && data.summaryText.size() >= 1 && data.summaryText.size() <= 320 &&
+        data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 24000 &&
+        data.generatedAtMs is number && data.generatedAtMs > 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /ganyanBotAnalyses/{analysisId} {
+      allow get: if isValidId(analysisId) &&
+        (resource == null || existing().dateStr >= '20261204');
+
+      allow list: if existing().dateStr >= '20261204';
+
+      allow create: if isValidId(analysisId) &&
+        isVerifiedOwner(incoming().ownerId) &&
+        isValidSharedGanyanBotAnalysis(incoming(), analysisId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>GanyanRadar</title>
+    <meta name="description" content="GanyanRadar — Akıllı TJK yarış programı, olasılık analizi, Altılı şablonları ve 3D yarış simülasyonu." />
+    <meta property="og:title" content="GanyanRadar" />
+    <meta property="og:description" content="GanyanRadar — Akıllı TJK yarış programı, olasılık analizi, Altılı şablonları ve 3D yarış simülasyonu." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..600&display=swap" rel="stylesheet" />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
+              display: ['"Outfit"', 'system-ui', 'sans-serif'],
+              editorial: ['"Fraunces"', 'Georgia', 'serif'],
+              serif: ['"Source Serif 4"', 'Georgia', 'serif'],
+              mono: ['"JetBrains Mono"', 'monospace'],
+            },
+          },
+        },
+      };
+    </script>
+    <style>
+      :root {
+        --neu-bg: #e7ecf3;
+        --neu-surface: #ebeff6;
+        --neu-surface-inset: #dfe5ee;
+        --neu-shadow-dark: #c4ccda;
+        --neu-shadow-light: #ffffff;
+      }
+
+      html {
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      body {
+        font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+        background-color: var(--neu-bg);
+        color: #131c2e;
+      }
+
+      .pb-safe {
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+
+      .tabular-nums {
+        font-variant-numeric: tabular-nums;
+      }
+
+      .no-scrollbar::-webkit-scrollbar {
+        display: none;
+      }
+      .no-scrollbar {
+        -ms-overflow-style: none;
+        scrollbar-width: none;
+      }
+
+      /* Premium Neumorphism (Soft UI) Design Primitives — Default Theme (Untouched) */
+      .neu-surface {
+        background: linear-gradient(145deg, #eef2f8, #e2e7ef);
+        box-shadow: 9px 9px 20px var(--neu-shadow-dark), -9px -9px 20px var(--neu-shadow-light);
+        border: 1px solid rgba(255, 255, 255, 0.72);
+      }
+
+      .neu-card {
+        background: linear-gradient(145deg, #eef2f8, #e3e8f0);
+        box-shadow: 7px 7px 16px var(--neu-shadow-dark), -7px -7px 16px var(--neu-shadow-light);
+        border: 1px solid rgba(255, 255, 255, 0.78);
+      }
+
+      .neu-card-sm {
+        background: linear-gradient(145deg, #edf1f7, #e4e9f1);
+        box-shadow: 4px 4px 10px var(--neu-shadow-dark), -4px -4px 10px var(--neu-shadow-light);
+        border: 1px solid rgba(255, 255, 255, 0.75);
+      }
+
+      .neu-inset {
+        background-color: var(--neu-surface-inset);
+        box-shadow: inset 4px 4px 9px #c2cad7, inset -4px -4px 9px #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.45);
+      }
+
+      .neu-inset-sm {
+        background-color: var(--neu-surface-inset);
+        box-shadow: inset 2.5px 2.5px 6px #c3cbd8, inset -2.5px -2.5px 6px #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.45);
+      }
+
+      .neu-btn {
+        background: linear-gradient(145deg, #eff3f9, #e1e6ee);
+        box-shadow: 4px 4px 9px #c4ccda, -4px -4px 9px #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.8);
+        transition: all 160ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      .neu-btn:hover:not(:disabled) {
+        background: linear-gradient(145deg, #f3f6fb, #e6ebf3);
+        box-shadow: 5px 5px 12px #bec7d6, -5px -5px 12px #ffffff;
+      }
+      .neu-btn:active:not(:disabled) {
+        box-shadow: inset 3px 3px 6px #c2cad7, inset -3px -3px 6px #ffffff;
+      }
+
+      .neu-btn-active {
+        background: linear-gradient(145deg, #1e293b, #0f172a);
+        color: #ffffff;
+        box-shadow: 4px 4px 10px #bcc5d4, -3px -3px 8px #ffffff;
+        border: 1px solid rgba(15, 23, 42, 0.35);
+      }
+
+      .neu-btn-accent {
+        background: linear-gradient(145deg, #ef4444, #dc2626);
+        color: #ffffff;
+        box-shadow: 5px 5px 12px rgba(185, 28, 28, 0.28), -4px -4px 10px #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+        transition: all 160ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      .neu-btn-accent:hover:not(:disabled) {
+        background: linear-gradient(145deg, #f87171, #e11d48);
+      }
+      .neu-btn-accent:active:not(:disabled) {
+        box-shadow: inset 3px 3px 7px rgba(127, 29, 29, 0.45);
+      }
+
+      .neu-btn-emerald {
+        background: linear-gradient(145deg, #10b981, #059669);
+        color: #ffffff;
+        box-shadow: 5px 5px 12px rgba(5, 150, 105, 0.24), -4px -4px 10px #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+      }
+
+      .neu-bottom-bar {
+        background: rgba(235, 239, 246, 0.94);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        box-shadow: 0 -8px 24px rgba(148, 163, 184, 0.28);
+        border-top: 1px solid rgba(255, 255, 255, 0.85);
+      }
+
+      /* Custom Scrollbar for tables */
+      ::-webkit-scrollbar {
+        width: 7px;
+        height: 7px;
+      }
+      ::-webkit-scrollbar-track {
+        background: #dfe5ee;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #9aa6b8;
+        border-radius: 6px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: #64748b;
+      }
+
+      /* ===================================================================== */
+      /* THEME 1: DIETER RAMS TACTILE TELEMETRY (Braun Studio Hardware)       */
+      /* ===================================================================== */
+      html[data-ui-theme="rams"],
+      html[data-ui-theme="rams"] body {
+        background-color: #0d0f13 !important;
+        background-image:
+          radial-gradient(rgba(255, 255, 255, 0.036) 1px, transparent 0),
+          linear-gradient(180deg, #12151b 0%, #090b0f 100%) !important;
+        background-size: 12px 12px, 100% 100% !important;
+        background-attachment: fixed !important;
+        color: #f3f5f8 !important;
+      }
+
+      /* Precision Machined Geometry (overrides puffy rounded-2xl SaaS bubbles) */
+      html[data-ui-theme="rams"] .rounded-2xl {
+        border-radius: 8px !important;
+      }
+      html[data-ui-theme="rams"] .rounded-xl {
+        border-radius: 5px !important;
+      }
+      html[data-ui-theme="rams"] .rounded-lg {
+        border-radius: 3px !important;
+      }
+
+      /* Replace Hardcoded Light Hex Backgrounds */
+      html[data-ui-theme="rams"] .bg-\[\#e7ecf3\],
+      html[data-ui-theme="rams"] .bg-\[\#e7ecf3\]\/95 {
+        background-color: rgba(13, 15, 19, 0.96) !important;
+      }
+      html[data-ui-theme="rams"] .bg-\[\#eef2f8\] {
+        background-color: #171b22 !important;
+        border-color: #2f3644 !important;
+      }
+      html[data-ui-theme="rams"] .bg-\[\#e8edf5\],
+      html[data-ui-theme="rams"] .bg-\[\#e6ebf3\],
+      html[data-ui-theme="rams"] .bg-\[\#e4e9f2\],
+      html[data-ui-theme="rams"] .bg-\[\#e2e7f0\],
+      html[data-ui-theme="rams"] .bg-\[\#e1e6ef\] {
+        background-color: #14181f !important;
+        border-color: #29303d !important;
+      }
+      html[data-ui-theme="rams"] .bg-\[\#dfe5ee\],
+      html[data-ui-theme="rams"] .bg-\[\#dfe5ee\]\/85,
+      html[data-ui-theme="rams"] .bg-\[\#dfe5ee\]\/80,
+      html[data-ui-theme="rams"] .bg-\[\#dfe5ee\]\/75,
+      html[data-ui-theme="rams"] .bg-\[\#dfe5ee\]\/70,
+      html[data-ui-theme="rams"] .bg-\[\#dfe5ee\]\/65,
+      html[data-ui-theme="rams"] .bg-\[\#dfe5ee\]\/60,
+      html[data-ui-theme="rams"] .bg-\[\#dfe5ee\]\/40 {
+        background-color: #191e27 !important;
+        border-color: #2f3644 !important;
+      }
+
+      /* Anodized Aluminum Enclosures & Recessed Telemetry Wells */
+      html[data-ui-theme="rams"] .neu-surface,
+      html[data-ui-theme="rams"] .neu-card {
+        background: linear-gradient(180deg, #1b1f27 0%, #14171e 100%) !important;
+        box-shadow:
+          0 10px 24px rgba(0, 0, 0, 0.5),
+          inset 0 1px 0 rgba(255, 255, 255, 0.08),
+          inset 0 -1px 0 rgba(0, 0, 0, 0.45) !important;
+        border: 1px solid #2d3442 !important;
+      }
+      html[data-ui-theme="rams"] .neu-card-sm {
+        background: linear-gradient(180deg, #20252f 0%, #191d25 100%) !important;
+        box-shadow:
+          0 4px 12px rgba(0, 0, 0, 0.36),
+          inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+        border: 1px solid #343d4d !important;
+      }
+      html[data-ui-theme="rams"] .neu-inset,
+      html[data-ui-theme="rams"] .neu-inset-sm {
+        background: #090b0f !important;
+        box-shadow:
+          inset 0 2px 5px rgba(0, 0, 0, 0.88),
+          inset 0 -1px 0 rgba(255, 255, 255, 0.04) !important;
+        border: 1px solid #242a36 !important;
+      }
+
+      /* Tactile Keycap Switches & Signature Braun Signal Orange */
+      html[data-ui-theme="rams"] .neu-btn {
+        background: linear-gradient(180deg, #29303d 0%, #1d222b 100%) !important;
+        color: #f3f5f8 !important;
+        box-shadow:
+          0 2px 5px rgba(0, 0, 0, 0.48),
+          inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+        border: 1px solid #40495b !important;
+      }
+      html[data-ui-theme="rams"] .neu-btn:hover:not(:disabled) {
+        background: linear-gradient(180deg, #323a4a 0%, #242a36 100%) !important;
+        border-color: #5b667d !important;
+      }
+      html[data-ui-theme="rams"] .neu-btn:active:not(:disabled) {
+        transform: translateY(1px);
+        box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.78) !important;
+      }
+      html[data-ui-theme="rams"] .neu-btn-active {
+        background: linear-gradient(180deg, #ea580c 0%, #c2410c 100%) !important;
+        color: #ffffff !important;
+        box-shadow:
+          0 0 0 1px rgba(251, 146, 60, 0.4),
+          0 4px 12px rgba(234, 88, 12, 0.34),
+          inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
+        border: 1px solid #fb923c !important;
+      }
+      html[data-ui-theme="rams"] .neu-btn-active *,
+      html[data-ui-theme="rams"] .neu-btn-active svg {
+        color: #ffffff !important;
+        stroke: #ffffff !important;
+      }
+      html[data-ui-theme="rams"] .neu-btn-accent {
+        background: linear-gradient(180deg, #dc2626 0%, #b91c1c 100%) !important;
+        color: #ffffff !important;
+        box-shadow:
+          0 3px 12px rgba(220, 38, 38, 0.3),
+          inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+        border: 1px solid #f87171 !important;
+      }
+      html[data-ui-theme="rams"] .neu-btn-emerald {
+        background: linear-gradient(180deg, #059669 0%, #047857 100%) !important;
+        color: #ffffff !important;
+        box-shadow:
+          0 3px 12px rgba(5, 150, 105, 0.28),
+          inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+        border: 1px solid #34d399 !important;
+      }
+      html[data-ui-theme="rams"] .neu-bottom-bar {
+        background: rgba(13, 15, 19, 0.96) !important;
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        box-shadow: 0 -10px 26px rgba(0, 0, 0, 0.72) !important;
+        border-top: 2px solid #ea580c !important;
+      }
+
+      /* Optical Technical Typography & Hardware Linework */
+      html[data-ui-theme="rams"] .font-display,
+      html[data-ui-theme="rams"] h1,
+      html[data-ui-theme="rams"] h2,
+      html[data-ui-theme="rams"] h3 {
+        letter-spacing: -0.02em;
+      }
+      html[data-ui-theme="rams"] svg.lucide {
+        stroke-width: 1.85px !important;
+      }
+
+      /* Darken Light Cards, Ticket Grids & Pastel Tints */
+      html[data-ui-theme="rams"] .bg-white,
+      html[data-ui-theme="rams"] .bg-white\/95,
+      html[data-ui-theme="rams"] .bg-white\/90,
+      html[data-ui-theme="rams"] .bg-white\/85,
+      html[data-ui-theme="rams"] .bg-white\/80,
+      html[data-ui-theme="rams"] .bg-white\/75,
+      html[data-ui-theme="rams"] .bg-white\/70,
+      html[data-ui-theme="rams"] .bg-white\/65,
+      html[data-ui-theme="rams"] .bg-white\/60,
+      html[data-ui-theme="rams"] .bg-white\/50,
+      html[data-ui-theme="rams"] .bg-white\/45,
+      html[data-ui-theme="rams"] .bg-white\/40,
+      html[data-ui-theme="rams"] .bg-white\/35,
+      html[data-ui-theme="rams"] .bg-slate-50,
+      html[data-ui-theme="rams"] .bg-slate-50\/80,
+      html[data-ui-theme="rams"] .bg-slate-100,
+      html[data-ui-theme="rams"] .bg-slate-100\/80 {
+        background-color: #161a22 !important;
+      }
+      html[data-ui-theme="rams"] .bg-slate-200,
+      html[data-ui-theme="rams"] .bg-slate-200\/80,
+      html[data-ui-theme="rams"] .bg-slate-200\/70,
+      html[data-ui-theme="rams"] .bg-slate-200\/60,
+      html[data-ui-theme="rams"] .bg-slate-200\/50,
+      html[data-ui-theme="rams"] .bg-slate-300\/80,
+      html[data-ui-theme="rams"] .bg-slate-300\/75,
+      html[data-ui-theme="rams"] .bg-slate-300\/70,
+      html[data-ui-theme="rams"] .bg-slate-300\/65 {
+        background-color: #232934 !important;
+      }
+      html[data-ui-theme="rams"] .bg-rose-50,
+      html[data-ui-theme="rams"] .bg-rose-50\/80 {
+        background-color: rgba(244, 63, 94, 0.14) !important;
+      }
+      html[data-ui-theme="rams"] .bg-emerald-50,
+      html[data-ui-theme="rams"] .bg-emerald-50\/90,
+      html[data-ui-theme="rams"] .bg-emerald-50\/80,
+      html[data-ui-theme="rams"] .bg-emerald-50\/60,
+      html[data-ui-theme="rams"] .bg-emerald-100 {
+        background-color: rgba(16, 185, 129, 0.14) !important;
+      }
+      html[data-ui-theme="rams"] .bg-amber-50,
+      html[data-ui-theme="rams"] .bg-amber-50\/90,
+      html[data-ui-theme="rams"] .bg-amber-50\/80,
+      html[data-ui-theme="rams"] .bg-amber-100 {
+        background-color: rgba(245, 158, 11, 0.16) !important;
+      }
+      html[data-ui-theme="rams"] .bg-blue-50,
+      html[data-ui-theme="rams"] .bg-blue-50\/80,
+      html[data-ui-theme="rams"] .bg-indigo-50,
+      html[data-ui-theme="rams"] .bg-indigo-50\/80 {
+        background-color: rgba(99, 102, 241, 0.16) !important;
+      }
+
+      /* High-Contrast Luminous Ink Palette */
+      html[data-ui-theme="rams"] .text-slate-950,
+      html[data-ui-theme="rams"] .text-slate-900 {
+        color: #f8fafc !important;
+      }
+      html[data-ui-theme="rams"] .text-slate-800 {
+        color: #e2e8f0 !important;
+      }
+      html[data-ui-theme="rams"] .text-slate-700 {
+        color: #cbd5e1 !important;
+      }
+      html[data-ui-theme="rams"] .text-slate-600 {
+        color: #9aa7b8 !important;
+      }
+      html[data-ui-theme="rams"] .text-slate-500 {
+        color: #8c99ad !important;
+      }
+      html[data-ui-theme="rams"] .text-rose-950,
+      html[data-ui-theme="rams"] .text-rose-900,
+      html[data-ui-theme="rams"] .text-rose-800,
+      html[data-ui-theme="rams"] .text-rose-700,
+      html[data-ui-theme="rams"] .text-rose-600 {
+        color: #fda4af !important;
+      }
+      html[data-ui-theme="rams"] .text-emerald-950,
+      html[data-ui-theme="rams"] .text-emerald-900,
+      html[data-ui-theme="rams"] .text-emerald-800,
+      html[data-ui-theme="rams"] .text-emerald-700 {
+        color: #6ee7b7 !important;
+      }
+      html[data-ui-theme="rams"] .text-amber-950,
+      html[data-ui-theme="rams"] .text-amber-900,
+      html[data-ui-theme="rams"] .text-amber-800,
+      html[data-ui-theme="rams"] .text-amber-700 {
+        color: #fcd34d !important;
+      }
+      html[data-ui-theme="rams"] .text-blue-950,
+      html[data-ui-theme="rams"] .text-blue-900,
+      html[data-ui-theme="rams"] .text-blue-800,
+      html[data-ui-theme="rams"] .text-blue-700 {
+        color: #93c5fd !important;
+      }
+      html[data-ui-theme="rams"] .text-indigo-950,
+      html[data-ui-theme="rams"] .text-indigo-900,
+      html[data-ui-theme="rams"] .text-indigo-800,
+      html[data-ui-theme="rams"] .text-indigo-700 {
+        color: #a5b4fc !important;
+      }
+
+      /* Strictly Protect Solid Colored Pills, Executive Headers & 2nd Place Bright Yellow Chips */
+      html[data-ui-theme="rams"] .bg-amber-400,
+      html[data-ui-theme="rams"] .bg-amber-400 *,
+      html[data-ui-theme="rams"] .bg-amber-500.text-slate-950,
+      html[data-ui-theme="rams"] .bg-amber-500.text-slate-950 *,
+      html[data-ui-theme="rams"] .bg-emerald-500.text-slate-950,
+      html[data-ui-theme="rams"] .from-amber-500.to-amber-400,
+      html[data-ui-theme="rams"] .from-amber-500.to-amber-400 * {
+        color: #090d16 !important;
+      }
+      html[data-ui-theme="rams"] .bg-emerald-600,
+      html[data-ui-theme="rams"] .bg-emerald-600 > :not(.bg-white),
+      html[data-ui-theme="rams"] .bg-emerald-700,
+      html[data-ui-theme="rams"] .bg-emerald-700 > :not(.bg-white),
+      html[data-ui-theme="rams"] .bg-emerald-900,
+      html[data-ui-theme="rams"] .bg-emerald-950,
+      html[data-ui-theme="rams"] .bg-rose-600,
+      html[data-ui-theme="rams"] .bg-rose-600 *,
+      html[data-ui-theme="rams"] .bg-rose-950,
+      html[data-ui-theme="rams"] .bg-red-700,
+      html[data-ui-theme="rams"] .bg-red-700 *,
+      html[data-ui-theme="rams"] .bg-blue-600,
+      html[data-ui-theme="rams"] .bg-blue-600 *,
+      html[data-ui-theme="rams"] .bg-amber-600,
+      html[data-ui-theme="rams"] .bg-amber-600 * {
+        color: #ffffff !important;
+      }
+      html[data-ui-theme="rams"] .bg-emerald-700 .bg-white,
+      html[data-ui-theme="rams"] .bg-emerald-600 .bg-white,
+      html[data-ui-theme="rams"] .bg-emerald-700 .bg-white *,
+      html[data-ui-theme="rams"] .bg-emerald-600 .bg-white * {
+        background-color: #ffffff !important;
+        color: #065f46 !important;
+      }
+      html[data-ui-theme="rams"] .bg-emerald-600 .bg-slate-900,
+      html[data-ui-theme="rams"] .bg-amber-400 .bg-slate-950 {
+        background-color: #090d16 !important;
+        color: #fcd34d !important;
+      }
+
+      /* Dividers & Inputs */
+      html[data-ui-theme="rams"] .border-white,
+      html[data-ui-theme="rams"] .border-white\/80,
+      html[data-ui-theme="rams"] .border-white\/70,
+      html[data-ui-theme="rams"] .border-white\/60,
+      html[data-ui-theme="rams"] .border-slate-200,
+      html[data-ui-theme="rams"] .border-slate-200\/70,
+      html[data-ui-theme="rams"] .border-slate-300,
+      html[data-ui-theme="rams"] .border-slate-300\/80,
+      html[data-ui-theme="rams"] .border-slate-300\/70,
+      html[data-ui-theme="rams"] .border-slate-300\/60,
+      html[data-ui-theme="rams"] .border-slate-300\/50,
+      html[data-ui-theme="rams"] .divide-slate-300\/45 > :not([hidden]) ~ :not([hidden]),
+      html[data-ui-theme="rams"] .divide-slate-300\/50 > :not([hidden]) ~ :not([hidden]),
+      html[data-ui-theme="rams"] .divide-slate-300\/60 > :not([hidden]) ~ :not([hidden]),
+      html[data-ui-theme="rams"] .divide-emerald-700\/25 > :not([hidden]) ~ :not([hidden]) {
+        border-color: rgba(148, 163, 184, 0.24) !important;
+      }
+      html[data-ui-theme="rams"] .border-emerald-700\/25,
+      html[data-ui-theme="rams"] .border-emerald-700\/35 {
+        border-color: rgba(52, 211, 153, 0.34) !important;
+      }
+      html[data-ui-theme="rams"] input,
+      html[data-ui-theme="rams"] select,
+      html[data-ui-theme="rams"] textarea {
+        background-color: #090b0f !important;
+        color: #f8fafc !important;
+        border-color: #40495b !important;
+      }
+      html[data-ui-theme="rams"] ::-webkit-scrollbar-track {
+        background: #0d0f13;
+      }
+      html[data-ui-theme="rams"] ::-webkit-scrollbar-thumb {
+        background: #394152;
+      }
+
+      /* ===================================================================== */
+      /* THEME 2: BROADSHEET E-INK PAPER (Gazete Bülteni & Sıfır Gürültü)      */
+      /* ===================================================================== */
+      html[data-ui-theme="eink"],
+      html[data-ui-theme="eink"] body {
+        background-color: #f4efe4 !important;
+        background-image:
+          linear-gradient(90deg, rgba(22, 22, 20, 0.018) 1px, transparent 1px),
+          linear-gradient(180deg, rgba(22, 22, 20, 0.018) 1px, transparent 1px) !important;
+        background-size: 24px 24px !important;
+        color: #161614 !important;
+      }
+
+      /* Crisp Architectural Newspaper Column Geometry */
+      html[data-ui-theme="eink"] .rounded-2xl {
+        border-radius: 4px !important;
+      }
+      html[data-ui-theme="eink"] .rounded-xl {
+        border-radius: 2px !important;
+      }
+      html[data-ui-theme="eink"] .rounded-lg {
+        border-radius: 2px !important;
+      }
+
+      /* Replace Cool Gray/Blue Tints with Unbleached Archival Paper Tones */
+      html[data-ui-theme="eink"] .bg-\[\#e7ecf3\],
+      html[data-ui-theme="eink"] .bg-\[\#e7ecf3\]\/95 {
+        background-color: rgba(244, 239, 228, 0.96) !important;
+      }
+      html[data-ui-theme="eink"] .bg-\[\#eef2f8\] {
+        background-color: #fcf9f2 !important;
+        border-color: #161614 !important;
+      }
+      html[data-ui-theme="eink"] .bg-\[\#e8edf5\],
+      html[data-ui-theme="eink"] .bg-\[\#e6ebf3\],
+      html[data-ui-theme="eink"] .bg-\[\#e4e9f2\],
+      html[data-ui-theme="eink"] .bg-\[\#e2e7f0\],
+      html[data-ui-theme="eink"] .bg-\[\#e1e6ef\] {
+        background-color: #ece6d8 !important;
+        border-color: #c2b9a5 !important;
+      }
+      html[data-ui-theme="eink"] .bg-\[\#dfe5ee\],
+      html[data-ui-theme="eink"] .bg-\[\#dfe5ee\]\/85,
+      html[data-ui-theme="eink"] .bg-\[\#dfe5ee\]\/80,
+      html[data-ui-theme="eink"] .bg-\[\#dfe5ee\]\/75,
+      html[data-ui-theme="eink"] .bg-\[\#dfe5ee\]\/70,
+      html[data-ui-theme="eink"] .bg-\[\#dfe5ee\]\/65,
+      html[data-ui-theme="eink"] .bg-\[\#dfe5ee\]\/60,
+      html[data-ui-theme="eink"] .bg-\[\#dfe5ee\]\/40 {
+        background-color: #eae3d3 !important;
+        border-color: #c2b9a5 !important;
+      }
+
+      /* Editorial Masthead Display Serif (Fraunces + Source Serif 4) */
+      html[data-ui-theme="eink"] .font-display,
+      html[data-ui-theme="eink"] h1,
+      html[data-ui-theme="eink"] h2,
+      html[data-ui-theme="eink"] h3 {
+        font-family: 'Fraunces', 'Source Serif 4', Georgia, serif !important;
+        font-variation-settings: "opsz" 32;
+        letter-spacing: -0.02em;
+      }
+
+      /* Zero Blur Shadows, Razor-Sharp Ink Column Rules */
+      html[data-ui-theme="eink"] .neu-surface,
+      html[data-ui-theme="eink"] .neu-card {
+        background: #fcf9f2 !important;
+        box-shadow: none !important;
+        border: 1px solid #c2b9a5 !important;
+        border-top: 2.5px solid #161614 !important;
+      }
+      html[data-ui-theme="eink"] .neu-card-sm {
+        background: #f8f4ea !important;
+        box-shadow: none !important;
+        border: 1px solid #c7beaa !important;
+      }
+      html[data-ui-theme="eink"] .neu-inset,
+      html[data-ui-theme="eink"] .neu-inset-sm {
+        background: #ede7d8 !important;
+        box-shadow: none !important;
+        border: 1px solid #c2b9a5 !important;
+      }
+      html[data-ui-theme="eink"] .neu-btn {
+        background: #fcf9f2 !important;
+        color: #161614 !important;
+        box-shadow: none !important;
+        border: 1px solid #a89f8c !important;
+        transition: background-color 90ms ease, border-color 90ms ease !important;
+      }
+      html[data-ui-theme="eink"] .neu-btn:hover:not(:disabled) {
+        background: #eae3d3 !important;
+        border-color: #161614 !important;
+        box-shadow: none !important;
+      }
+      html[data-ui-theme="eink"] .neu-btn-active {
+        background: #161614 !important;
+        color: #fcf9f2 !important;
+        box-shadow: none !important;
+        border: 1px solid #161614 !important;
+      }
+      html[data-ui-theme="eink"] .neu-btn-active *,
+      html[data-ui-theme="eink"] .neu-btn-active svg {
+        color: #fcf9f2 !important;
+        stroke: #fcf9f2 !important;
+      }
+      html[data-ui-theme="eink"] .neu-btn-accent {
+        background: #c2410c !important;
+        color: #fcf9f2 !important;
+        box-shadow: none !important;
+        border: 1px solid #9a3412 !important;
+      }
+      html[data-ui-theme="eink"] .neu-btn-emerald {
+        background: #15803d !important;
+        color: #fcf9f2 !important;
+        box-shadow: none !important;
+        border: 1px solid #14532d !important;
+      }
+      html[data-ui-theme="eink"] .neu-bottom-bar {
+        background: rgba(244, 239, 228, 0.92) !important;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        box-shadow: none !important;
+        border-top: 2px solid #161614 !important;
+      }
+
+      /* Crisp 1.5px Ink Line Icons & Flat Paper Depth */
+      html[data-ui-theme="eink"] svg.lucide {
+        stroke-width: 1.55px !important;
+      }
+      html[data-ui-theme="eink"] .shadow-lg,
+      html[data-ui-theme="eink"] .shadow-md,
+      html[data-ui-theme="eink"] .shadow-sm,
+      html[data-ui-theme="eink"] .shadow-xs {
+        box-shadow: none !important;
+      }
+      html[data-ui-theme="eink"] .shadow-2xl {
+        box-shadow: 0 8px 0 rgba(22, 22, 20, 0.1) !important;
+      }
+
+      /* Daylight-Crisp Archival Ink Contrast (AAA Legibility) */
+      html[data-ui-theme="eink"] .text-slate-950,
+      html[data-ui-theme="eink"] .text-slate-900,
+      html[data-ui-theme="eink"] .text-slate-800 {
+        color: #161614 !important;
+      }
+      html[data-ui-theme="eink"] .text-slate-700,
+      html[data-ui-theme="eink"] .text-slate-600 {
+        color: #3d3a34 !important;
+      }
+      html[data-ui-theme="eink"] .text-slate-500 {
+        color: #5c574e !important;
+      }
+      html[data-ui-theme="eink"] .border-white,
+      html[data-ui-theme="eink"] .border-white\/80,
+      html[data-ui-theme="eink"] .border-white\/70,
+      html[data-ui-theme="eink"] .border-white\/60,
+      html[data-ui-theme="eink"] .border-slate-300,
+      html[data-ui-theme="eink"] .border-slate-300\/80,
+      html[data-ui-theme="eink"] .border-slate-300\/70,
+      html[data-ui-theme="eink"] .border-slate-300\/60,
+      html[data-ui-theme="eink"] .border-slate-300\/50,
+      html[data-ui-theme="eink"] .border-slate-200,
+      html[data-ui-theme="eink"] .border-slate-200\/70,
+      html[data-ui-theme="eink"] .divide-slate-300\/45 > :not([hidden]) ~ :not([hidden]),
+      html[data-ui-theme="eink"] .divide-slate-300\/50 > :not([hidden]) ~ :not([hidden]),
+      html[data-ui-theme="eink"] .divide-slate-300\/60 > :not([hidden]) ~ :not([hidden]) {
+        border-color: #c2b9a5 !important;
+      }
+
+      /* Strictly Protect Dark Headers, Colored Pills & 2nd Place Yellow Chips */
+      html[data-ui-theme="eink"] .bg-slate-900,
+      html[data-ui-theme="eink"] .bg-slate-950 {
+        background-color: #161614 !important;
+        color: #fcf9f2 !important;
+      }
+      html[data-ui-theme="eink"] .bg-slate-900 .text-white,
+      html[data-ui-theme="eink"] .bg-slate-900 .text-slate-100,
+      html[data-ui-theme="eink"] .bg-slate-900 .text-slate-200,
+      html[data-ui-theme="eink"] .bg-slate-900 .text-slate-300,
+      html[data-ui-theme="eink"] .bg-emerald-950 .text-white,
+      html[data-ui-theme="eink"] .bg-emerald-900 .text-white,
+      html[data-ui-theme="eink"] .bg-rose-950 .text-white {
+        color: #fcf9f2 !important;
+      }
+      html[data-ui-theme="eink"] .bg-amber-400,
+      html[data-ui-theme="eink"] .bg-amber-400 * {
+        color: #161614 !important;
+      }
+      html[data-ui-theme="eink"] .bg-amber-400 .bg-slate-950,
+      html[data-ui-theme="eink"] .bg-amber-400 .bg-slate-900 {
+        background-color: #161614 !important;
+        color: #fde68a !important;
+      }
+      html[data-ui-theme="eink"] .bg-emerald-600,
+      html[data-ui-theme="eink"] .bg-emerald-600 > :not(.bg-white),
+      html[data-ui-theme="eink"] .bg-emerald-700,
+      html[data-ui-theme="eink"] .bg-emerald-700 > :not(.bg-white),
+      html[data-ui-theme="eink"] .bg-rose-600,
+      html[data-ui-theme="eink"] .bg-rose-600 > :not(.bg-white),
+      html[data-ui-theme="eink"] .bg-red-700,
+      html[data-ui-theme="eink"] .bg-red-700 > :not(.bg-white),
+      html[data-ui-theme="eink"] .bg-blue-600,
+      html[data-ui-theme="eink"] .bg-blue-600 > :not(.bg-white),
+      html[data-ui-theme="eink"] .bg-amber-600,
+      html[data-ui-theme="eink"] .bg-amber-600 > :not(.bg-white) {
+        color: #ffffff !important;
+      }
+      html[data-ui-theme="eink"] .bg-emerald-700 .bg-white,
+      html[data-ui-theme="eink"] .bg-emerald-600 .bg-white {
+        color: #065f46 !important;
+      }
+      html[data-ui-theme="eink"] input,
+      html[data-ui-theme="eink"] select,
+      html[data-ui-theme="eink"] textarea {
+        background-color: #ede7d8 !important;
+        color: #161614 !important;
+        border-color: #a89f8c !important;
+      }
+      html[data-ui-theme="eink"] .animate-pulse {
+        animation: none !important;
+      }
+      html[data-ui-theme="eink"] ::-webkit-scrollbar-track {
+        background: #ede7d8;
+      }
+      html[data-ui-theme="eink"] ::-webkit-scrollbar-thumb {
+        background: #968e7d;
+      }
+
+      /* Winning Coupon Top Red Ribbon (Left-to-Right Compositor Marquee) */
+      @keyframes ganyan-marquee-ltr {
+        0% {
+          transform: translate3d(-50%, 0, 0);
+        }
+        100% {
+          transform: translate3d(0%, 0, 0);
+        }
+      }
+
+      .ganyan-ticker-track {
+        display: flex;
+        width: max-content;
+        will-change: transform;
+        animation: ganyan-marquee-ltr 34s linear infinite;
+      }
+
+      .ganyan-ticker-track:hover,
+      .ganyan-ticker-track:focus-within {
+        animation-play-state: paused;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .ganyan-ticker-track {
+          animation: none !important;
+          transform: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body class="bg-[#e7ecf3] text-slate-900 antialiased selection:bg-rose-100 selection:text-rose-900">
+    <div id="root"></div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>
