@@ -713,13 +713,13 @@
         background: #968e7d;
       }
 
-      /* Winning Coupon Top Red Ribbon (Left-to-Right Compositor Marquee) */
-      @keyframes ganyan-marquee-ltr {
+      /* Winning Coupon Top Red Ribbon (Right-to-Left Compositor Marquee) */
+      @keyframes ganyan-marquee-rtl {
         0% {
-          transform: translate3d(-50%, 0, 0);
+          transform: translate3d(0%, 0, 0);
         }
         100% {
-          transform: translate3d(0%, 0, 0);
+          transform: translate3d(-50%, 0, 0);
         }
       }
 
@@ -727,7 +727,7 @@
         display: flex;
         width: max-content;
         will-change: transform;
-        animation: ganyan-marquee-ltr 34s linear infinite;
+        animation: ganyan-marquee-rtl 54s linear infinite;
       }
 
       .ganyan-ticker-track:hover,

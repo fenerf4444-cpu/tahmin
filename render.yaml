@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: tjkradarr
+    name: tahmin
     runtime: docker
     plan: free
     region: frankfurt
