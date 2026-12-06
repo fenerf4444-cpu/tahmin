@@ -1,0 +1,47 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-t'
+      - 'europe-west4-docker.pkg.dev/$PROJECT_ID/tahmin/app:$SHORT_SHA'
+      - '-t'
+      - 'europe-west4-docker.pkg.dev/$PROJECT_ID/tahmin/app:latest'
+      - '.'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - 'europe-west4-docker.pkg.dev/$PROJECT_ID/tahmin/app:$SHORT_SHA'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - 'europe-west4-docker.pkg.dev/$PROJECT_ID/tahmin/app:latest'
+
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'gcloud'
+    args:
+      - 'run'
+      - 'deploy'
+      - 'tahmin'
+      - '--image=europe-west4-docker.pkg.dev/$PROJECT_ID/tahmin/app:$SHORT_SHA'
+      - '--region=europe-west4'
+      - '--platform=managed'
+      - '--allow-unauthenticated'
+      - '--port=8080'
+      - '--cpu=1'
+      - '--memory=512Mi'
+      - '--concurrency=80'
+      - '--min-instances=0'
+      - '--max-instances=3'
+      - '--timeout=120'
+      - '--cpu-boost'
+      - '--set-env-vars=NODE_ENV=production'
+      - '--set-secrets=GEMINI_API_KEY=GEMINI_API_KEY:latest'
+
+images:
+  - 'europe-west4-docker.pkg.dev/$PROJECT_ID/tahmin/app:$SHORT_SHA'
+  - 'europe-west4-docker.pkg.dev/$PROJECT_ID/tahmin/app:latest'
+
+options:
+  logging: CLOUD_LOGGING_ONLY
