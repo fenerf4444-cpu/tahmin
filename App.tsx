@@ -7,7 +7,6 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronRight,
-  Compass,
   Gamepad2,
   LayoutDashboard,
   Lock,
@@ -94,9 +93,7 @@ import {
   fetchAndArchiveLatestFinishedDay,
   loadAllLocalRaceArchives,
   loadAllLocalSimArchives,
-  loadUserPreferencesFromFirestore,
   pushAllLocalArchivesToFirestore,
-  saveUserPreferencesToFirestore,
   subscribeUserArchives,
 } from './services/archiveService';
 import {
@@ -126,7 +123,6 @@ import RaceTable from './components/RaceTable';
 import Race3D, { requestMobileLandscapeFullscreen } from './components/Race3D';
 import HorseDetailModal from './components/HorseDetailModal';
 import AlgorithmSettingsPanel from './components/AlgorithmSettingsPanel';
-import CalibrationPanel from './components/CalibrationPanel';
 import ResultsPanel from './components/ResultsPanel';
 import GameHubPanel from './components/GameHubPanel';
 import GanyanRadarLogo from './components/GanyanRadarLogo';
@@ -552,7 +548,6 @@ type AppTab =
   | 'winning'
   | 'game'
   | 'results'
-  | 'calibration'
   | 'settings';
 
 const App: React.FC = () => {
@@ -833,6 +828,7 @@ const App: React.FC = () => {
 
   const handleSettingsChange = useCallback(
     (nextSettings: AlgorithmSettings) => {
+      if (!getInMemoryAdminToken()) return;
       settingsRef.current = nextSettings;
       setAlgorithmSettings(nextSettings);
       try {
@@ -855,12 +851,8 @@ const App: React.FC = () => {
         const recalculated = recalculateAllPrograms(prev, nextSettings, intelOverridesRef.current);
         return applyLockedHippoOverrides(recalculated, lockedHipposRef.current);
       });
-      const u = firebaseUserRef.current;
-      if (u && u.emailVerified) {
-        saveUserPreferencesToFirestore(u.uid, nextSettings).catch(handleCloudError);
-      }
     },
-    [handleCloudError]
+    []
   );
 
   const publishCalibrationSnapshot = useCallback(
@@ -987,6 +979,7 @@ const App: React.FC = () => {
         return;
       }
 
+      const hasAdminSession = Boolean(getInMemoryAdminToken());
       const evalRes = evaluateBotPredictionsAgainstBulletin(
         botCache,
         hippodromes,
@@ -995,7 +988,10 @@ const App: React.FC = () => {
 
       let workingLedger = evalRes.ledger;
       const shouldAutoApply =
-        evalRes.newlyGoodCount > 0 && ganyanBotConfigRef.current.autoLearnToMainCalibration;
+        hasAdminSession &&
+        evalRes.newlyGoodCount > 0 &&
+        ganyanBotConfigRef.current.autoLearnToMainCalibration;
+      const allowManualApply = hasAdminSession && forceManualApply;
 
       if (evalRes.newEntries.length > 0) {
         botLearningLedgerRef.current = workingLedger;
@@ -1003,7 +999,7 @@ const App: React.FC = () => {
         saveBotLearningLedger(workingLedger).catch(() => {});
       }
 
-      if ((shouldAutoApply || forceManualApply) && workingLedger.goodCount > 0) {
+      if ((shouldAutoApply || allowManualApply) && workingLedger.goodCount > 0) {
         const { updatedSettings, changed, deltaSummary } = deriveMainCalibrationImprovement(
           settingsRef.current,
           workingLedger
@@ -1022,13 +1018,9 @@ const App: React.FC = () => {
           setBotLearningStatusMsg(
             `${evalRes.newlyGoodCount > 0 ? `${evalRes.newlyGoodCount} isabetli Bot tahmini işlendi · ` : ''}Ana kalibrasyon güncellendi: ${deltaSummary.join(' · ')}`
           );
-        } else if (forceManualApply) {
+        } else if (allowManualApply) {
           setBotLearningStatusMsg('Ana kalibrasyon mevcut Bot önerileriyle zaten uyumlu.');
         }
-      } else if (evalRes.newEntries.length > 0 && evalRes.newlyGoodCount > 0) {
-        setBotLearningStatusMsg(
-          `${evalRes.newlyGoodCount} isabetli Bot tahmini öğrenme defterine işlendi (manuel uygulama hazır).`
-        );
       }
     },
     [handleSettingsChange]
@@ -1678,15 +1670,15 @@ const App: React.FC = () => {
       })
       .catch(() => {});
 
-    // Sync latest admin-published calibration from server so EVERY user receives the newest calibrated model
+    // Sync latest admin-published calibration from server so EVERY visitor receives the exact admin model
     fetch('/api/calibration/published')
       .then((res) => (res.ok ? res.json() : null))
       .then((payload: { published?: PublishedCalibrationRecord | null } | null) => {
         if (!active || !payload?.published?.settings) return;
         const pub = payload.published;
         const localPublishedTs = loadPublishedCalibTs();
-        const hasLocalSettings = Boolean(localStorage.getItem(SETTINGS_STORAGE_KEY));
-        if (hasLocalSettings && pub.publishedAt <= localPublishedTs) {
+        const isAdminNow = Boolean(getInMemoryAdminToken());
+        if (isAdminNow && pub.publishedAt <= localPublishedTs) {
           return;
         }
 
@@ -1735,29 +1727,27 @@ const App: React.FC = () => {
           setLockedHipposMap(activeLocks);
         }
 
-        setAlgorithmSettings((prev) => {
-          const merged: AlgorithmSettings = {
-            ...DEFAULT_ALGORITHM_SETTINGS,
-            ...pub.settings,
-            altiliUnitPrice: prev.altiliUnitPrice ?? pub.settings.altiliUnitPrice ?? DEFAULT_ALGORITHM_SETTINGS.altiliUnitPrice,
-            simulationLuckPct: prev.simulationLuckPct ?? pub.settings.simulationLuckPct ?? DEFAULT_ALGORITHM_SETTINGS.simulationLuckPct,
-          };
-          settingsRef.current = merged;
-          try {
-            localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(merged));
-          } catch {
-            // Ignore storage quota errors
-          }
-          setData((curr) =>
-            curr
-              ? applyLockedHippoOverrides(
-                  recalculateAllPrograms(curr, merged, nextIntelOverrides),
-                  lockedHipposRef.current
-                )
-              : curr
-          );
-          return merged;
-        });
+        const merged: AlgorithmSettings = {
+          ...DEFAULT_ALGORITHM_SETTINGS,
+          ...pub.settings,
+          altiliUnitPrice: pub.settings.altiliUnitPrice ?? DEFAULT_ALGORITHM_SETTINGS.altiliUnitPrice,
+          simulationLuckPct: pub.settings.simulationLuckPct ?? DEFAULT_ALGORITHM_SETTINGS.simulationLuckPct,
+        };
+        settingsRef.current = merged;
+        setAlgorithmSettings(merged);
+        try {
+          localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(merged));
+        } catch {
+          // Ignore storage quota errors
+        }
+        setData((curr) =>
+          curr
+            ? applyLockedHippoOverrides(
+                recalculateAllPrograms(curr, merged, nextIntelOverrides),
+                lockedHipposRef.current
+              )
+            : curr
+        );
       })
       .catch(() => {});
 
@@ -1769,41 +1759,6 @@ const App: React.FC = () => {
       unsubCloud = () => {};
 
       if (user && user.emailVerified) {
-        loadUserPreferencesFromFirestore(user.uid)
-          .then((cloudPrefs) => {
-            if (cloudPrefs && active) {
-              setAlgorithmSettings((prev) => {
-                const merged: AlgorithmSettings = {
-                  ...prev,
-                  ...cloudPrefs,
-                  altiliUnitPrice:
-                    cloudPrefs.altiliUnitPrice ??
-                    prev.altiliUnitPrice ??
-                    DEFAULT_ALGORITHM_SETTINGS.altiliUnitPrice,
-                  softmaxTemperature:
-                    cloudPrefs.softmaxTemperature ??
-                    prev.softmaxTemperature ??
-                    DEFAULT_ALGORITHM_SETTINGS.softmaxTemperature,
-                };
-                try {
-                  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(merged));
-                } catch {
-                  // Ignore
-                }
-                setData((curr) =>
-                  curr
-                    ? applyLockedHippoOverrides(
-                        recalculateAllPrograms(curr, merged, intelOverridesRef.current),
-                        lockedHipposRef.current
-                      )
-                    : curr
-                );
-                return merged;
-              });
-            }
-          })
-          .catch(handleCloudError);
-
         pushAllLocalArchivesToFirestore(user.uid, settingsRef.current).catch(handleCloudError);
         void pushLocalWinningCouponsToFirestore();
 
@@ -2208,9 +2163,10 @@ const App: React.FC = () => {
     );
   }, []);
 
-  // Run Global Multi-Day Calibration against last 10 or 20 racing bulletins & lock ALL hippodromes
+  // Run Global Multi-Day Calibration against last 10 or 20 racing bulletins & lock ALL hippodromes (Admin-Only)
   const handleRunCalibration = useCallback(
     async (daysTarget = 20, opts?: { openLockboxNow?: boolean }) => {
+      if (!getInMemoryAdminToken()) return;
       setCalibrationRunning(true);
       setDashCalibrating(true);
       setCalibrationError(null);
@@ -2664,19 +2620,19 @@ const App: React.FC = () => {
     [handleSettingsChange, lockAllHippodromesGlobally, publishCalibrationSnapshot]
   );
 
-  // Dashboard "Yenile & Kalibre Et": Never mutates a locked hippodrome's predictions (only fetches official results!)
+  // Dashboard "Bülteni Yenile": Refreshes live TJK bulletin & results without mutating admin-published settings
   const handleDashboardRefreshAndCalibrate = useCallback(async () => {
     const activeHippo = dataRef.current?.hippodromes?.[selectedHippodromeIndex];
     const activeLockKey = activeHippo ? `${activeHippo.date}_${activeHippo.key}` : '';
     if (activeHippo && activeLockKey && lockedHipposRef.current[activeLockKey]) {
       setDashCalibrating(true);
-      setDashCalibMsg('Tahminler kilitli — yalnızca resmi TJK sonuçları kontrol ediliyor...');
+      setDashCalibMsg('Tahminler sabit — yalnızca resmi TJK sonuçları kontrol ediliyor...');
       try {
         const updated = await fetchOfficialResultsForHippodrome(activeHippo);
         if (updated) mergeUpdatedHippodromeResults(updated);
-        setDashCalibMsg('Tahminler kilitli ve sabit; yalnızca resmi sonuçlar güncellendi.');
+        setDashCalibMsg('Tahminler sabit; resmi sonuçlar güncellendi.');
       } catch {
-        setDashCalibMsg('Tahminler kilitli ve sabit; resmi sonuçlar henüz yayımlanmadı.');
+        setDashCalibMsg('Tahminler sabit; resmi sonuçlar henüz yayımlanmadı.');
       } finally {
         setDashCalibrating(false);
       }
@@ -2684,7 +2640,7 @@ const App: React.FC = () => {
     }
 
     setDashCalibrating(true);
-    setDashCalibMsg('Güncel AGF oranları ve çıkan atlar TJK bülteninden çekiliyor...');
+    setDashCalibMsg('Güncel TJK bülteni, AGF oranları ve çıkan atlar yenileniyor...');
     const prevKey = activeHippo?.key;
 
     try {
@@ -2706,72 +2662,10 @@ const App: React.FC = () => {
         setData(applyLockedHippoOverrides(preserved, lockedHipposRef.current));
       }
 
-      // Run 20-day calibration to optimize scoring weights dynamically
-      let activeWeights = settingsRef.current;
-      try {
-        setDashCalibMsg('Son 20 gün yarış sonuçlarıyla algoritma kalibre ediliyor...');
-        const report = await runMultiDayCalibration(
-          settingsRef.current,
-          20,
-          (msg) => setDashCalibMsg(msg),
-          freshResponse.hippodromes || dataRef.current?.hippodromes || [],
-          (detail) => setCalibProgressDetail(detail)
-        );
-        setCalibrationReport(report);
-        saveLastCalibrationReport(report).catch(() => {});
-        loadModelVersions().then(setModelVersions).catch(() => {});
-        const nextCond = report.conditionalLogitWeights as Partial<ConditionalLogitWeights> | undefined;
-        setActiveEmpiricalPriors(report.empiricalPriors);
-        setActiveSegmentTemperatures(report.segmentTemperatures);
-        setActiveConditionalLogitWeights(nextCond);
-        setActiveModelVersionId(report.modelVersionId || null);
-        const nextIntel = {
-          empiricalPriors: report.empiricalPriors,
-          segmentTemperatures: report.segmentTemperatures,
-          conditionalLogitWeights: nextCond,
-          calibrationStatus: (report.promotionGate?.promoted ? 'calibrated' : 'research_only') as
-            | 'calibrated'
-            | 'research_only',
-          modelVersion: report.modelVersionId || 'v4.0',
-        };
-        intelOverridesRef.current = nextIntel;
-        activeWeights = {
-          ...report.calibratedSettings,
-          simulationLuckPct: settingsRef.current.simulationLuckPct,
-          altiliUnitPrice: settingsRef.current.altiliUnitPrice ?? 1.25,
-        };
-        handleSettingsChange(activeWeights);
-
-        const nowTs = Date.now();
-        lastCalibTsRef.current = nowTs;
-        persistLastCalibTs(nowTs);
-        const refreshedHippo =
-          (freshResponse.hippodromes || dataRef.current?.hippodromes || [])[nextHippoIdx];
-        if (refreshedHippo) {
-          const rLockKey = `${refreshedHippo.date}_${refreshedHippo.key}`;
-          handledCalibKeysRef.current.add(rLockKey);
-          persistHandledCalibKey(rLockKey);
-          calibratedDateRef.current = refreshedHippo.date;
-          persistCalibratedDateStr(refreshedHippo.date);
-        }
-
-        // Enrich all races of the active hippodrome BEFORE locking so locked predictions include full histories & gallops
-        await enrichHippodromeAllRaces(nextHippoIdx, freshResponse, activeWeights);
-
-        await lockAllHippodromesGlobally(
-          activeWeights,
-          20,
-          report,
-          nextIntel,
-          nowTs,
-          true
-        );
-      } catch {
-        // Fallback smoothly to current calibrated weights if multi-day calibration skips
-      }
+      await enrichHippodromeAllRaces(nextHippoIdx, freshResponse, settingsRef.current);
 
       setLastDashCalibratedAt(Date.now());
-      setDashCalibMsg('Veriler yenilendi, tüm bültenler GanyanBot AI ile kalibre edilip sabitlendi.');
+      setDashCalibMsg('Bülten ve at verileri güncellendi.');
     } catch {
       setDashCalibMsg('Yenileme sırasında geçici bir bağlantı hatası oluştu.');
     } finally {
@@ -2779,10 +2673,8 @@ const App: React.FC = () => {
     }
   }, [
     selectedHippodromeIndex,
-    handleSettingsChange,
     enrichHippodromeAllRaces,
     mergeUpdatedHippodromeResults,
-    lockAllHippodromesGlobally,
   ]);
 
   // Silently apply active 20-day calibrated model and lock secondary hippodrome without re-prompting
@@ -3483,7 +3375,6 @@ const App: React.FC = () => {
                     { id: 'ganyanbot', label: 'GanyanBot', Icon: Bot },
                     { id: 'game', label: 'Oyun', Icon: Gamepad2 },
                     { id: 'results', label: resultsBadgeCount > 0 ? `Sonuç (${resultsBadgeCount})` : 'Sonuç', Icon: Trophy },
-                    { id: 'calibration', label: 'Kalibrasyon', Icon: Compass },
                     { id: 'settings', label: 'Ayarlar', Icon: SlidersHorizontal },
                   ] as Array<{ id: AppTab; label: string; Icon: React.ElementType }>
                 ).map(({ id, label, Icon }) => {
@@ -3547,20 +3438,6 @@ const App: React.FC = () => {
                 >
                   <Gamepad2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.1} />
                   <span>3D</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHasChosenHippodrome(true);
-                    setActiveTab('calibration');
-                  }}
-                  aria-label="Kalibrasyon"
-                  title="Kalibrasyon"
-                  className={`w-[32px] h-[32px] rounded-lg flex items-center justify-center ${
-                    activeTab === 'calibration' ? 'neu-btn-active' : 'neu-btn text-slate-700'
-                  }`}
-                >
-                  <Compass className="w-3.5 h-3.5" strokeWidth={2.1} />
                 </button>
                 <button
                   type="button"
@@ -3796,7 +3673,7 @@ const App: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setSelectedRaceIndex(rIdx);
-                        if (activeTab === 'calibration' || activeTab === 'settings') {
+                        if (activeTab === 'settings') {
                           setActiveTab('program');
                         }
                       }}
@@ -4086,9 +3963,6 @@ const App: React.FC = () => {
                 ? lockedHipposMap[`${currentHippodrome.date}_${currentHippodrome.key}`] || null
                 : null
             }
-            onRequestCalibrateAndLock={() => {
-              handleRunCalibration(20);
-            }}
             onSelectHippodromeEntry={handleSelectHippodromeEntry}
             onOpenHippodromePicker={() => {
               setHasChosenHippodrome(false);
@@ -4111,10 +3985,6 @@ const App: React.FC = () => {
               setSelectedRaceIndex(rIdx);
               setHasChosenHippodrome(true);
               setActiveTab('results');
-            }}
-            onOpenCalibration={() => {
-              setHasChosenHippodrome(true);
-              setActiveTab('calibration');
             }}
             onFetchOfficialResults={handleFetchOfficialResults}
             resultsRefreshing={resultsRefreshing}
@@ -4214,6 +4084,7 @@ const App: React.FC = () => {
               resultsRefreshing={resultsRefreshing}
               userGeminiApiKey={userGeminiApiKey}
               onUserGeminiApiKeyChange={handleUserGeminiApiKeyChange}
+              isAdmin={Boolean(adminToken)}
             />
           </motion.div>
         ) : activeTab === 'game' ? (
@@ -4258,40 +4129,15 @@ const App: React.FC = () => {
             calibrationRunning={calibrationRunning}
             calibProgressDetail={calibProgressDetail}
             calibrationProgress={calibrationProgress}
+            calibrationError={calibrationError}
+            activeBulletin={data?.hippodromes || []}
+            modelVersions={modelVersions}
+            activeModelVersionId={activeModelVersionId}
             lockedCount={
               data.hippodromes.filter((h) => Boolean(lockedHipposMap[`${h.date}_${h.key}`])).length
             }
             totalHippodromes={data.hippodromes.length}
             onRunGlobalCalibration={handleRunCalibration}
-            onUnlockAllBulletins={handleUnlockAllBulletins}
-            onOpenCalibrationTab={() => setActiveTab('calibration')}
-            onOpenDashboard={() => setActiveTab('dashboard')}
-            adminToken={adminToken}
-            onAdminTokenChange={handleAdminTokenChange}
-            publishedCalibAt={publishedCalibAt}
-            publishStatusMsg={publishStatusMsg}
-            onPublishGlobalCalibration={handlePublishGlobalCalibration}
-          />
-          </motion.div>
-        ) : activeTab === 'calibration' ? (
-          <motion.div
-            key="tab-calibration"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4, transition: { duration: 0.12 } }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-          >
-          <CalibrationPanel
-            currentSettings={algorithmSettings}
-            report={calibrationReport}
-            running={calibrationRunning}
-            progressMsg={calibrationProgress}
-            progressDetail={calibProgressDetail}
-            errorMsg={calibrationError}
-            activeBulletin={data?.hippodromes || []}
-            modelVersions={modelVersions}
-            activeModelVersionId={activeModelVersionId}
-            onRunCalibration={handleRunCalibration}
             onApplyCalibratedSettings={(next) => {
               handleSettingsChange(next);
               if (getInMemoryAdminToken()) {
@@ -4304,9 +4150,10 @@ const App: React.FC = () => {
               setSelectedRaceIndex(rIdx);
               setActiveTab('program');
             }}
-            onOpenSettingsTab={() => setActiveTab('settings')}
+            onUnlockAllBulletins={handleUnlockAllBulletins}
             onOpenDashboard={() => setActiveTab('dashboard')}
-            adminAuthenticated={Boolean(adminToken)}
+            adminToken={adminToken}
+            onAdminTokenChange={handleAdminTokenChange}
             publishedCalibAt={publishedCalibAt}
             publishStatusMsg={publishStatusMsg}
             onPublishGlobalCalibration={handlePublishGlobalCalibration}

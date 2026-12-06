@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Compass,
-  Cpu,
   Database,
   Dice5,
   Eye,
@@ -24,12 +23,15 @@ import {
   AlgorithmWeightKey,
   CalibrationReport,
   DEFAULT_ALGORITHM_SETTINGS,
+  Hippodrome,
+  ModelVersionEntry,
   ProviderMetaEntry,
   UiThemeMode,
 } from '../types';
 import type { CalibrationProgressDetail } from '../services/calibrationService';
 import { getProviderRegistry } from '../services/providerContract';
 import CalibrationChangesCard from './CalibrationChangesCard';
+import CalibrationPanel from './CalibrationPanel';
 
 interface AlgorithmSettingsPanelProps {
   settings: AlgorithmSettings;
@@ -39,9 +41,16 @@ interface AlgorithmSettingsPanelProps {
   calibrationRunning?: boolean;
   calibProgressDetail?: CalibrationProgressDetail | null;
   calibrationProgress?: string;
+  calibrationError?: string | null;
+  activeBulletin?: Hippodrome[];
+  modelVersions?: ModelVersionEntry[];
+  activeModelVersionId?: string | null;
   lockedCount?: number;
   totalHippodromes?: number;
-  onRunGlobalCalibration?: (days: number) => void;
+  onRunGlobalCalibration?: (days: number, opts?: { openLockboxNow?: boolean }) => void;
+  onApplyCalibratedSettings?: (next: AlgorithmSettings) => void;
+  onRollbackVersion?: (versionId: string) => void;
+  onNavigateToRace?: (hippodromeIndex: number, raceIndex: number) => void;
   onUnlockAllBulletins?: () => void;
   onOpenCalibrationTab?: () => void;
   onOpenDashboard?: () => void;
@@ -51,7 +60,7 @@ interface AlgorithmSettingsPanelProps {
   onAdminTokenChange?: (token: string | null) => void;
   publishedCalibAt?: number | null;
   publishStatusMsg?: string | null;
-  onPublishGlobalCalibration?: () => Promise<boolean> | void;
+  onPublishGlobalCalibration?: (next?: AlgorithmSettings) => Promise<boolean> | void;
 }
 
 interface PresetOption {
@@ -238,11 +247,17 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
   calibrationRunning = false,
   calibProgressDetail = null,
   calibrationProgress = '',
+  calibrationError = null,
+  activeBulletin = [],
+  modelVersions = [],
+  activeModelVersionId = null,
   lockedCount = 0,
   totalHippodromes = 0,
   onRunGlobalCalibration,
+  onApplyCalibratedSettings,
+  onRollbackVersion,
+  onNavigateToRace,
   onUnlockAllBulletins,
-  onOpenCalibrationTab,
   onOpenDashboard,
   uiTheme = 'neumorphic',
   onUiThemeChange,
@@ -253,6 +268,7 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
   onPublishGlobalCalibration,
 }) => {
   const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'admin'>('general');
+  const [adminSubTab, setAdminSubTab] = useState<'scoring' | 'calibration'>('scoring');
   const [calibDays, setCalibDays] = useState<10 | 20>(20);
 
   // Admin authentication state (token kept strictly in React memory via parent)
@@ -420,10 +436,10 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
         <div>
           <h2 className="inline-flex items-center gap-2 font-display text-sm sm:text-lg font-extrabold text-slate-900">
             <SlidersHorizontal className="w-4 h-4 sm:w-5 sm:h-5 text-rose-600 shrink-0" strokeWidth={2.2} />
-            <span>Ayarlar &amp; Tercihler</span>
+            <span>Görünüm &amp; Yönetici Ayarları</span>
           </h2>
           <p className="hidden sm:block text-xs text-slate-600 mt-0.5">
-            Kupon birim fiyatı ve simülasyon tercihlerini düzenleyin; çekirdek algoritma ve kalibrasyon araçları şifreli yönetici panelinde yer alır.
+            Arayüz temasını seçebilirsiniz; puanlama ağırlıkları, koşu görme katsayıları ve kalibrasyon araçları şifreli Yönetici Paneli&apos;nde korunur.
           </p>
         </div>
 
@@ -585,141 +601,39 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
             </section>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
-          {/* Altılı Birim Fiyatı */}
-          <div className="neu-card rounded-2xl p-4 sm:p-5 space-y-3.5">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-                  <Target className="w-3.5 h-3.5" strokeWidth={2.2} />
-                  <span>Kupon Maliyet Hesabı</span>
-                </div>
-                <h3 className="font-display text-sm font-bold text-slate-900 mt-0.5">
-                  Altılı Birim Fiyatı (₺)
-                </h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Tüm Altılı şablonlarının kombinasyon sayısı bu birim fiyatla çarpılarak TL tutarı gösterilir.
-                </p>
-              </div>
-              <span className="font-mono text-sm font-extrabold text-emerald-700 neu-inset-sm px-2.5 py-1 rounded-lg tabular-nums shrink-0">
-                {(settings.altiliUnitPrice ?? 1.25).toFixed(2)} ₺
+          {/* Read-only System Status & User Guide (No editable algorithm settings for visitors) */}
+          <div className="bg-slate-900 text-slate-100 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="inline-flex items-center gap-2 font-display text-sm font-bold text-white">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" strokeWidth={2.2} />
+                <span>Korumalı Tahmin &amp; Bülten Sistemi</span>
+              </h4>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-mono text-[10.5px] font-bold">
+                <Lock className="w-3 h-3" strokeWidth={2.2} />
+                <span>Ayarlar Korumalı</span>
               </span>
             </div>
-
-            <div className="neu-inset rounded-xl p-3.5 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={0.1}
-                  max={100}
-                  step={0.05}
-                  value={settings.altiliUnitPrice ?? 1.25}
-                  onChange={(e) => {
-                    const parsed = parseFloat(e.target.value);
-                    if (!Number.isFinite(parsed)) return;
-                    const clamped = Math.min(100, Math.max(0.1, Number(parsed.toFixed(2))));
-                    onChange({ ...settings, altiliUnitPrice: clamped });
-                  }}
-                  aria-label="Altılı Birim Fiyatı TL"
-                  className="w-28 px-3 py-1.5 rounded-lg bg-white/90 border border-slate-300 font-mono text-sm font-extrabold text-slate-900 tabular-nums"
-                />
-                <span className="text-xs font-semibold text-slate-600 font-mono tabular-nums">
-                  100 Kmb = {((settings.altiliUnitPrice ?? 1.25) * 100).toLocaleString('tr-TR', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}{' '}
-                  ₺
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {[0.5, 1.25, 2.0, 5.0].map((preset) => {
-                  const active = Math.abs((settings.altiliUnitPrice ?? 1.25) - preset) < 0.01;
-                  return (
-                    <button
-                      key={`unit-${preset}`}
-                      type="button"
-                      onClick={() => onChange({ ...settings, altiliUnitPrice: preset })}
-                      className={`px-2.5 py-1 rounded-lg font-mono text-xs font-bold tabular-nums ${
-                        active ? 'neu-btn-active' : 'neu-btn text-slate-700'
-                      }`}
-                    >
-                      {preset.toFixed(2)} ₺
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Simülasyon Şans Faktörü */}
-          <div className="neu-card rounded-2xl p-4 sm:p-5 space-y-4">
-            <div>
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-700">
-                <Dice5 className="w-3.5 h-3.5" strokeWidth={2.2} />
-                <span>3D Yarış Gerçekçiliği</span>
-              </div>
-              <h3 className="font-display text-sm font-bold text-slate-900 mt-0.5">
-                Simülasyon Şans Faktörü (±%)
-              </h3>
-              <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                Her koşu başlangıcında safkanın algoritma puanının üzerine seçilen oranda rastgele günlük form/şans dalgalanması eklenir.
-              </p>
-            </div>
-
-            <div className="neu-inset rounded-xl p-4">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-slate-700">Aktif Şans Aralığı</span>
-                <span className="font-mono text-lg font-extrabold text-amber-700 tabular-nums">
-                  ±%{settings.simulationLuckPct}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={30}
-                step={1}
-                value={settings.simulationLuckPct}
-                onChange={(e) =>
-                  onChange({ ...settings, simulationLuckPct: Number(e.target.value) })
-                }
-                className="w-full h-3 sm:h-2 bg-amber-300/70 rounded-lg cursor-pointer accent-amber-600"
-              />
-              <div className="flex justify-between text-[10px] font-mono text-slate-600 mt-1.5">
-                <span>%0 (Saf Puan)</span>
-                <span>%20 (Gerçekçi)</span>
-                <span>%30 (Sürprizli)</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Public Platform Özeti */}
-          <div className="bg-slate-900 text-slate-100 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg">
-            <h4 className="inline-flex items-center gap-2 font-display text-sm font-bold text-white">
-              <Cpu className="w-4 h-4 text-rose-400 shrink-0" strokeWidth={2.2} />
-              <span>GanyanRadar V4 Analiz Sistemi</span>
-            </h4>
-            <ul className="space-y-2.5 text-xs text-slate-300 leading-relaxed">
+            <ul className="space-y-2 text-xs text-slate-300 leading-relaxed">
               <li className="flex items-start gap-2">
                 <Target className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" strokeWidth={2.2} />
                 <span>
-                  <strong className="text-white">AGF&apos;siz Saf Performans Modeli:</strong> Koşu tarihleri, ara sonrası ilk 3 koşu yükselişi, idman dereceleri, yarış jokeyinin idman eşleşmesi ve pist ortalamaları ayrı değerlendirilir.
+                  <strong className="text-white">At Detayı &amp; Koşu Yorumu:</strong> Program ve Dashboard üzerinde herhangi bir safkana tıklayarak son koşularını, idmanlarını ve detaylı yarış yorumunu inceleyebilirsiniz.
                 </span>
               </li>
               <li className="flex items-start gap-2">
                 <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" strokeWidth={2.2} />
                 <span>
-                  <strong className="text-white">Akıllı Banko &amp; Kupon Dengesi:</strong> Geniş Altılı şablonu en az 1 sağlam tek sabitler ve bütçe sınırını koruyarak yüksek isabet oranı sunar.
+                  <strong className="text-white">Altılı Şablonları &amp; GanyanBot:</strong> Ekonomik, Geniş ve Sürpriz Altılı kuponları ile GanyanBot yapay zeka analizleri tüm kullanıcılar için tutarlı biçimde sunulur.
                 </span>
               </li>
               <li className="flex items-start gap-2">
-                <KeyRound className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5" strokeWidth={2.2} />
+                <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" strokeWidth={2.2} />
                 <span>
-                  <strong className="text-white">Kişisel Yapay Zeka Anahtarı:</strong> GanyanBot sekmesinden kendi Gemini API anahtarınızı bağlayarak limitsiz kişisel AI yorumları üretebilirsiniz.
+                  <strong className="text-white">Dış Müdahaleye Kapalı Model:</strong> Puanlama ağırlıkları, koşu görme katsayıları ve kalibrasyon yalnızca yetkili Yönetici Paneli üzerinden değiştirilebilir.
                 </span>
               </li>
             </ul>
           </div>
-        </div>
         </div>
       ) : !adminAuthenticated ? (
         /* PASSWORD-PROTECTED ADMIN GATE */
@@ -850,130 +764,283 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
       ) : (
         /* AUTHENTICATED ADMIN CONTROLS */
         <div className="space-y-4 sm:space-y-6">
-          {/* Active Admin Session Strip */}
+          {/* Active Admin Session Strip + Admin Workspace Switcher */}
           <section className="neu-card-sm rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" strokeWidth={2.3} />
               <span className="font-extrabold text-slate-900">Yönetici Oturumu Açık</span>
               <span className="text-slate-500">
                 ({adminMode === 'env' ? 'Ortam Şifresi' : 'Sunucu Hash Korumalı'})
               </span>
             </div>
-            <button
-              type="button"
-              onClick={handleAdminLogout}
-              className="neu-btn min-h-[36px] px-3 rounded-xl text-xs font-bold text-rose-700 inline-flex items-center gap-1.5"
-            >
-              <LogOut className="w-3.5 h-3.5" strokeWidth={2.2} />
-              <span>Yönetici Çıkışı</span>
-            </button>
-          </section>
 
-          {/* Gelişmiş Global Kalibrasyon & Tüm Bültenler Sabitleme Paneli */}
-          {onRunGlobalCalibration && (
-            <section className="neu-card rounded-2xl p-4 sm:p-5 space-y-4">
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-300/60 pb-4">
-                <div className="space-y-1">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-700">
-                    <Compass className="w-4 h-4 shrink-0" strokeWidth={2.2} />
-                    <span>Gelişmiş Global Kalibrasyon &amp; Tüm Bülten Kilidi</span>
-                  </div>
-                  <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-900">
-                    Tek Kalibrasyonla Tüm Hipodrom Bültenlerini Sabitle
-                  </h2>
-                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                    Kalibrasyon bugünkü tüm bültenlere ortak uygulanır. Kalibre edildikten sonra Altılı şablonları ve yarış puanları sabitlenir.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <div className="flex items-center gap-1 p-1 neu-inset-sm rounded-xl">
-                    <button
-                      type="button"
-                      disabled={calibrationRunning}
-                      onClick={() => setCalibDays(10)}
-                      className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold transition-colors ${
-                        calibDays === 10 ? 'neu-btn-active' : 'text-slate-700 hover:text-slate-900'
-                      }`}
-                    >
-                      10 Gün
-                    </button>
-                    <button
-                      type="button"
-                      disabled={calibrationRunning}
-                      onClick={() => setCalibDays(20)}
-                      className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold transition-colors ${
-                        calibDays === 20 ? 'neu-btn-active' : 'text-slate-700 hover:text-slate-900'
-                      }`}
-                    >
-                      20 Gün
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={calibrationRunning}
-                    onClick={() => onRunGlobalCalibration(calibDays)}
-                    className="neu-btn-accent min-h-[44px] px-4 sm:px-5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 disabled:opacity-65 whitespace-nowrap"
-                  >
-                    <Compass className={`w-4 h-4 shrink-0 ${calibrationRunning ? 'animate-spin' : ''}`} strokeWidth={2.2} />
-                    <span>
-                      {calibrationRunning
-                        ? 'Tüm Bültenler Kalibre Ediliyor...'
-                        : hasAnyLocked
-                          ? `${calibDays} Gün Yeniden Kalibre Et & Sabitle`
-                          : `${calibDays} Gün Kalibre Et & Tümünü Sabitle`}
-                    </span>
-                  </button>
-
-                  {hasAnyLocked && onUnlockAllBulletins && (
-                    <button
-                      type="button"
-                      disabled={calibrationRunning}
-                      onClick={onUnlockAllBulletins}
-                      className="neu-btn min-h-[44px] px-3.5 rounded-xl text-xs font-bold text-slate-700 inline-flex items-center justify-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <Unlock className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
-                      <span>Kilidi Aç</span>
-                    </button>
-                  )}
-                  {onPublishGlobalCalibration && (
-                    <button
-                      type="button"
-                      disabled={calibrationRunning}
-                      onClick={() => void onPublishGlobalCalibration()}
-                      className="neu-btn-emerald min-h-[44px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
-                      <span>Tüm Kullanıcılara Yayınla</span>
-                    </button>
-                  )}
-                  {onOpenCalibrationTab && (
-                    <button
-                      type="button"
-                      onClick={onOpenCalibrationTab}
-                      className="neu-btn min-h-[44px] px-3.5 rounded-xl text-xs font-bold text-slate-700 hover:text-rose-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    >
-                      <span>Kalibrasyon Raporu →</span>
-                    </button>
-                  )}
-                  {onOpenDashboard && (
-                    <button
-                      type="button"
-                      onClick={onOpenDashboard}
-                      className="neu-btn min-h-[44px] px-3.5 rounded-xl text-xs font-bold text-slate-700 hover:text-emerald-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    >
-                      <span>Panele Dön</span>
-                    </button>
-                  )}
-                </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 p-1 neu-inset-sm rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setAdminSubTab('scoring')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    adminSubTab === 'scoring' ? 'neu-btn-active' : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  <span>Puanlama &amp; Koşu Görme</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminSubTab('calibration')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    adminSubTab === 'calibration' ? 'neu-btn-active' : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  <span>Kalibrasyon &amp; Bülten Kilidi</span>
+                </button>
               </div>
 
+              {onPublishGlobalCalibration && (
+                <button
+                  type="button"
+                  disabled={calibrationRunning}
+                  onClick={() => void onPublishGlobalCalibration(settings)}
+                  className="neu-btn-emerald min-h-[36px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  <span>Tüm Kullanıcılara Yayınla</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleAdminLogout}
+                className="neu-btn min-h-[36px] px-3 rounded-xl text-xs font-bold text-rose-700 inline-flex items-center gap-1.5"
+              >
+                <LogOut className="w-3.5 h-3.5" strokeWidth={2.2} />
+                <span>Yönetici Çıkışı</span>
+              </button>
+            </div>
+          </section>
+
+          {adminSubTab === 'calibration' ? (
+            <div className="space-y-4 sm:space-y-6">
+              {/* Gelişmiş Global Kalibrasyon & Tüm Bültenler Sabitleme Paneli */}
+              {onRunGlobalCalibration && (
+                <section className="neu-card rounded-2xl p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-300/60 pb-4">
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-700">
+                        <Compass className="w-4 h-4 shrink-0" strokeWidth={2.2} />
+                        <span>Gelişmiş Global Kalibrasyon &amp; Tüm Bülten Kilidi</span>
+                      </div>
+                      <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-900">
+                        Tek Kalibrasyonla Tüm Hipodrom Bültenlerini Sabitle
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                        Kalibrasyon bugünkü tüm bültenlere ortak uygulanır. Kalibre edildikten sonra Altılı şablonları ve yarış puanları sabitlenir.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1 p-1 neu-inset-sm rounded-xl">
+                        <button
+                          type="button"
+                          disabled={calibrationRunning}
+                          onClick={() => setCalibDays(10)}
+                          className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold transition-colors ${
+                            calibDays === 10 ? 'neu-btn-active' : 'text-slate-700 hover:text-slate-900'
+                          }`}
+                        >
+                          10 Gün
+                        </button>
+                        <button
+                          type="button"
+                          disabled={calibrationRunning}
+                          onClick={() => setCalibDays(20)}
+                          className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold transition-colors ${
+                            calibDays === 20 ? 'neu-btn-active' : 'text-slate-700 hover:text-slate-900'
+                          }`}
+                        >
+                          20 Gün
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={calibrationRunning}
+                        onClick={() => onRunGlobalCalibration(calibDays)}
+                        className="neu-btn-accent min-h-[44px] px-4 sm:px-5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 disabled:opacity-65 whitespace-nowrap"
+                      >
+                        <Compass className={`w-4 h-4 shrink-0 ${calibrationRunning ? 'animate-spin' : ''}`} strokeWidth={2.2} />
+                        <span>
+                          {calibrationRunning
+                            ? 'Tüm Bültenler Kalibre Ediliyor...'
+                            : hasAnyLocked
+                              ? `${calibDays} Gün Yeniden Kalibre Et & Sabitle`
+                              : `${calibDays} Gün Kalibre Et & Tümünü Sabitle`}
+                        </span>
+                      </button>
+
+                      {hasAnyLocked && onUnlockAllBulletins && (
+                        <button
+                          type="button"
+                          disabled={calibrationRunning}
+                          onClick={onUnlockAllBulletins}
+                          className="neu-btn min-h-[44px] px-3.5 rounded-xl text-xs font-bold text-slate-700 inline-flex items-center justify-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <Unlock className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                          <span>Kilidi Aç</span>
+                        </button>
+                      )}
+                      {onOpenDashboard && (
+                        <button
+                          type="button"
+                          onClick={onOpenDashboard}
+                          className="neu-btn min-h-[44px] px-3.5 rounded-xl text-xs font-bold text-slate-700 hover:text-emerald-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        >
+                          <span>Panele Dön</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {(publishStatusMsg || publishedCalibAt) && (
+                    <div className="neu-inset-sm rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-emerald-800">
+                        {publishStatusMsg ||
+                          'Aktif kalibrasyon tüm kullanıcılar için sunucuda yayında.'}
+                      </span>
+                      {publishedCalibAt && (
+                        <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                          Son Yayın:{' '}
+                          {new Date(publishedCalibAt).toLocaleString('tr-TR', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {calibrationRunning && (
+                    <div className="neu-inset rounded-xl p-3.5 sm:p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-slate-900">
+                          {calibProgressDetail?.stepLabel || 'Kalibrasyon Çalışıyor'}
+                          {calibProgressDetail?.currentDateLabel ? ` · ${calibProgressDetail.currentDateLabel}` : ''}
+                        </span>
+                        <span className="font-mono font-extrabold text-rose-700 tabular-nums">
+                          %{calibProgressDetail?.progressPct ?? 12}
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 rounded-lg bg-slate-300/70 overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-rose-600 via-amber-500 to-emerald-600 transition-all duration-300"
+                          style={{ width: `${Math.max(6, calibProgressDetail?.progressPct ?? 12)}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 font-mono tabular-nums">
+                        <span className="font-sans">{calibProgressDetail?.message || calibrationProgress}</span>
+                        {calibProgressDetail && (
+                          <span>
+                            {calibProgressDetail.daysScanned}/{calibProgressDetail.daysTarget} Gün ·{' '}
+                            {calibProgressDetail.racesCollected} Koşu
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <div className="neu-inset-sm rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {hasAnyLocked ? (
+                          <Lock className="w-4 h-4 text-emerald-700 shrink-0" strokeWidth={2.3} />
+                        ) : (
+                          <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" strokeWidth={2.2} />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-[10.5px] font-semibold text-slate-500">Bülten Kilidi</div>
+                          <div className="text-xs font-extrabold text-slate-900 truncate">
+                            {isAllLocked
+                              ? `Tüm Bültenler Sabit (${lockedCount}/${totalHippodromes})`
+                              : hasAnyLocked
+                                ? `Kısmi Kilit (${lockedCount}/${totalHippodromes})`
+                                : 'Serbest (Anlık Güncellenir)'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="neu-inset-sm rounded-xl px-3.5 py-2.5">
+                      <div className="text-[10.5px] font-semibold text-slate-500">Analiz Edilen Örneklem</div>
+                      <div className="font-mono text-xs font-extrabold text-slate-900 tabular-nums mt-0.5">
+                        {calibrationReport
+                          ? `${calibrationReport.daysAnalyzed} Gün · ${calibrationReport.totalRacesAnalyzed} Koşu`
+                          : `${calibDays} Günlük Hedef`}
+                      </div>
+                    </div>
+
+                    <div className="neu-inset-sm rounded-xl px-3.5 py-2.5">
+                      <div className="text-[10.5px] font-semibold text-slate-500">LogLoss &amp; İlk-3 Kapsama</div>
+                      <div className="font-mono text-xs font-extrabold text-emerald-800 tabular-nums mt-0.5">
+                        {calibrationReport
+                          ? `LL ${calibrationReport.afterMetrics.logLoss ?? '-'} · Top3 %${calibrationReport.afterMetrics.top3CoveragePct}`
+                          : `Sıcaklık T=${(settings.softmaxTemperature ?? 0.90).toFixed(2)}`}
+                      </div>
+                    </div>
+
+                    <div className="neu-inset-sm rounded-xl px-3.5 py-2.5">
+                      <div className="text-[10.5px] font-semibold text-slate-500">Sürpriz Tabela Yakalama</div>
+                      <div className="font-mono text-xs font-extrabold text-amber-800 tabular-nums mt-0.5">
+                        {calibrationReport?.upsetTop4HitRatePct !== undefined
+                          ? `%${calibrationReport.upsetTop4HitRatePct} (AGF Tavan %${settings.agfCeilingPct ?? 16})`
+                          : `AGF Tavan %${settings.agfCeilingPct ?? 16} · Sürpriz ${settings.surpriseSensitivity ?? 72}`}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {calibrationReport && (
+                <CalibrationChangesCard
+                  report={calibrationReport}
+                  isGloballyLocked={hasAnyLocked}
+                  compact
+                />
+              )}
+
+              {onRunGlobalCalibration && onApplyCalibratedSettings && (
+                <CalibrationPanel
+                  currentSettings={settings}
+                  report={calibrationReport}
+                  running={calibrationRunning}
+                  progressMsg={calibrationProgress}
+                  progressDetail={calibProgressDetail}
+                  errorMsg={calibrationError}
+                  activeBulletin={activeBulletin}
+                  modelVersions={modelVersions}
+                  activeModelVersionId={activeModelVersionId}
+                  onRunCalibration={onRunGlobalCalibration}
+                  onApplyCalibratedSettings={onApplyCalibratedSettings}
+                  onRollbackVersion={onRollbackVersion}
+                  onNavigateToRace={onNavigateToRace}
+                  onOpenDashboard={onOpenDashboard}
+                  adminAuthenticated={true}
+                  publishedCalibAt={publishedCalibAt}
+                  publishStatusMsg={publishStatusMsg}
+                  onPublishGlobalCalibration={onPublishGlobalCalibration}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4 sm:space-y-6">
               {(publishStatusMsg || publishedCalibAt) && (
                 <div className="neu-inset-sm rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-emerald-800">
                     {publishStatusMsg ||
-                      'Aktif kalibrasyon tüm kullanıcılar için sunucuda yayında.'}
+                      'Yaptığınız puanlama ve koşu görme değişikliklerini sağ üstteki "Tüm Kullanıcılara Yayınla" ile tüm ziyaretçilere dağıtabilirsiniz.'}
                   </span>
                   {publishedCalibAt && (
                     <span className="font-mono text-[11px] text-slate-600 tabular-nums">
@@ -989,93 +1056,112 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
                 </div>
               )}
 
-              {calibrationRunning && (
-                <div className="neu-inset rounded-xl p-3.5 sm:p-4 space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-slate-900">
-                      {calibProgressDetail?.stepLabel || 'Kalibrasyon Çalışıyor'}
-                      {calibProgressDetail?.currentDateLabel ? ` · ${calibProgressDetail.currentDateLabel}` : ''}
-                    </span>
-                    <span className="font-mono font-extrabold text-rose-700 tabular-nums">
-                      %{calibProgressDetail?.progressPct ?? 12}
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-lg bg-slate-300/70 overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-rose-600 via-amber-500 to-emerald-600 transition-all duration-300"
-                      style={{ width: `${Math.max(6, calibProgressDetail?.progressPct ?? 12)}%` }}
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 font-mono tabular-nums">
-                    <span className="font-sans">{calibProgressDetail?.message || calibrationProgress}</span>
-                    {calibProgressDetail && (
-                      <span>
-                        {calibProgressDetail.daysScanned}/{calibProgressDetail.daysTarget} Gün ·{' '}
-                        {calibProgressDetail.racesCollected} Koşu
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                <div className="neu-inset-sm rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {hasAnyLocked ? (
-                      <Lock className="w-4 h-4 text-emerald-700 shrink-0" strokeWidth={2.3} />
-                    ) : (
-                      <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" strokeWidth={2.2} />
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-[10.5px] font-semibold text-slate-500">Bülten Kilidi</div>
-                      <div className="text-xs font-extrabold text-slate-900 truncate">
-                        {isAllLocked
-                          ? `Tüm Bültenler Sabit (${lockedCount}/${totalHippodromes})`
-                          : hasAnyLocked
-                            ? `Kısmi Kilit (${lockedCount}/${totalHippodromes})`
-                            : 'Serbest (Anlık Güncellenir)'}
+              {/* Admin-Only Coupon Unit Price & Simulation Luck */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="neu-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                        <Target className="w-3.5 h-3.5" strokeWidth={2.2} />
+                        <span>Kupon Maliyet Hesabı</span>
                       </div>
+                      <h3 className="font-display text-sm font-bold text-slate-900 mt-0.5">
+                        Altılı Birim Fiyatı (₺)
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                        Tüm Altılı şablonlarının kombinasyon sayısı bu birim fiyatla çarpılarak TL tutarı gösterilir.
+                      </p>
+                    </div>
+                    <span className="font-mono text-sm font-extrabold text-emerald-700 neu-inset-sm px-2.5 py-1 rounded-lg tabular-nums shrink-0">
+                      {(settings.altiliUnitPrice ?? 1.25).toFixed(2)} ₺
+                    </span>
+                  </div>
+
+                  <div className="neu-inset rounded-xl p-3.5 space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0.1}
+                        max={100}
+                        step={0.05}
+                        value={settings.altiliUnitPrice ?? 1.25}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (!Number.isFinite(parsed)) return;
+                          const clamped = Math.min(100, Math.max(0.1, Number(parsed.toFixed(2))));
+                          onChange({ ...settings, altiliUnitPrice: clamped });
+                        }}
+                        aria-label="Altılı Birim Fiyatı TL"
+                        className="w-28 px-3 py-1.5 rounded-lg bg-white/90 border border-slate-300 font-mono text-sm font-extrabold text-slate-900 tabular-nums"
+                      />
+                      <span className="text-xs font-semibold text-slate-600 font-mono tabular-nums">
+                        100 Kmb = {((settings.altiliUnitPrice ?? 1.25) * 100).toLocaleString('tr-TR', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}{' '}
+                        ₺
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[0.5, 1.25, 2.0, 5.0].map((preset) => {
+                        const active = Math.abs((settings.altiliUnitPrice ?? 1.25) - preset) < 0.01;
+                        return (
+                          <button
+                            key={`unit-${preset}`}
+                            type="button"
+                            onClick={() => onChange({ ...settings, altiliUnitPrice: preset })}
+                            className={`px-2.5 py-1 rounded-lg font-mono text-xs font-bold tabular-nums ${
+                              active ? 'neu-btn-active' : 'neu-btn text-slate-700'
+                            }`}
+                          >
+                            {preset.toFixed(2)} ₺
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
 
-                <div className="neu-inset-sm rounded-xl px-3.5 py-2.5">
-                  <div className="text-[10.5px] font-semibold text-slate-500">Analiz Edilen Örneklem</div>
-                  <div className="font-mono text-xs font-extrabold text-slate-900 tabular-nums mt-0.5">
-                    {calibrationReport
-                      ? `${calibrationReport.daysAnalyzed} Gün · ${calibrationReport.totalRacesAnalyzed} Koşu`
-                      : `${calibDays} Günlük Hedef`}
+                <div className="neu-card rounded-2xl p-4 sm:p-5 space-y-4">
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                      <Dice5 className="w-3.5 h-3.5" strokeWidth={2.2} />
+                      <span>3D Yarış Gerçekçiliği</span>
+                    </div>
+                    <h3 className="font-display text-sm font-bold text-slate-900 mt-0.5">
+                      Simülasyon Şans Faktörü (±%)
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                      Her koşu başlangıcında safkanın algoritma puanının üzerine seçilen oranda rastgele günlük form/şans dalgalanması eklenir.
+                    </p>
                   </div>
-                </div>
 
-                <div className="neu-inset-sm rounded-xl px-3.5 py-2.5">
-                  <div className="text-[10.5px] font-semibold text-slate-500">LogLoss &amp; İlk-3 Kapsama</div>
-                  <div className="font-mono text-xs font-extrabold text-emerald-800 tabular-nums mt-0.5">
-                    {calibrationReport
-                      ? `LL ${calibrationReport.afterMetrics.logLoss ?? '-'} · Top3 %${calibrationReport.afterMetrics.top3CoveragePct}`
-                      : `Sıcaklık T=${(settings.softmaxTemperature ?? 0.90).toFixed(2)}`}
-                  </div>
-                </div>
-
-                <div className="neu-inset-sm rounded-xl px-3.5 py-2.5">
-                  <div className="text-[10.5px] font-semibold text-slate-500">Sürpriz Tabela Yakalama</div>
-                  <div className="font-mono text-xs font-extrabold text-amber-800 tabular-nums mt-0.5">
-                    {calibrationReport?.upsetTop4HitRatePct !== undefined
-                      ? `%${calibrationReport.upsetTop4HitRatePct} (AGF Tavan %${settings.agfCeilingPct ?? 16})`
-                      : `AGF Tavan %${settings.agfCeilingPct ?? 16} · Sürpriz ${settings.surpriseSensitivity ?? 72}`}
+                  <div className="neu-inset rounded-xl p-4">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-semibold text-slate-700">Aktif Şans Aralığı</span>
+                      <span className="font-mono text-lg font-extrabold text-amber-700 tabular-nums">
+                        ±%{settings.simulationLuckPct}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={30}
+                      step={1}
+                      value={settings.simulationLuckPct}
+                      onChange={(e) =>
+                        onChange({ ...settings, simulationLuckPct: Number(e.target.value) })
+                      }
+                      className="w-full h-3 sm:h-2 bg-amber-300/70 rounded-lg cursor-pointer accent-amber-600"
+                    />
+                    <div className="flex justify-between text-[10px] font-mono text-slate-600 mt-1.5">
+                      <span>%0 (Saf Puan)</span>
+                      <span>%20 (Gerçekçi)</span>
+                      <span>%30 (Sürprizli)</span>
+                    </div>
                   </div>
                 </div>
               </div>
-            </section>
-          )}
-
-          {calibrationReport && (
-            <CalibrationChangesCard
-              report={calibrationReport}
-              isGloballyLocked={hasAnyLocked}
-              compact
-            />
-          )}
 
           {/* Header & Presets */}
           <section className="neu-card rounded-2xl p-4 sm:p-5">
@@ -1351,6 +1437,8 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
               ))}
             </div>
           </section>
+            </div>
+          )}
         </div>
       )}
     </div>

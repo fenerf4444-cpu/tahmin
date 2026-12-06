@@ -5,7 +5,6 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
-  Compass,
   Copy,
   Flame,
   Lock,
@@ -373,18 +372,13 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Lock className="w-3 h-3 shrink-0 text-emerald-700" strokeWidth={2.3} />
                   <span className="truncate font-mono tabular-nums">
-                    Sabit Model ({new Date(lockedRecord.lockedAtMs).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })} · T={lockedRecord.softmaxTemperature.toFixed(2)})
+                    Sabitlenmiş Tahmin ·{' '}
+                    {new Date(lockedRecord.lockedAtMs).toLocaleTimeString('tr-TR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
                   </span>
                 </div>
-                {onOpenCalibration && (
-                  <button
-                    type="button"
-                    onClick={onOpenCalibration}
-                    className="font-bold text-emerald-900 underline hover:text-rose-700 shrink-0 whitespace-nowrap"
-                  >
-                    Rapor
-                  </button>
-                )}
               </div>
             ) : calibrationStatusMsg ? (
               <p className="text-[11px] font-semibold text-blue-800 truncate">{calibrationStatusMsg}</p>
@@ -393,22 +387,13 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <ShieldCheck className="w-3 h-3 shrink-0 text-emerald-700" strokeWidth={2.3} />
                   <span className="truncate">
-                    20 Günlük Kalibreli Model Aktif
+                    Güncel Tahmin Modeli Aktif
                   </span>
                 </div>
-                {onOpenCalibration && (
-                  <button
-                    type="button"
-                    onClick={onOpenCalibration}
-                    className="font-bold text-emerald-900 underline hover:text-rose-700 shrink-0 whitespace-nowrap"
-                  >
-                    Kalibre
-                  </button>
-                )}
               </div>
             ) : (
               <p className="text-[11px] text-slate-600 truncate">
-                Altılı tahminleri AGF oranı ve saf güç üzerinden üretilir
+                At detayları, koşu yorumları ve Altılı şablonları güncel bültenden hazırlanır
                 {lastCalibratedAt
                   ? ` · ${new Date(lastCalibratedAt).toLocaleTimeString('tr-TR', {
                       hour: '2-digit',
@@ -420,18 +405,6 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-            {!lockedRecord && !isGlobalCalibrated && onRequestCalibrateAndLock && (
-              <button
-                type="button"
-                onClick={onRequestCalibrateAndLock}
-                disabled={isRefreshingAndCalibrating}
-                className="col-span-2 sm:col-auto neu-btn-accent min-h-[36px] sm:min-h-[44px] px-3 sm:px-4 rounded-xl text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-65 whitespace-nowrap"
-              >
-                <Compass className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" strokeWidth={2.2} />
-                <span>20 Gün Global Kalibre Et</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={onRefreshAndCalibrate}
@@ -447,7 +420,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
                   ? 'Yenileniyor...'
                   : lockedRecord
                     ? 'Sonuç Güncelle'
-                    : 'Yenile & Kalibre'}
+                    : 'Bülteni Yenile'}
               </span>
             </button>
 

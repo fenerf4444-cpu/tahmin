@@ -130,6 +130,7 @@ interface GanyanBotPanelProps {
   altiliUnitPrice?: number;
   userGeminiApiKey?: string;
   onUserGeminiApiKeyChange?: (key: string) => void;
+  isAdmin?: boolean;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -346,6 +347,7 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
   altiliUnitPrice = 1.25,
   userGeminiApiKey = '',
   onUserGeminiApiKeyChange,
+  isAdmin = false,
 }) => {
   const [internalBotMode, setInternalBotMode] = useState<'altili' | 'race'>('altili');
   const [internalAltiliWindow, setInternalAltiliWindow] = useState<'first' | 'second'>('second');
@@ -947,7 +949,8 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
             )}
           </div>
 
-          {/* GanyanBot Strong Analysis Settings Bar */}
+          {/* GanyanBot Strong Analysis Settings Bar (Admin-Only) */}
+          {isAdmin && (
           <div className="pt-2.5 border-t border-slate-300/60 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
@@ -1301,6 +1304,7 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Hippodrome Selector */}
           <div className="pt-3 border-t border-slate-300/60 space-y-2">
@@ -1518,8 +1522,8 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
           </section>
         )}
 
-        {/* GanyanBot Verified Win Learning & Main Calibration Feedback Card */}
-        {(botLearningStatusMsg || (botLearningLedger && botLearningLedger.totalEvaluated > 0)) && (
+        {/* GanyanBot Verified Win Learning & Main Calibration Feedback Card (Admin-Only) */}
+        {isAdmin && (botLearningStatusMsg || (botLearningLedger && botLearningLedger.totalEvaluated > 0)) && (
           <section className="neu-card rounded-2xl p-3 sm:p-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-start gap-2 min-w-0">
