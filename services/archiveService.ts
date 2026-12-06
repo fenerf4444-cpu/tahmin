@@ -18,6 +18,7 @@ import {
   ArchivedPredictionEntry,
   ArchivedRacePrediction,
   DEFAULT_ALGORITHM_SETTINGS,
+  GanyanBotCacheEntry,
   Hippodrome,
   IngestMode,
   OfficialHorseResult,
@@ -25,11 +26,15 @@ import {
   PredictionSnapshotRunner,
   Race,
   SimulatedRaceResult,
+  WinningCouponRecord,
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
 import {
+  fastScoreHippodrome,
   fetchJsonFromTJK,
+  fetchOfficialResultsForHippodrome,
   getDateString,
+  parseAltiliPayoutsFromJson,
   parseHippodromeData,
   parseNumber,
   TJK_BASE as TJK_PROGRAM_BASE,
@@ -39,13 +44,17 @@ import {
 
 import {
   appendSnapshotOutcome,
+  getRetentionCutoffDateStr,
+  HISTORY_RETENTION_DAYS,
   idbGetAll,
   idbPutMany,
+  loadLockedHippodrome,
   saveImmutablePredictionSnapshot,
   STORE_RACES,
   STORE_SIMS,
 } from './localDb';
 import { computeStableHash } from './providerContract';
+import { evaluateAndSaveWinningCouponsForHippodrome } from './winningCouponService';
 
 const LS_FALLBACK_RACES = 'tjk_archive_races_fallback_v1';
 const LS_FALLBACK_SIMS = 'tjk_archive_sims_fallback_v1';
@@ -119,7 +128,7 @@ function readLocalStorageFallback<T>(key: string): T[] {
 
 function writeLocalStorageFallback<T>(key: string, items: T[]): void {
   try {
-    localStorage.setItem(key, JSON.stringify(items.slice(0, 160)));
+    localStorage.setItem(key, JSON.stringify(items.slice(0, 240)));
   } catch {
     // Ignore storage quota errors
   }
@@ -136,11 +145,16 @@ export function sortRaceArchives(records: ArchivedRacePrediction[]): ArchivedRac
 }
 
 export async function loadAllLocalRaceArchives(): Promise<ArchivedRacePrediction[]> {
+  const cutoff = getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS);
   const rows = await idbGetAll<ArchivedRacePrediction>(STORE_RACES);
   if (rows.length === 0) {
-    return sortRaceArchives(readLocalStorageFallback<ArchivedRacePrediction>(LS_FALLBACK_RACES));
+    return sortRaceArchives(
+      readLocalStorageFallback<ArchivedRacePrediction>(LS_FALLBACK_RACES).filter(
+        (r) => r && r.raceDate >= cutoff
+      )
+    );
   }
-  return sortRaceArchives(rows);
+  return sortRaceArchives(rows.filter((r) => r && r.raceDate >= cutoff));
 }
 
 /**
@@ -233,12 +247,16 @@ export async function saveLocalRaceArchives(
 ): Promise<ArchivedRacePrediction[]> {
   if (incomingList.length === 0) return loadAllLocalRaceArchives();
 
+  const cutoff = getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS);
   const existingList = await loadAllLocalRaceArchives();
   const byId = new Map<string, ArchivedRacePrediction>();
-  existingList.forEach((r) => byId.set(r.archiveId, r));
+  existingList.forEach((r) => {
+    if (r && r.raceDate >= cutoff) byId.set(r.archiveId, r);
+  });
 
   const mergedBatch: ArchivedRacePrediction[] = [];
   incomingList.forEach((inc) => {
+    if (!inc || !inc.raceDate || inc.raceDate < cutoff) return;
     const merged = mergeRaceArchiveRecords(byId.get(inc.archiveId), inc);
     byId.set(merged.archiveId, merged);
     mergedBatch.push(merged);
@@ -246,9 +264,50 @@ export async function saveLocalRaceArchives(
 
   const allSorted = sortRaceArchives(Array.from(byId.values()));
   writeLocalStorageFallback(LS_FALLBACK_RACES, allSorted);
-  await idbPutMany(STORE_RACES, mergedBatch);
+  if (mergedBatch.length > 0) {
+    await idbPutMany(STORE_RACES, mergedBatch);
+  }
 
   return allSorted;
+}
+
+export async function fetchServerPredictionHistory(): Promise<ArchivedRacePrediction[]> {
+  try {
+    const res = await fetch('/api/history/predictions', {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const json = (await res.json().catch(() => null)) as {
+      records?: ArchivedRacePrediction[];
+    } | null;
+    if (!Array.isArray(json?.records) || json.records.length === 0) return [];
+    return saveLocalRaceArchives(json.records);
+  } catch {
+    return [];
+  }
+}
+
+export async function pushPredictionHistoryToServer(
+  records: ArchivedRacePrediction[]
+): Promise<void> {
+  if (!Array.isArray(records) || records.length === 0) return;
+  const cutoff = getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS);
+  const valid = records.filter((r) => r && r.archiveId && r.raceDate >= cutoff);
+  if (valid.length === 0) return;
+  try {
+    const chunkSize = 120;
+    for (let i = 0; i < valid.length; i += chunkSize) {
+      const chunk = valid.slice(i, i + chunkSize);
+      await fetch('/api/history/predictions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ records: chunk }),
+      });
+    }
+  } catch {
+    // Non-fatal; local IndexedDB & Firestore remain intact
+  }
 }
 
 export async function loadAllLocalSimArchives(): Promise<SimulatedRaceResult[]> {
@@ -725,7 +784,7 @@ export function subscribeUserArchives(
   const racesQ = query(
     collection(db, 'users', uid, 'raceArchives'),
     where('ownerId', '==', uid),
-    limit(250)
+    limit(500)
   );
 
   const unsubRaces = onSnapshot(
@@ -929,6 +988,11 @@ export async function archiveLiveHippodromeBulletin(
 
   const updatedAll = await saveLocalRaceArchives(records);
 
+  // Persist to shared 365-day server store immediately
+  const mergedBatch = records
+    .map((r) => updatedAll.find((x) => x.archiveId === r.archiveId) || r);
+  void pushPredictionHistoryToServer(mergedBatch).catch(() => {});
+
   if (isVerifiedFirebaseUser(uid)) {
     const mergedForCloud = records
       .map((r) => updatedAll.find((x) => x.archiveId === r.archiveId))
@@ -940,19 +1004,25 @@ export async function archiveLiveHippodromeBulletin(
 }
 
 /**
- * Fetch yesterday's (or the most recently finished racing day's) full TJK bulletin,
- * generate deterministic pre-race Top-4 predictions (zero lookahead leakage),
- * match official TJK top-6 finishes & ganyan dividends, and persist to IndexedDB + Firestore.
+ * Sweep recently finished racing days (yesterday + recent days up to 3 finished race days),
+ * preserve any authentic locked pre-race predictions if present (otherwise deterministic zero-lookahead scoring),
+ * attach official finishes & Altılı TL payouts, persist to 365-day archives (IDB + Server + Firestore),
+ * and detect & persist ALL 6/6 winning coupon templates (GanyanRadar + GanyanBot AI) across all hippodromes.
  */
 export async function fetchAndArchiveLatestFinishedDay(
   settings: AlgorithmSettings,
   excludeDateYmd?: string,
   uid?: string | null,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  botCache?: Record<string, GanyanBotCacheEntry>,
+  unitPrice = 1.25
 ): Promise<{
   archivedDate: string | null;
+  scannedDates: string[];
   newRecordsCount: number;
   allArchives: ArchivedRacePrediction[];
+  discoveredWinningCoupons: WinningCouponRecord[];
+  evaluatedHippos: Hippodrome[];
 }> {
   const owner = isVerifiedFirebaseUser(uid) ? uid : 'local';
   const offsetsToScan =
@@ -960,7 +1030,15 @@ export async function fetchAndArchiveLatestFinishedDay(
       ? [0, -1, -2, -3, -4, -5, -6, -7]
       : [-1, -2, -3, -4, -5, -6, -7];
 
+  let primaryArchivedDate: string | null = null;
+  const scannedDates: string[] = [];
+  const allBatchRecords: ArchivedRacePrediction[] = [];
+  const discoveredWinningCoupons: WinningCouponRecord[] = [];
+  const evaluatedHippos: Hippodrome[] = [];
+  let finishedDaysProcessed = 0;
+
   for (const offset of offsetsToScan) {
+    if (finishedDaysProcessed >= 3) break;
     const ymd = getDateString(offset);
     if (excludeDateYmd && ymd === excludeDateYmd && offset === 0) continue;
 
@@ -968,11 +1046,12 @@ export async function fetchAndArchiveLatestFinishedDay(
       onProgress(`${formatYmdToTurkish(ymd)} bülten ve resmi sonuçları kontrol ediliyor...`);
     }
 
-    const listJson = await fetchJsonFromTJK(`${TJK_SONUCLAR_BASE}/${ymd}/yarislar.json`);
+    const listJson = await fetchJsonFromTJK(`${TJK_SONUCLAR_BASE}/${ymd}/yarislar.json`).catch(() => null);
     const listArr = Array.isArray(listJson) ? listJson : listJson?.kosular || [];
     if (!Array.isArray(listArr) || listArr.length === 0) continue;
 
-    const batchRecords: ArchivedRacePrediction[] = [];
+    const dayRecords: ArchivedRacePrediction[] = [];
+    const dayHippos: Hippodrome[] = [];
 
     await Promise.all(
       listArr.filter(Boolean).map(async (h: any) => {
@@ -983,9 +1062,10 @@ export async function fetchAndArchiveLatestFinishedDay(
         const hippoCode = String(h.KOD || '');
 
         try {
-          const [sonuclarFull, programAgf] = await Promise.all([
+          const [sonuclarFull, programAgf, lockedRec] = await Promise.all([
             fetchJsonFromTJK(`${TJK_SONUCLAR_BASE}/${ymd}/full/${key}.json`),
             fetchJsonFromTJK(`${TJK_PROGRAM_BASE}/${ymd}/agf/${key}.json`).catch(() => null),
+            loadLockedHippodrome(ymd, key).catch(() => null),
           ]);
           if (!sonuclarFull) return;
 
@@ -1008,11 +1088,12 @@ export async function fetchAndArchiveLatestFinishedDay(
                 rank,
                 time: a?.DERECE ? String(a.DERECE).trim() : '-',
                 margin: a?.FARK ? String(a.FARK).replace(/\s+/g, ' ').trim() : '',
-                ganyan: parseNumber(a?.GANYAN) || undefined,
+                ganyan: parseNumber(a?.GANYAN ?? a?.GNY ?? a?.GANYAN_ORANI ?? a?.ORAN) || undefined,
                 agfPct: parseNumber(a?.AGF1 || a?.AGF2) || undefined,
                 agfRank: parseInt(String(a?.AGFSIRA1 || a?.AGFSIRA2 || '0'), 10) || undefined,
                 lateBreak: a?.GECCIKIS_BOY ? String(a.GECCIKIS_BOY).replace(/\s+/g, ' ').trim() : undefined,
               };
+              if (rawKod && rawKod !== '0') oMap.set(`id:${rawKod}`, offObj);
               oMap.set(hId, offObj);
               if (progNo > 0) oMap.set(`no:${progNo}`, offObj);
             });
@@ -1023,7 +1104,7 @@ export async function fetchAndArchiveLatestFinishedDay(
 
           if (officialByRaceNo.size === 0) return;
 
-          const parsedHippo = parseHippodromeData(
+          const parsedNoScore = parseHippodromeData(
             cityName,
             shortCity,
             key,
@@ -1032,42 +1113,134 @@ export async function fetchAndArchiveLatestFinishedDay(
             sonuclarFull,
             programAgf,
             Boolean(h.GECE),
-            settings
+            settings,
+            'RECONSTRUCTED',
+            { skipScoring: true }
           );
 
-          parsedHippo.races.forEach((race) => {
+          // If this hippodrome already has locked authentic pre-race predictions for this date, reuse them!
+          let scoredHippo: Hippodrome;
+          if (lockedRec?.lockedRaces?.length) {
+            const lockedByRaceNo = new Map<number, Race>(
+              lockedRec.lockedRaces.map((r): [number, Race] => [r.number, r])
+            );
+            scoredHippo = {
+              ...parsedNoScore,
+              races: parsedNoScore.races.map((r) => {
+                const locked = lockedByRaceNo.get(r.number);
+                return locked && locked.horses.some((hr) => hr.predictionScore > 0) ? locked : r;
+              }),
+            };
+            if (scoredHippo.races.some((r) => r.horses.every((hr) => hr.predictionScore === 0))) {
+              scoredHippo = fastScoreHippodrome(scoredHippo, settings, 'RECONSTRUCTED');
+            }
+          } else {
+            scoredHippo = fastScoreHippodrome(parsedNoScore, settings, 'RECONSTRUCTED');
+          }
+
+          const jsonPayouts = parseAltiliPayoutsFromJson(sonuclarFull, scoredHippo.races.length);
+
+          // Attach official finishes directly onto each race/horse so couponEngine & bot learning read them cleanly
+          let enrichedHippo: Hippodrome = {
+            ...scoredHippo,
+            ...(jsonPayouts ? { altiliPayouts: jsonPayouts } : {}),
+            races: scoredHippo.races.map((race) => {
+              const offMap = officialByRaceNo.get(race.number);
+              if (!offMap || offMap.size < 2) return race;
+              return {
+                ...race,
+                hasOfficialResults: true,
+                horses: race.horses.map((hr) => {
+                  const progNo = parseInt(hr.startNumber, 10) || 0;
+                  const off =
+                    offMap.get(`id:${hr.id}`) ||
+                    offMap.get(hr.id) ||
+                    (progNo > 0 ? offMap.get(`no:${progNo}`) : undefined) ||
+                    hr.officialResult;
+                  return off ? { ...hr, officialResult: off } : hr;
+                }),
+              };
+            }),
+          };
+
+          // Fetch official TL Altili payout from TJK results HTML if missing on 6+ finished races
+          const finishedCount = enrichedHippo.races.filter((r) => r.hasOfficialResults).length;
+          const missingPayout =
+            finishedCount >= 6 &&
+            (!enrichedHippo.altiliPayouts?.first?.amountTl ||
+              (enrichedHippo.races.length >= 7 && !enrichedHippo.altiliPayouts?.second?.amountTl));
+          if (missingPayout && enrichedHippo.code) {
+            const withPayout = await fetchOfficialResultsForHippodrome(enrichedHippo).catch(() => null);
+            if (withPayout) {
+              enrichedHippo = withPayout;
+            }
+          }
+
+          dayHippos.push(enrichedHippo);
+          enrichedHippo.races.forEach((race) => {
             const offMap = officialByRaceNo.get(race.number);
             if (!offMap || offMap.size < 2) return;
-            batchRecords.push(
-              buildArchivedRaceRecord(race, parsedHippo, settings, true, offMap, owner)
+            dayRecords.push(
+              buildArchivedRaceRecord(race, enrichedHippo, settings, true, offMap, owner)
             );
           });
+
+          // Detect and persist all 6/6 winning templates (GanyanRadar + GanyanBot AI)
+          if (finishedCount >= 6) {
+            const savedWinners = await evaluateAndSaveWinningCouponsForHippodrome(
+              enrichedHippo,
+              unitPrice,
+              owner,
+              botCache
+            );
+            if (savedWinners.length > 0) {
+              discoveredWinningCoupons.push(...savedWinners);
+            }
+          }
         } catch {
           // Skip unavailable hippodrome cleanly
         }
       })
     );
 
-    if (batchRecords.length > 0) {
-      const allArchives = await saveLocalRaceArchives(batchRecords);
-      if (isVerifiedFirebaseUser(uid)) {
-        const mergedForCloud = batchRecords
-          .map((r) => allArchives.find((x) => x.archiveId === r.archiveId))
-          .filter((x): x is ArchivedRacePrediction => Boolean(x));
-        await syncRaceArchivesToFirestore(uid, mergedForCloud);
-      }
-      return {
-        archivedDate: ymd,
-        newRecordsCount: batchRecords.length,
-        allArchives,
-      };
+    if (dayRecords.length > 0) {
+      if (!primaryArchivedDate) primaryArchivedDate = ymd;
+      scannedDates.push(ymd);
+      allBatchRecords.push(...dayRecords);
+      evaluatedHippos.push(...dayHippos);
+      finishedDaysProcessed += 1;
     }
+  }
+
+  if (allBatchRecords.length > 0) {
+    const allArchives = await saveLocalRaceArchives(allBatchRecords);
+    void pushPredictionHistoryToServer(
+      allBatchRecords.map((r) => allArchives.find((x) => x.archiveId === r.archiveId) || r)
+    ).catch(() => {});
+
+    if (isVerifiedFirebaseUser(uid)) {
+      const mergedForCloud = allBatchRecords
+        .map((r) => allArchives.find((x) => x.archiveId === r.archiveId))
+        .filter((x): x is ArchivedRacePrediction => Boolean(x));
+      await syncRaceArchivesToFirestore(uid, mergedForCloud);
+    }
+    return {
+      archivedDate: primaryArchivedDate,
+      scannedDates,
+      newRecordsCount: allBatchRecords.length,
+      allArchives,
+      discoveredWinningCoupons,
+      evaluatedHippos,
+    };
   }
 
   return {
     archivedDate: null,
+    scannedDates: [],
     newRecordsCount: 0,
     allArchives: await loadAllLocalRaceArchives(),
+    discoveredWinningCoupons: [],
+    evaluatedHippos: [],
   };
 }
 
@@ -1091,7 +1264,7 @@ export async function pushAllLocalArchivesToFirestore(
     loadAllLocalRaceArchives(),
     loadAllLocalSimArchives(),
   ]);
-  await syncRaceArchivesToFirestore(uid, localRaces.slice(0, 120));
+  await syncRaceArchivesToFirestore(uid, localRaces.slice(0, 240));
   for (const sim of localSims.slice(0, 30)) {
     await syncSimArchiveToFirestore(uid, sim);
   }
@@ -1109,7 +1282,7 @@ export async function fetchCloudRaceArchivesOnce(
   const q = query(
     collection(db, 'users', uid, 'raceArchives'),
     where('ownerId', '==', uid),
-    limit(250)
+    limit(500)
   );
   try {
     const snap = await getDocs(q);

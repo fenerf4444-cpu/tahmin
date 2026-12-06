@@ -4,6 +4,8 @@ import {
   Archive,
   ArrowUpRight,
   Award,
+  Bot,
+  CalendarDays,
   CheckCircle2,
   Cloud,
   CloudOff,
@@ -12,8 +14,10 @@ import {
   History,
   LogIn,
   LogOut,
+  MapPin,
   Play,
   RefreshCw,
+  Search,
   Sparkles,
   Target,
   Ticket,
@@ -23,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   ArchivedRacePrediction,
+  GanyanBotCacheEntry,
   Hippodrome,
   Horse,
   Race,
@@ -56,12 +61,14 @@ interface ResultsPanelProps {
   onSignInGoogle: () => void;
   onSignOutGoogle: () => void;
   winningCoupons?: WinningCouponRecord[];
+  ganyanBotCache?: Record<string, GanyanBotCacheEntry>;
   requestedSubTab?: ResultsSubTab;
   requestedSubTabNonce?: number;
 }
 
 type ResultsSubTab = 'bulletin' | 'simulation' | 'winning' | 'archive';
 type ArchiveDateFilter = 'all' | 'latest_past' | 'today' | string;
+type ArchiveSectionView = 'races' | 'bot';
 
 export const ResultsPanel: React.FC<ResultsPanelProps> = ({
   hippodrome,
@@ -84,6 +91,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
   onSignInGoogle,
   onSignOutGoogle,
   winningCoupons = [],
+  ganyanBotCache = {},
   requestedSubTab,
   requestedSubTabNonce = 0,
 }) => {
@@ -110,6 +118,9 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
   const [showAllBulletinRows, setShowAllBulletinRows] = useState<boolean>(false);
   const [dateFilter, setDateFilter] = useState<ArchiveDateFilter>('all');
   const [hippoFilter, setHippoFilter] = useState<string>('ALL');
+  const [archiveView, setArchiveView] = useState<ArchiveSectionView>('races');
+  const [archiveSearch, setArchiveSearch] = useState<string>('');
+  const [visibleArchiveCount, setVisibleArchiveCount] = useState<number>(24);
 
   const simEntries = useMemo(
     () => Object.values(simResultsMap).sort((a, b) => b.simulatedAt - a.simulatedAt),
@@ -189,20 +200,70 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
     };
   }, [activeBulletinRace, activeSim, showAllBulletinRows]);
 
-  // Archive metadata & filters
+  // Archive metadata & filters (1-year history: raceArchives + ganyanBotCache)
+  const botArchiveEntries = useMemo(() => {
+    const entries: Array<
+      GanyanBotCacheEntry & {
+        resolvedDate: string;
+        resolvedDateFormatted: string;
+        resolvedHippoKey: string;
+        resolvedHippoName: string;
+      }
+    > = [];
+    Object.entries(ganyanBotCache || {}).forEach(([k, entry]) => {
+      if (!entry || !entry.result) return;
+      const d = entry.dateStr || k.match(/^(20\d{6})_/)?.[1] || '';
+      const hKey =
+        entry.hippoKey || k.match(/^20\d{6}_([a-zA-Z0-9-]+)_(?:altili|race)_/)?.[1] || '';
+      const formatted = /^\d{8}$/.test(d)
+        ? `${d.slice(6, 8)}.${d.slice(4, 6)}.${d.slice(0, 4)}`
+        : '-';
+      entries.push({
+        ...entry,
+        cacheKey: entry.cacheKey || k,
+        resolvedDate: d,
+        resolvedDateFormatted: formatted,
+        resolvedHippoKey: hKey,
+        resolvedHippoName: entry.hippodromeName || hKey || 'Hipodrom',
+      });
+    });
+    return entries.sort((a, b) => {
+      if (b.resolvedDate !== a.resolvedDate) return b.resolvedDate.localeCompare(a.resolvedDate);
+      return (b.generatedAt || 0) - (a.generatedAt || 0);
+    });
+  }, [ganyanBotCache]);
+
+  const archiveByRaceLookup = useMemo(() => {
+    const map = new Map<string, ArchivedRacePrediction>();
+    raceArchives.forEach((r) => {
+      map.set(`${r.raceDate}_${r.hippodromeKey}_R${r.raceNumber}`, r);
+    });
+    return map;
+  }, [raceArchives]);
+
   const distinctDates = useMemo(() => {
     const map = new Map<string, string>();
     raceArchives.forEach((r) => {
-      if (!map.has(r.raceDate)) map.set(r.raceDate, r.raceDateFormatted);
+      if (r.raceDate && !map.has(r.raceDate)) map.set(r.raceDate, r.raceDateFormatted);
+    });
+    botArchiveEntries.forEach((b) => {
+      if (b.resolvedDate && !map.has(b.resolvedDate)) {
+        map.set(b.resolvedDate, b.resolvedDateFormatted);
+      }
     });
     return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
-  }, [raceArchives]);
+  }, [raceArchives, botArchiveEntries]);
 
   const latestPastDateYmd = useMemo(() => {
     if (archiveLatestDate) return archiveLatestDate;
     const past = raceArchives.find((r) => r.isYesterdayOrPast);
     return past ? past.raceDate : null;
   }, [archiveLatestDate, raceArchives]);
+
+  const normalizedQuery = useMemo(
+    () => archiveSearch.trim().toLocaleUpperCase('tr-TR'),
+    [archiveSearch]
+  );
 
   const filteredArchives = useMemo(() => {
     return raceArchives.filter((r) => {
@@ -215,9 +276,59 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
         if (r.raceDate !== dateFilter) return false;
       }
       if (hippoFilter !== 'ALL' && r.hippodromeName !== hippoFilter) return false;
+      if (normalizedQuery) {
+        const hay = [
+          r.hippodromeName,
+          r.city,
+          r.raceDateFormatted,
+          ...r.top4Predictions.flatMap((p) => [p.name, p.jockey]),
+          ...r.officialTop6.flatMap((o) => [o.name, o.jockey]),
+        ]
+          .join(' ')
+          .toLocaleUpperCase('tr-TR');
+        if (!hay.includes(normalizedQuery)) return false;
+      }
       return true;
     });
-  }, [raceArchives, dateFilter, latestPastDateYmd, hippodrome.date, hippoFilter]);
+  }, [raceArchives, dateFilter, latestPastDateYmd, hippodrome.date, hippoFilter, normalizedQuery]);
+
+  const filteredBotArchives = useMemo(() => {
+    return botArchiveEntries.filter((b) => {
+      if (dateFilter === 'latest_past') {
+        if (latestPastDateYmd && b.resolvedDate !== latestPastDateYmd) return false;
+        if (!latestPastDateYmd && b.resolvedDate >= hippodrome.date) return false;
+      } else if (dateFilter === 'today') {
+        if (b.resolvedDate !== hippodrome.date) return false;
+      } else if (dateFilter !== 'all') {
+        if (b.resolvedDate !== dateFilter) return false;
+      }
+      if (hippoFilter !== 'ALL' && b.resolvedHippoName !== hippoFilter) return false;
+      if (normalizedQuery) {
+        const resultText =
+          b.mode === 'altili'
+            ? [
+                b.result.summary,
+                b.result.banko?.horseName || '',
+                b.result.banko?.reason || '',
+                b.result.surpriseAlert?.horseName || '',
+                b.result.surpriseAlert?.reason || '',
+                ...(b.result.ekonomikLegs || []).map(
+                  (leg) => `${leg.note || ''} ${(leg.startNumbers || []).join(' ')}`
+                ),
+              ].join(' ')
+            : [
+                b.result.raceHeadline,
+                b.result.paceVerdict,
+                b.result.bettingPlan,
+                b.result.surpriseWarning,
+                ...(b.result.rankedPicks || []).map((c) => `${c.horseName} ${c.tag} ${c.reason}`),
+              ].join(' ');
+        const hay = `${b.resolvedHippoName} ${b.resolvedDateFormatted} ${resultText}`.toLocaleUpperCase('tr-TR');
+        if (!hay.includes(normalizedQuery)) return false;
+      }
+      return true;
+    });
+  }, [botArchiveEntries, dateFilter, latestPastDateYmd, hippodrome.date, hippoFilter, normalizedQuery]);
 
   const archiveHippos = useMemo(() => {
     const set = new Set<string>();
@@ -236,8 +347,11 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
       }
       set.add(r.hippodromeName);
     });
+    botArchiveEntries.forEach((b) => {
+      if (b.resolvedHippoName) set.add(b.resolvedHippoName);
+    });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr-TR'));
-  }, [raceArchives, dateFilter, latestPastDateYmd, hippodrome.date]);
+  }, [raceArchives, botArchiveEntries, dateFilter, latestPastDateYmd, hippodrome.date]);
 
   const archiveKpis = useMemo(() => {
     const finished = filteredArchives.filter((r) => r.hasOfficialResults);
@@ -903,7 +1017,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
         </section>
       )}
 
-      {/* SUB-TAB 3: GEÇMİŞ & BULUT ARŞİVİ */}
+      {/* SUB-TAB 3: GEÇMİŞ TAHMİN & ANALİZ ARŞİVİ (1 YIL) */}
       {subTab === 'archive' && (
         <div className="space-y-4">
           {/* Cloud Sync Strip */}
@@ -926,17 +1040,17 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-display text-xs sm:text-sm font-extrabold text-slate-900">
                     {firebaseUser?.emailVerified
-                      ? 'Bulut + Yerel Çift Katmanlı Arşiv Aktif'
-                      : 'Yerel Veritabanı (IndexedDB) Arşivi Aktif'}
+                      ? '1 Yıllık Bulut + Yerel Arşiv Aktif'
+                      : '1 Yıllık (365 Gün) Tahmin & Analiz Arşivi'}
                   </span>
                   <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-900/10 text-slate-700">
-                    {raceArchives.length} Koşu Kayıtlı
+                    {raceArchives.length} Koşu · {botArchiveEntries.length} AI Analiz
                   </span>
                 </div>
                 <p className="text-[11px] sm:text-xs text-slate-600 truncate mt-0.5">
                   {firebaseUser?.emailVerified
                     ? `Eşitlenen Hesap: ${firebaseUser.email || firebaseUser.displayName || 'Doğrulanmış Kullanıcı'}`
-                    : 'Cihazlar arası bulut senkronizasyonu için Google ile bağlanın.'}
+                    : 'Geçmiş tahminler ve analizler gelecek koşu puanlaması ile GanyanBot için otomatik veri kaynağı olur.'}
                 </p>
               </div>
             </div>
@@ -953,7 +1067,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                   strokeWidth={2.2}
                 />
                 <span>
-                  {archiveSyncing ? 'Kaydediliyor...' : 'Dünkü / Son Biten Bülteni Kaydet'}
+                  {archiveSyncing ? 'Taranıyor...' : 'Dünü / Geçmişi Tara'}
                 </span>
               </button>
 
@@ -985,7 +1099,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
             </div>
           </section>
 
-          {/* Archive Filters + KPI Strip + Cards */}
+          {/* Archive View Switcher + Filters + Search */}
           <section className="neu-card rounded-2xl p-3.5 sm:p-5 space-y-4">
             {archiveStatusMsg && (
               <div className="neu-inset-sm rounded-xl px-3.5 py-2 text-xs text-slate-700 flex items-center gap-2">
@@ -994,297 +1108,561 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
               </div>
             )}
 
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 p-1 neu-inset-sm rounded-xl self-start">
+                <button
+                  type="button"
+                  onClick={() => setArchiveView('races')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition ${
+                    archiveView === 'races' ? 'neu-btn-active' : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  <Archive className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  <span>Koşu Tahminleri ({filteredArchives.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArchiveView('bot')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition ${
+                    archiveView === 'bot' ? 'neu-btn-active' : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  <Bot className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  <span>GanyanBot Analizleri ({filteredBotArchives.length})</span>
+                </button>
+              </div>
+
+              <label className="flex items-center gap-2 neu-inset-sm rounded-xl px-3 py-1.5 sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" strokeWidth={2.2} />
+                <input
+                  type="text"
+                  value={archiveSearch}
+                  onChange={(e) => {
+                    setArchiveSearch(e.target.value);
+                    setVisibleArchiveCount(24);
+                  }}
+                  placeholder="At, jokey veya hipodrom ara..."
+                  className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     setDateFilter('all');
                     setHippoFilter('ALL');
+                    setVisibleArchiveCount(24);
                   }}
                   className={`min-h-[36px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition ${
                     dateFilter === 'all' ? 'neu-btn-active' : 'neu-btn text-slate-700'
                   }`}
                 >
-                  Tümü ({raceArchives.length})
+                  Tümü
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setDateFilter('latest_past');
                     setHippoFilter('ALL');
+                    setVisibleArchiveCount(24);
                   }}
                   className={`min-h-[36px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition ${
                     dateFilter === 'latest_past' ? 'neu-btn-accent' : 'neu-btn text-slate-700'
                   }`}
                 >
-                  Dünkü / Son Biten
+                  Dün / Son Biten
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setDateFilter('today');
                     setHippoFilter('ALL');
+                    setVisibleArchiveCount(24);
                   }}
                   className={`min-h-[36px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition ${
                     dateFilter === 'today' ? 'neu-btn-active' : 'neu-btn text-slate-700'
                   }`}
                 >
-                  Bugünkü Bülten
+                  Bugün
                 </button>
-                {distinctDates.map(([ymd, formatted]) => (
-                  <button
-                    key={ymd}
-                    type="button"
-                    onClick={() => {
-                      setDateFilter(ymd);
-                      setHippoFilter('ALL');
-                    }}
-                    className={`min-h-[36px] px-3 rounded-xl font-mono text-[11px] font-bold whitespace-nowrap transition ${
-                      dateFilter === ymd ? 'neu-btn-active' : 'neu-btn text-slate-700'
-                    }`}
-                  >
-                    {formatted}
-                  </button>
-                ))}
               </div>
 
-              {archiveHippos.length > 1 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setHippoFilter('ALL')}
-                    className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${
-                      hippoFilter === 'ALL' ? 'neu-btn-active' : 'neu-btn text-slate-700'
-                    }`}
+              {distinctDates.length > 0 && (
+                <label className="flex items-center gap-2 neu-inset-sm rounded-xl px-2.5 py-1.5 text-xs">
+                  <CalendarDays className="w-3.5 h-3.5 text-slate-600 shrink-0" strokeWidth={2.1} />
+                  <span className="text-[11px] font-semibold text-slate-600 shrink-0">Tarih:</span>
+                  <select
+                    value={
+                      dateFilter !== 'all' && dateFilter !== 'latest_past' && dateFilter !== 'today'
+                        ? dateFilter
+                        : ''
+                    }
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setDateFilter(v || 'all');
+                      setHippoFilter('ALL');
+                      setVisibleArchiveCount(24);
+                    }}
+                    className="w-full bg-transparent text-xs font-mono font-bold text-slate-900 focus:outline-none"
                   >
-                    Tüm Hipodromlar
-                  </button>
-                  {archiveHippos.map((hName) => (
-                    <button
-                      key={hName}
-                      type="button"
-                      onClick={() => setHippoFilter(hName)}
-                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${
-                        hippoFilter === hName ? 'neu-btn-active' : 'neu-btn text-slate-700'
-                      }`}
-                    >
-                      {hName}
-                    </button>
-                  ))}
-                </div>
+                    <option value="">Tarih Seçin ({distinctDates.length} Gün)</option>
+                    {distinctDates.map(([ymd, formatted]) => (
+                      <option key={ymd} value={ymd}>
+                        {formatted}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {archiveHippos.length > 1 && (
+                <label className="flex items-center gap-2 neu-inset-sm rounded-xl px-2.5 py-1.5 text-xs">
+                  <MapPin className="w-3.5 h-3.5 text-slate-600 shrink-0" strokeWidth={2.1} />
+                  <span className="text-[11px] font-semibold text-slate-600 shrink-0">Hipodrom:</span>
+                  <select
+                    value={hippoFilter}
+                    onChange={(e) => {
+                      setHippoFilter(e.target.value);
+                      setVisibleArchiveCount(24);
+                    }}
+                    className="w-full bg-transparent text-xs font-bold text-slate-900 focus:outline-none"
+                  >
+                    <option value="ALL">Tüm Hipodromlar</option>
+                    {archiveHippos.map((hName) => (
+                      <option key={hName} value={hName}>
+                        {hName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="neu-inset-sm rounded-xl p-3">
-                <div className="text-[11px] font-semibold text-slate-500">Arşivlenen Koşu</div>
-                <div className="font-mono text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
-                  {archiveKpis.totalRecords}
-                  <span className="text-[11px] font-semibold text-slate-500 ml-1">
-                    ({archiveKpis.totalFinished} bitti)
-                  </span>
+            {archiveView === 'races' ? (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="neu-inset-sm rounded-xl p-3">
+                    <div className="text-[11px] font-semibold text-slate-500">Arşivlenen Koşu</div>
+                    <div className="font-mono text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                      {archiveKpis.totalRecords}
+                      <span className="text-[11px] font-semibold text-slate-500 ml-1">
+                        ({archiveKpis.totalFinished} bitti)
+                      </span>
+                    </div>
+                  </div>
+                  <div className="neu-inset-sm rounded-xl p-3">
+                    <div className="text-[11px] font-semibold text-slate-500">1. Aday Kazandı</div>
+                    <div className="font-mono text-lg sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                      %{archiveKpis.top1WinPct}
+                    </div>
+                  </div>
+                  <div className="neu-inset-sm rounded-xl p-3">
+                    <div className="text-[11px] font-semibold text-slate-500">1. Aday İlk 3</div>
+                    <div className="font-mono text-lg sm:text-xl font-extrabold text-blue-700 mt-0.5 tabular-nums">
+                      %{archiveKpis.top1PlacePct}
+                    </div>
+                  </div>
+                  <div className="neu-inset-sm rounded-xl p-3">
+                    <div className="text-[11px] font-semibold text-slate-500">İlk 4’te İlk 3 Kapsama</div>
+                    <div className="font-mono text-lg sm:text-xl font-extrabold text-rose-700 mt-0.5 tabular-nums">
+                      %{archiveKpis.top3CoveragePct}
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="neu-inset-sm rounded-xl p-3">
-                <div className="text-[11px] font-semibold text-slate-500">1. Aday Kazandı</div>
-                <div className="font-mono text-lg sm:text-xl font-extrabold text-emerald-700 mt-0.5 tabular-nums">
-                  %{archiveKpis.top1WinPct}
-                </div>
-              </div>
-              <div className="neu-inset-sm rounded-xl p-3">
-                <div className="text-[11px] font-semibold text-slate-500">1. Aday İlk 3</div>
-                <div className="font-mono text-lg sm:text-xl font-extrabold text-blue-700 mt-0.5 tabular-nums">
-                  %{archiveKpis.top1PlacePct}
-                </div>
-              </div>
-              <div className="neu-inset-sm rounded-xl p-3">
-                <div className="text-[11px] font-semibold text-slate-500">İlk 4’te İlk 3 Kapsama</div>
-                <div className="font-mono text-lg sm:text-xl font-extrabold text-rose-700 mt-0.5 tabular-nums">
-                  %{archiveKpis.top3CoveragePct}
-                </div>
-              </div>
-            </div>
 
-            {filteredArchives.length === 0 ? (
-              <div className="neu-inset rounded-xl p-6 text-center space-y-2">
-                <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-slate-800/10 text-slate-600">
-                  {archiveSyncing ? (
-                    <RefreshCw className="w-5 h-5 animate-spin" strokeWidth={2.2} />
-                  ) : (
-                    <CloudOff className="w-5 h-5" strokeWidth={2.2} />
-                  )}
-                </div>
-                <div className="font-display text-sm font-bold text-slate-800">
-                  {archiveSyncing
-                    ? 'En son biten yarış bülteni ve tahminler kaydediliyor...'
-                    : 'Bu filtre için kayıtlı koşu bulunamadı'}
-                </div>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {filteredArchives.slice(0, 36).map((rec) => {
-                  const officialCount = rec.officialTop6.length;
-                  return (
-                    <div key={rec.archiveId} className="neu-inset rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-xs font-display font-bold truncate">
-                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/15 text-amber-300 shrink-0">
-                              {rec.raceDateFormatted}
-                            </span>
-                            <span className="truncate">
-                              {rec.hippodromeName} · {rec.raceNumber}. Koşu ({rec.raceTime})
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-300 truncate mt-0.5">
-                            {rec.distanceMeters}m {rec.surface}
-                            {rec.isYesterdayOrPast ? ' · Son Biten Bülten' : ' · Güncel Bülten'}
-                          </div>
-                        </div>
-
-                        <span
-                          className={`text-[10px] font-mono font-extrabold px-2 py-1 rounded-md shrink-0 ${
-                            !rec.hasOfficialResults
-                              ? 'bg-slate-700 text-slate-200'
-                              : rec.top1WinHit
-                                ? 'bg-emerald-500 text-white'
-                                : rec.top3InTop4Count >= 2
-                                  ? 'bg-blue-500 text-white'
-                                  : 'bg-slate-700 text-amber-200'
-                          }`}
-                        >
-                          {!rec.hasOfficialResults
-                            ? 'Tahmin Kayıtlı'
-                            : rec.top1WinHit
-                              ? '1. Aday Kazandı!'
-                              : `İlk 3’te ${rec.top3InTop4Count}/3`}
-                        </span>
-                      </div>
-
-                      <div className="px-3 py-2 bg-[#dfe5ee]/85 border-b border-slate-300/70 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
-                            <Target className="w-3.5 h-3.5 text-rose-600 shrink-0" strokeWidth={2.2} />
-                            <span>Uygulamanın İlk 4 Tahmini</span>
-                          </span>
-                          <Award className="w-3.5 h-3.5 text-amber-600" />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {rec.top4Predictions.map((pred) => {
-                            const offRank = pred.officialRank;
-                            const isWinner = offRank === 1;
-                            const isTop3 = offRank !== null && offRank >= 1 && offRank <= 3;
-                            return (
-                              <div
-                                key={`${rec.archiveId}-p-${pred.rank}-${pred.startNumber}`}
-                                className={`neu-card-sm rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 ${
-                                  isWinner
-                                    ? 'ring-1 ring-emerald-500/70 bg-emerald-500/10'
-                                    : isTop3
-                                      ? 'ring-1 ring-blue-500/45'
-                                      : ''
-                                }`}
-                              >
-                                <div className="min-w-0">
-                                  <div className="text-[10px] font-semibold text-slate-500 truncate">
-                                    {pred.rank}. Tahmin · #{pred.startNumber}
-                                  </div>
-                                  <div className="font-display text-xs font-bold text-slate-900 truncate">
-                                    {pred.name}
-                                  </div>
-                                </div>
-                                <div className="text-right shrink-0 font-mono tabular-nums">
-                                  <div className="text-[11px] font-extrabold text-slate-800">
-                                    {pred.score}p
-                                  </div>
-                                  {offRank ? (
-                                    <div
-                                      className={`text-[10px] font-extrabold ${
-                                        isWinner
-                                          ? 'text-emerald-700'
-                                          : isTop3
-                                            ? 'text-blue-700'
-                                            : 'text-slate-500'
-                                      }`}
-                                    >
-                                      Sonuç:{offRank}.
-                                    </div>
-                                  ) : (
-                                    <div className="text-[10px] text-slate-400">
-                                      {pred.agfPct > 0 ? `%${pred.agfPct}` : '-'}
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {officialCount > 0 ? (
-                        <div className="divide-y divide-slate-300/55">
-                          {rec.officialTop6.map((fin) => (
-                            <div
-                              key={`${rec.archiveId}-off-${fin.rank}-${fin.startNumber}`}
-                              className="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-white/35"
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-mono text-[11px] font-extrabold shrink-0 ${
-                                    fin.rank === 1
-                                      ? 'bg-emerald-600 text-white'
-                                      : fin.rank === 2
-                                        ? 'bg-blue-600 text-white'
-                                        : fin.rank === 3
-                                          ? 'bg-amber-600 text-white'
-                                          : 'bg-slate-200 text-slate-700'
-                                  }`}
-                                >
-                                  {fin.rank}.
-                                </span>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1 font-display text-xs font-bold text-slate-900 truncate">
-                                    <span className="font-mono text-slate-500">#{fin.startNumber}</span>
-                                    <span className="truncate">{fin.name}</span>
-                                    {fin.appPredRank && (
-                                      <span className="text-[9px] font-mono font-extrabold px-1.5 rounded bg-rose-600/15 text-rose-800 shrink-0">
-                                        T{fin.appPredRank}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[10.5px] text-slate-600 truncate">
-                                    {fin.jockey}
-                                    {fin.agfPct > 0 ? ` · AGF %${fin.agfPct.toFixed(1)}` : ''}
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="text-right shrink-0 font-mono tabular-nums">
-                                <div className="text-xs font-bold text-emerald-800">
-                                  {fin.time}
-                                  {fin.ganyan > 0 && fin.ganyan < 900 && (
-                                    <span className="ml-1.5 text-slate-900 font-extrabold">
-                                      · Gny {fin.ganyan.toFixed(2)}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-slate-600">
-                                  {fin.margin || (fin.rank === 1 ? 'Kazanan' : '')}
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                {filteredArchives.length === 0 ? (
+                  <div className="neu-inset rounded-xl p-6 text-center space-y-2">
+                    <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-slate-800/10 text-slate-600">
+                      {archiveSyncing ? (
+                        <RefreshCw className="w-5 h-5 animate-spin" strokeWidth={2.2} />
                       ) : (
-                        <div className="px-3.5 py-3 text-[11px] text-slate-600">
-                          Koşu öncesi tahminler arşivlendi; resmi TJK sonucu açıklandığında otomatik eşleştirilecek.
-                        </div>
+                        <CloudOff className="w-5 h-5" strokeWidth={2.2} />
                       )}
                     </div>
-                  );
-                })}
+                    <div className="font-display text-sm font-bold text-slate-800">
+                      {archiveSyncing
+                        ? 'En son biten yarış bülteni ve tahminler kaydediliyor...'
+                        : 'Bu filtre için kayıtlı koşu bulunamadı'}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {filteredArchives.slice(0, visibleArchiveCount).map((rec) => {
+                        const officialCount = rec.officialTop6.length;
+                        return (
+                          <div key={rec.archiveId} className="neu-inset rounded-xl overflow-hidden">
+                            <div className="px-3.5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 text-xs font-display font-bold truncate">
+                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/15 text-amber-300 shrink-0">
+                                    {rec.raceDateFormatted}
+                                  </span>
+                                  <span className="truncate">
+                                    {rec.hippodromeName} · {rec.raceNumber}. Koşu ({rec.raceTime})
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                                  {rec.distanceMeters}m {rec.surface}
+                                  {rec.isYesterdayOrPast ? ' · Geçmiş Bülten' : ' · Güncel Bülten'}
+                                </div>
+                              </div>
+
+                              <span
+                                className={`text-[10px] font-mono font-extrabold px-2 py-1 rounded-md shrink-0 ${
+                                  !rec.hasOfficialResults
+                                    ? 'bg-slate-700 text-slate-200'
+                                    : rec.top1WinHit
+                                      ? 'bg-emerald-500 text-white'
+                                      : rec.top3InTop4Count >= 2
+                                        ? 'bg-blue-500 text-white'
+                                        : 'bg-slate-700 text-amber-200'
+                                }`}
+                              >
+                                {!rec.hasOfficialResults
+                                  ? 'Tahmin Kayıtlı'
+                                  : rec.top1WinHit
+                                    ? '1. Aday Kazandı!'
+                                    : `İlk 3’te ${rec.top3InTop4Count}/3`}
+                              </span>
+                            </div>
+
+                            <div className="px-3 py-2 bg-[#dfe5ee]/85 border-b border-slate-300/70 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
+                                  <Target className="w-3.5 h-3.5 text-rose-600 shrink-0" strokeWidth={2.2} />
+                                  <span>Uygulamanın İlk 4 Tahmini</span>
+                                </span>
+                                <Award className="w-3.5 h-3.5 text-amber-600" />
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {rec.top4Predictions.map((pred) => {
+                                  const offRank = pred.officialRank;
+                                  const isWinner = offRank === 1;
+                                  const isTop3 = offRank !== null && offRank >= 1 && offRank <= 3;
+                                  return (
+                                    <div
+                                      key={`${rec.archiveId}-p-${pred.rank}-${pred.startNumber}`}
+                                      className={`neu-card-sm rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 ${
+                                        isWinner
+                                          ? 'ring-1 ring-emerald-500/70 bg-emerald-500/10'
+                                          : isTop3
+                                            ? 'ring-1 ring-blue-500/45'
+                                            : ''
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="text-[10px] font-semibold text-slate-500 truncate">
+                                          {pred.rank}. Tahmin · #{pred.startNumber}
+                                        </div>
+                                        <div className="font-display text-xs font-bold text-slate-900 truncate">
+                                          {pred.name}
+                                        </div>
+                                      </div>
+                                      <div className="text-right shrink-0 font-mono tabular-nums">
+                                        <div className="text-[11px] font-extrabold text-slate-800">
+                                          {pred.score}p
+                                        </div>
+                                        {offRank ? (
+                                          <div
+                                            className={`text-[10px] font-extrabold ${
+                                              isWinner
+                                                ? 'text-emerald-700'
+                                                : isTop3
+                                                  ? 'text-blue-700'
+                                                  : 'text-slate-500'
+                                            }`}
+                                          >
+                                            Sonuç:{offRank}.
+                                          </div>
+                                        ) : (
+                                          <div className="text-[10px] text-slate-400">
+                                            {pred.agfPct > 0 ? `%${pred.agfPct}` : '-'}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {officialCount > 0 ? (
+                              <div className="divide-y divide-slate-300/55">
+                                {rec.officialTop6.map((fin) => (
+                                  <div
+                                    key={`${rec.archiveId}-off-${fin.rank}-${fin.startNumber}`}
+                                    className="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-white/35"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-mono text-[11px] font-extrabold shrink-0 ${
+                                          fin.rank === 1
+                                            ? 'bg-emerald-600 text-white'
+                                            : fin.rank === 2
+                                              ? 'bg-blue-600 text-white'
+                                              : fin.rank === 3
+                                                ? 'bg-amber-600 text-white'
+                                                : 'bg-slate-200 text-slate-700'
+                                        }`}
+                                      >
+                                        {fin.rank}.
+                                      </span>
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1 font-display text-xs font-bold text-slate-900 truncate">
+                                          <span className="font-mono text-slate-500">#{fin.startNumber}</span>
+                                          <span className="truncate">{fin.name}</span>
+                                          {fin.appPredRank && (
+                                            <span className="text-[9px] font-mono font-extrabold px-1.5 rounded bg-rose-600/15 text-rose-800 shrink-0">
+                                              T{fin.appPredRank}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[10.5px] text-slate-600 truncate">
+                                          {fin.jockey}
+                                          {fin.agfPct > 0 ? ` · AGF %${fin.agfPct.toFixed(1)}` : ''}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    <div className="text-right shrink-0 font-mono tabular-nums">
+                                      <div className="text-xs font-bold text-emerald-800">
+                                        {fin.time}
+                                        {fin.ganyan > 0 && fin.ganyan < 900 && (
+                                          <span className="ml-1.5 text-slate-900 font-extrabold">
+                                            · Gny {fin.ganyan.toFixed(2)}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[10px] text-slate-600">
+                                        {fin.margin || (fin.rank === 1 ? 'Kazanan' : '')}
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="px-3.5 py-3 text-[11px] text-slate-600">
+                                Koşu öncesi tahminler arşivlendi; resmi TJK sonucu açıklandığında otomatik eşleştirilecek.
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {filteredArchives.length > visibleArchiveCount && (
+                      <div className="flex justify-center pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setVisibleArchiveCount((prev) => prev + 24)}
+                          className="neu-btn min-h-[40px] px-5 rounded-xl text-xs font-bold text-slate-800"
+                        >
+                          Daha Fazla Koşu Göster ({filteredArchives.length - visibleArchiveCount} kaldı)
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            ) : (
+              /* Geçmiş GanyanBot AI Analizleri View */
+              <div className="space-y-3">
+                {filteredBotArchives.length === 0 ? (
+                  <div className="neu-inset rounded-xl p-6 text-center text-xs text-slate-600">
+                    Seçili filtre için kayıtlı GanyanBot analizi bulunamadı.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {filteredBotArchives.slice(0, visibleArchiveCount).map((bot) => {
+                      if (bot.mode === 'altili') {
+                        const legs = bot.result.ekonomikLegs || [];
+                        const genisLegs = bot.result.genisLegs || [];
+                        const normTok = (v: string) => {
+                          const d = String(v || '').replace(/[^\d]/g, '');
+                          return d ? String(Number(d)) : v;
+                        };
+                        let finishedLegs = 0;
+                        let ekoHits = 0;
+                        let genisHits = 0;
+
+                        const legRows = legs.map((leg, lIdx) => {
+                          const arc = archiveByRaceLookup.get(
+                            `${bot.resolvedDate}_${bot.resolvedHippoKey}_R${leg.raceNumber}`
+                          );
+                          const winner = arc?.officialTop6?.find((o) => o.rank === 1) || null;
+                          const gLeg = genisLegs[lIdx];
+                          const winTok = winner ? normTok(winner.startNumber) : '';
+                          const ekoHit = Boolean(
+                            winTok && (leg.startNumbers || []).some((n) => normTok(n) === winTok)
+                          );
+                          const genisHit = Boolean(
+                            winTok && (gLeg?.startNumbers || []).some((n) => normTok(n) === winTok)
+                          );
+                          if (winner) {
+                            finishedLegs += 1;
+                            if (ekoHit) ekoHits += 1;
+                            if (genisHit) genisHits += 1;
+                          }
+                          return { leg, gLeg, winner, ekoHit, genisHit };
+                        });
+
+                        return (
+                          <div key={bot.cacheKey} className="neu-inset rounded-xl overflow-hidden">
+                            <div className="px-3.5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 text-xs font-display font-bold truncate">
+                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/15 text-amber-300 shrink-0">
+                                    {bot.resolvedDateFormatted}
+                                  </span>
+                                  <span className="truncate">
+                                    {bot.resolvedHippoName} · {bot.windowLabel || 'Altılı Ganyan'}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                                  {bot.result.banko?.horseName
+                                    ? `Banko: #${bot.result.banko.startNumber} ${bot.result.banko.horseName}`
+                                    : 'GanyanBot AI Altılı Kurgusu'}
+                                </div>
+                              </div>
+                              {finishedLegs > 0 && (
+                                <span
+                                  className={`text-[10px] font-mono font-extrabold px-2 py-1 rounded-md shrink-0 ${
+                                    ekoHits === 6 || genisHits === 6
+                                      ? 'bg-emerald-500 text-white'
+                                      : 'bg-slate-700 text-amber-200'
+                                  }`}
+                                >
+                                  Eko {ekoHits}/{finishedLegs} · Geniş {genisHits}/{finishedLegs}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="p-3 space-y-2">
+                              <p className="text-[11.5px] text-slate-700 leading-relaxed">
+                                {bot.result.summary}
+                              </p>
+                              <div className="divide-y divide-slate-300/55 border-t border-slate-300/60 pt-1.5">
+                                {legRows.map(({ leg, gLeg, winner, ekoHit, genisHit }) => (
+                                  <div
+                                    key={`${bot.cacheKey}-leg-${leg.raceNumber}`}
+                                    className="py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-mono font-bold text-slate-900">
+                                        {leg.raceNumber}.K · Eko:{' '}
+                                        <span className={ekoHit ? 'text-emerald-700' : 'text-slate-900'}>
+                                          {(leg.startNumbers || []).join(',')}
+                                        </span>
+                                        {gLeg && (
+                                          <span className="text-slate-500 font-normal ml-1.5">
+                                            (Geniş: {(gLeg.startNumbers || []).join(',')})
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="shrink-0 font-mono text-[10.5px]">
+                                      {winner ? (
+                                        <span
+                                          className={`font-extrabold px-1.5 py-0.5 rounded ${
+                                            ekoHit || genisHit
+                                              ? 'bg-emerald-600/15 text-emerald-800'
+                                              : 'bg-slate-200 text-slate-700'
+                                          }`}
+                                        >
+                                          1.: #{winner.startNumber} {winner.name}
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-500">Sonuç yok</span>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const arc = archiveByRaceLookup.get(
+                        `${bot.resolvedDate}_${bot.resolvedHippoKey}_R${bot.raceNumber}`
+                      );
+                      const winner = arc?.officialTop6?.find((o) => o.rank === 1) || null;
+                      const firstContender = bot.result.rankedPicks?.[0];
+                      const hitTop1 = Boolean(
+                        winner &&
+                          firstContender &&
+                          String(parseInt(winner.startNumber, 10)) ===
+                            String(parseInt(firstContender.startNumber, 10))
+                      );
+
+                      return (
+                        <div key={bot.cacheKey} className="neu-inset rounded-xl overflow-hidden">
+                          <div className="px-3.5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 text-xs font-display font-bold truncate">
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/15 text-amber-300 shrink-0">
+                                  {bot.resolvedDateFormatted}
+                                </span>
+                                <span className="truncate">
+                                  {bot.resolvedHippoName} · {bot.raceNumber}. Koşu (Tek Koşu AI)
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                                {bot.result.raceHeadline}
+                              </div>
+                            </div>
+                            {winner && (
+                              <span
+                                className={`text-[10px] font-mono font-extrabold px-2 py-1 rounded-md shrink-0 ${
+                                  hitTop1
+                                    ? 'bg-emerald-500 text-white'
+                                    : 'bg-slate-700 text-amber-200'
+                                }`}
+                              >
+                                Resmi 1.: #{winner.startNumber} {winner.name}
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-3 space-y-1.5 text-xs">
+                            <p className="text-[11.5px] text-slate-700">{bot.result.paceVerdict}</p>
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {(bot.result.rankedPicks || []).map((c, cIdx) => (
+                                <span
+                                  key={`${bot.cacheKey}-c-${cIdx}`}
+                                  className="px-2 py-0.5 rounded-md neu-card-sm font-mono text-[10.5px] font-bold text-slate-900"
+                                >
+                                  #{c.startNumber} {c.horseName} ({c.confidencePct}%)
+                                </span>
+                              ))}
+                              {bot.result.surpriseWarning && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-900 font-mono text-[10.5px] font-bold">
+                                  Sürpriz Notu: {bot.result.surpriseWarning}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {filteredBotArchives.length > visibleArchiveCount && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleArchiveCount((prev) => prev + 24)}
+                      className="neu-btn min-h-[40px] px-5 rounded-xl text-xs font-bold text-slate-800"
+                    >
+                      Daha Fazla Analiz Göster ({filteredBotArchives.length - visibleArchiveCount} kaldı)
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>

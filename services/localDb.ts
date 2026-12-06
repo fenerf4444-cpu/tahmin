@@ -5,6 +5,7 @@ import {
   DataQualityLogEntry,
   DEFAULT_ALGORITHM_SETTINGS,
   EmpiricalEntityPriors,
+  GanyanBotCacheEntry,
   GanyanBotLearningLedger,
   Hippodrome,
   HourlyWeatherMetrics,
@@ -17,6 +18,21 @@ import {
   SimulatedRaceResult,
   WinningCouponRecord,
 } from '../types';
+
+export const HISTORY_RETENTION_DAYS = 365;
+
+export function getRetentionCutoffDateStr(
+  days = HISTORY_RETENTION_DAYS,
+  minFloorDate?: string
+): string {
+  const safeDays = Math.max(1, Math.round(days));
+  const trNow = new Date(Date.now() + 3 * 60 * 60 * 1000 - safeDays * 86_400_000);
+  const cutoff = trNow.toISOString().slice(0, 10).replace(/-/g, '');
+  if (minFloorDate && /^\d{8}$/.test(minFloorDate)) {
+    return cutoff < minFloorDate ? minFloorDate : cutoff;
+  }
+  return cutoff;
+}
 import { EMPTY_BOT_LEARNING_LEDGER } from './botCalibrationBridge';
 import { buildEngine2PredictionSnapshot } from './engine2/confidenceAndSnapshots';
 
@@ -968,13 +984,15 @@ function readWinningCouponsFallback(): WinningCouponRecord[] {
 function writeWinningCouponsFallback(items: WinningCouponRecord[]): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(LS_WINNING_COUPONS_KEY, JSON.stringify(items.slice(0, 80)));
+    localStorage.setItem(LS_WINNING_COUPONS_KEY, JSON.stringify(items.slice(0, 120)));
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export async function loadWinningCoupons(minDateStr = '20261204'): Promise<WinningCouponRecord[]> {
+export async function loadWinningCoupons(
+  minDateStr = getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS, '20261204')
+): Promise<WinningCouponRecord[]> {
   const idbRows = await idbGetAll<WinningCouponRecord>(STORE_WINNING_COUPONS);
   const lsRows = readWinningCouponsFallback();
   const byId = new Map<string, WinningCouponRecord>();
@@ -987,30 +1005,113 @@ export async function loadWinningCoupons(minDateStr = '20261204'): Promise<Winni
   memWinningCoupons.forEach((r) => {
     if (r && r.couponId && r.dateStr >= minDateStr) byId.set(r.couponId, r);
   });
-  return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  return Array.from(byId.values()).sort((a, b) => {
+    if (b.dateStr !== a.dateStr) return b.dateStr.localeCompare(a.dateStr);
+    return b.createdAtMs - a.createdAtMs;
+  });
+}
+
+function mergeCouponRecord(
+  existing: WinningCouponRecord | undefined,
+  incoming: WinningCouponRecord
+): WinningCouponRecord {
+  if (!existing) return incoming;
+  return {
+    ...existing,
+    ...incoming,
+    createdAtMs: Math.min(existing.createdAtMs || incoming.createdAtMs, incoming.createdAtMs || existing.createdAtMs),
+    legs: Array.isArray(incoming.legs) && incoming.legs.length === 6 ? incoming.legs : existing.legs,
+    payoutTl: incoming.payoutTl ?? existing.payoutTl,
+    payoutLabel: incoming.payoutTl != null ? incoming.payoutLabel : existing.payoutLabel,
+  };
 }
 
 export async function saveWinningCoupon(record: WinningCouponRecord): Promise<WinningCouponRecord> {
-  const existing = memWinningCoupons.get(record.couponId) ||
+  const existing =
+    memWinningCoupons.get(record.couponId) ||
     (await idbGetOne<WinningCouponRecord>(STORE_WINNING_COUPONS, record.couponId));
-  // Preserve original createdAtMs if already saved; update payoutTl if official payout newly arrived
-  const merged: WinningCouponRecord = existing
-    ? {
-        ...existing,
-        legs: Array.isArray(record.legs) && record.legs.length === 6 ? record.legs : existing.legs,
-        payoutTl: record.payoutTl ?? existing.payoutTl,
-        payoutLabel: record.payoutTl != null ? record.payoutLabel : existing.payoutLabel,
-      }
-    : record;
+  const merged = mergeCouponRecord(existing ?? undefined, record);
 
   memWinningCoupons.set(merged.couponId, merged);
-  const all = await loadWinningCoupons('00000000');
-  const next = [merged, ...all.filter((x) => x.couponId !== merged.couponId)].sort(
-    (a, b) => b.createdAtMs - a.createdAtMs
-  );
+  const minDate = getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS, '20261204');
+  const all = await loadWinningCoupons(minDate);
+  const next = [merged, ...all.filter((x) => x.couponId !== merged.couponId)].sort((a, b) => {
+    if (b.dateStr !== a.dateStr) return b.dateStr.localeCompare(a.dateStr);
+    return b.createdAtMs - a.createdAtMs;
+  });
   writeWinningCouponsFallback(next);
   await idbPutMany(STORE_WINNING_COUPONS, [merged]);
   return merged;
+}
+
+export async function saveWinningCouponsBatch(
+  records: WinningCouponRecord[]
+): Promise<WinningCouponRecord[]> {
+  if (records.length === 0) return [];
+  const minDate = getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS, '20261204');
+  const existingRows = await loadWinningCoupons(minDate);
+  const byId = new Map<string, WinningCouponRecord>();
+  existingRows.forEach((r) => byId.set(r.couponId, r));
+
+  const updatedItems: WinningCouponRecord[] = [];
+  records.forEach((rec) => {
+    if (!rec?.couponId || !rec.dateStr || rec.dateStr < minDate) return;
+    const merged = mergeCouponRecord(byId.get(rec.couponId), rec);
+    byId.set(merged.couponId, merged);
+    memWinningCoupons.set(merged.couponId, merged);
+    updatedItems.push(merged);
+  });
+
+  if (updatedItems.length === 0) return [];
+  const next = Array.from(byId.values()).sort((a, b) => {
+    if (b.dateStr !== a.dateStr) return b.dateStr.localeCompare(a.dateStr);
+    return b.createdAtMs - a.createdAtMs;
+  });
+  writeWinningCouponsFallback(next);
+  await idbPutMany(STORE_WINNING_COUPONS, updatedItems);
+  return updatedItems;
+}
+
+const GANYANBOT_HISTORY_CACHE_KEY = 'ganyanbot_history_cache_v1';
+
+export async function loadGanyanBotHistoryCache(
+  minDateStr = getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS)
+): Promise<Record<string, GanyanBotCacheEntry>> {
+  const doc = await idbGetOne<{
+    key: string;
+    entries?: Record<string, GanyanBotCacheEntry>;
+  }>(STORE_MODEL_REGISTRY, GANYANBOT_HISTORY_CACHE_KEY);
+  const out: Record<string, GanyanBotCacheEntry> = {};
+  if (doc?.entries && typeof doc.entries === 'object') {
+    Object.entries(doc.entries).forEach(([k, v]) => {
+      if (!v || !v.result) return;
+      const d = v.dateStr || k.match(/^(20\d{6})_/)?.[1] || '';
+      if (d && d < minDateStr) return;
+      out[k] = v;
+    });
+  }
+  return out;
+}
+
+export async function saveGanyanBotHistoryCache(
+  cache: Record<string, GanyanBotCacheEntry>,
+  minDateStr = getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS)
+): Promise<void> {
+  const pruned: Record<string, GanyanBotCacheEntry> = {};
+  const ordered = Object.entries(cache)
+    .filter(([k, v]) => {
+      if (!v || !v.result) return false;
+      const d = v.dateStr || k.match(/^(20\d{6})_/)?.[1] || '';
+      return !d || d >= minDateStr;
+    })
+    .sort((a, b) => (b[1].generatedAt || 0) - (a[1].generatedAt || 0))
+    .slice(0, 2500);
+  ordered.forEach(([k, v]) => {
+    pruned[k] = v;
+  });
+  await idbPutMany(STORE_MODEL_REGISTRY, [
+    { key: GANYANBOT_HISTORY_CACHE_KEY, updatedAt: Date.now(), entries: pruned },
+  ]);
 }
 
 export type { ArchivedRacePrediction, SimulatedRaceResult, WinningCouponRecord };

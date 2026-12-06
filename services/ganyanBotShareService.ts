@@ -12,7 +12,8 @@ import {
 } from 'firebase/firestore';
 import { GanyanBotAltiliResult, GanyanBotCacheEntry, GanyanBotSingleRaceResult } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
-import { WINNING_COUPONS_MIN_DATE } from './winningCouponService';
+import { getRetentionCutoffDateStr, HISTORY_RETENTION_DAYS } from './localDb';
+import { getWinningCouponsRetentionMinDate, WINNING_COUPONS_MIN_DATE } from './winningCouponService';
 
 function sanitizeAnalysisId(raw: string): string {
   const cleaned = String(raw || '')
@@ -268,12 +269,14 @@ export function subscribeSharedGanyanBotAnalyses(
     emit();
   });
 
+  const minDate = getWinningCouponsRetentionMinDate() || getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS, WINNING_COUPONS_MIN_DATE);
+
   try {
     const q = query(
       collection(db, 'ganyanBotAnalyses'),
-      where('dateStr', '>=', WINNING_COUPONS_MIN_DATE),
+      where('dateStr', '>=', minDate),
       orderBy('dateStr', 'desc'),
-      limit(60)
+      limit(300)
     );
     const stopSnapshot = onSnapshot(
       q,

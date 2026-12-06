@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bot, Filter, Sparkles, Trophy } from 'lucide-react';
+import { Bot, CalendarDays, Filter, MapPin, RefreshCw, Sparkles, Trophy } from 'lucide-react';
 import { WinningCouponRecord } from '../types';
 import SocialCouponShareModal, {
   formatTlCurrency,
@@ -11,6 +11,9 @@ interface WinningCouponsTabPanelProps {
   winningCoupons: WinningCouponRecord[];
   onOpenAltiliTab?: () => void;
   onOpenGanyanBotTab?: () => void;
+  onScanHistoryForWinners?: () => void;
+  scanningHistory?: boolean;
+  historyStatusMsg?: string;
 }
 
 type SourceFilter = 'all' | 'radar' | 'bot';
@@ -19,32 +22,59 @@ export const WinningCouponsTabPanel: React.FC<WinningCouponsTabPanelProps> = ({
   winningCoupons,
   onOpenAltiliTab,
   onOpenGanyanBotTab,
+  onScanHistoryForWinners,
+  scanningHistory = false,
+  historyStatusMsg,
 }) => {
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [dateFilter, setDateFilter] = useState<string>('ALL');
+  const [hippoFilter, setHippoFilter] = useState<string>('ALL');
   const [shareCoupon, setShareCoupon] = useState<ShareableCouponData | null>(null);
+
+  const distinctDates = useMemo(() => {
+    const map = new Map<string, string>();
+    winningCoupons.forEach((wc) => {
+      if (wc.dateStr && !map.has(wc.dateStr)) {
+        map.set(wc.dateStr, wc.dateFormatted);
+      }
+    });
+    return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [winningCoupons]);
+
+  const distinctHippos = useMemo(() => {
+    const set = new Set<string>();
+    winningCoupons.forEach((wc) => {
+      if (dateFilter !== 'ALL' && wc.dateStr !== dateFilter) return;
+      if (wc.hippodromeName) set.add(wc.hippodromeName);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr-TR'));
+  }, [winningCoupons, dateFilter]);
 
   const filteredCoupons = useMemo(() => {
     return winningCoupons.filter((wc) => {
       const isBot = wc.templateId.startsWith('bot_') || wc.sourceLabel === 'GanyanBot AI';
-      if (sourceFilter === 'bot') return isBot;
-      if (sourceFilter === 'radar') return !isBot;
+      if (sourceFilter === 'bot' && !isBot) return false;
+      if (sourceFilter === 'radar' && isBot) return false;
+      if (dateFilter !== 'ALL' && wc.dateStr !== dateFilter) return false;
+      if (hippoFilter !== 'ALL' && wc.hippodromeName !== hippoFilter) return false;
       return true;
     });
-  }, [winningCoupons, sourceFilter]);
+  }, [winningCoupons, sourceFilter, dateFilter, hippoFilter]);
 
   const stats = useMemo(() => {
-    const totalCount = winningCoupons.length;
-    const totalPayoutTl = winningCoupons.reduce(
+    const targetList = filteredCoupons;
+    const totalCount = targetList.length;
+    const totalPayoutTl = targetList.reduce(
       (sum, wc) => sum + (typeof wc.payoutTl === 'number' && wc.payoutTl > 0 ? wc.payoutTl : 0),
       0
     );
-    const maxPayoutTl = winningCoupons.reduce(
+    const maxPayoutTl = targetList.reduce(
       (max, wc) =>
         typeof wc.payoutTl === 'number' && wc.payoutTl > max ? wc.payoutTl : max,
       0
     );
     return { totalCount, totalPayoutTl, maxPayoutTl };
-  }, [winningCoupons]);
+  }, [filteredCoupons]);
 
   return (
     <div className="space-y-3 sm:space-y-4">
@@ -52,21 +82,38 @@ export const WinningCouponsTabPanel: React.FC<WinningCouponsTabPanelProps> = ({
       <section className="neu-card rounded-2xl p-3 sm:p-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Trophy className="w-4 h-4 text-amber-600 shrink-0" strokeWidth={2.3} />
-              <h1 className="font-display text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
-                Tutan Kuponlar (04.12.2026+)
+              <h1 className="font-display text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+                Tutan Kuponlar
               </h1>
               <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-mono text-[11px] font-extrabold tabular-nums shrink-0">
-                {stats.totalCount} Kupon
+                {winningCoupons.length} Kupon
+              </span>
+              <span className="px-2 py-0.5 rounded-md neu-inset-sm font-mono text-[10px] font-bold text-slate-700 shrink-0">
+                1 Yıl · 365 Gün
               </span>
             </div>
             <p className="text-[11.5px] sm:text-xs text-slate-600 mt-0.5 leading-snug">
-              6/6 tutturan Altılı ve GanyanBot şablonları resmi 6&apos;lı Ganyan ikramiyesiyle burada kalıcı olarak saklanır.
+              Tüm bültenlerde 6/6 tutturan Altılı şablonları ve GanyanBot kuponları resmi TJK ikramiyesiyle 1 yıl boyunca saklanır.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {onScanHistoryForWinners && (
+              <button
+                type="button"
+                onClick={onScanHistoryForWinners}
+                disabled={scanningHistory}
+                className="neu-btn min-h-[38px] px-3 rounded-xl text-[11px] font-bold text-slate-800 inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-rose-600 ${scanningHistory ? 'animate-spin' : ''}`}
+                  strokeWidth={2.2}
+                />
+                <span>{scanningHistory ? 'Taranıyor...' : 'Dünü / Geçmişi Tara'}</span>
+              </button>
+            )}
             <div className="inline-flex items-center gap-1 p-1 neu-inset-sm rounded-xl">
               <button
                 type="button"
@@ -103,6 +150,57 @@ export const WinningCouponsTabPanel: React.FC<WinningCouponsTabPanelProps> = ({
             </div>
           </div>
         </div>
+
+        {(distinctDates.length > 0 || distinctHippos.length > 1) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {distinctDates.length > 0 && (
+              <label className="flex items-center gap-2 neu-inset-sm rounded-xl px-2.5 py-1.5 text-xs">
+                <CalendarDays className="w-3.5 h-3.5 text-slate-600 shrink-0" strokeWidth={2.1} />
+                <span className="text-[11px] font-semibold text-slate-600 shrink-0">Tarih:</span>
+                <select
+                  value={dateFilter}
+                  onChange={(e) => {
+                    setDateFilter(e.target.value);
+                    setHippoFilter('ALL');
+                  }}
+                  className="w-full bg-transparent text-xs font-mono font-bold text-slate-900 focus:outline-none"
+                >
+                  <option value="ALL">Tüm Günler ({winningCoupons.length})</option>
+                  {distinctDates.map(([ymd, formatted]) => (
+                    <option key={ymd} value={ymd}>
+                      {formatted}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {distinctHippos.length > 1 && (
+              <label className="flex items-center gap-2 neu-inset-sm rounded-xl px-2.5 py-1.5 text-xs">
+                <MapPin className="w-3.5 h-3.5 text-slate-600 shrink-0" strokeWidth={2.1} />
+                <span className="text-[11px] font-semibold text-slate-600 shrink-0">Hipodrom:</span>
+                <select
+                  value={hippoFilter}
+                  onChange={(e) => setHippoFilter(e.target.value)}
+                  className="w-full bg-transparent text-xs font-bold text-slate-900 focus:outline-none"
+                >
+                  <option value="ALL">Tüm Hipodromlar</option>
+                  {distinctHippos.map((hName) => (
+                    <option key={hName} value={hName}>
+                      {hName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
+        {historyStatusMsg && scanningHistory && (
+          <div className="neu-inset-sm rounded-xl px-3 py-2 text-[11.5px] text-slate-700 font-medium">
+            {historyStatusMsg}
+          </div>
+        )}
 
         {/* 3-Column Metrics Strip */}
         <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-300/50 font-mono tabular-nums">
@@ -141,11 +239,22 @@ export const WinningCouponsTabPanel: React.FC<WinningCouponsTabPanelProps> = ({
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
               {winningCoupons.length === 0
-                ? "04.12.2026 tarihinden itibaren Altılı şablonları veya GanyanBot AI kuponlarından 6/6 tutanlar, resmi 6'lı Ganyan ikramiyesiyle birlikte otomatik olarak buraya sabitlenir ve kırmızı şeritten yayınlanır."
-                : 'Tüm tutan kuponları görmek için yukarıdan Tümü filtresini seçebilirsiniz.'}
+                ? "04.12.2026 tarihinden itibaren tüm bülten şablonları ve GanyanBot AI kuponlarından 6/6 tutanlar otomatik taranarak 1 yıl boyunca burada saklanır."
+                : 'Tüm tutan kuponları görmek için filtreleri sıfırlayabilir veya geçmiş taraması başlatabilirsiniz.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {onScanHistoryForWinners && (
+              <button
+                type="button"
+                onClick={onScanHistoryForWinners}
+                disabled={scanningHistory}
+                className="neu-btn-emerald min-h-[38px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${scanningHistory ? 'animate-spin' : ''}`} />
+                <span>{scanningHistory ? 'Geçmiş Taranıyor...' : 'Dünü & Geçmişi Tara'}</span>
+              </button>
+            )}
             {onOpenAltiliTab && (
               <button
                 type="button"

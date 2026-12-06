@@ -20,9 +20,18 @@ import {
 } from '../types';
 import { buildHippodromeDashboard } from './couponEngine';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
-import { loadWinningCoupons, saveWinningCoupon } from './localDb';
+import {
+  getRetentionCutoffDateStr,
+  HISTORY_RETENTION_DAYS,
+  loadWinningCoupons,
+  saveWinningCouponsBatch,
+} from './localDb';
 
 export const WINNING_COUPONS_MIN_DATE = '20261204';
+
+export function getWinningCouponsRetentionMinDate(): string {
+  return getRetentionCutoffDateStr(HISTORY_RETENTION_DAYS, WINNING_COUPONS_MIN_DATE);
+}
 
 function sanitizeId(raw: string, fallback = 'cpn'): string {
   const cleaned = String(raw || '')
@@ -410,35 +419,83 @@ export async function syncWinningCouponToFirestore(record: WinningCouponRecord):
   }
 }
 
+export async function fetchServerWinningCoupons(): Promise<WinningCouponRecord[]> {
+  try {
+    const res = await fetch('/api/winning-coupons', {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const json = (await res.json().catch(() => null)) as {
+      coupons?: WinningCouponRecord[];
+    } | null;
+    if (!Array.isArray(json?.coupons)) return [];
+    const minDate = getWinningCouponsRetentionMinDate();
+    return json.coupons.filter(
+      (c) => c && c.couponId && c.dateStr >= minDate && Array.isArray(c.legs) && c.legs.length === 6
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function publishWinningCouponsToServer(
+  coupons: WinningCouponRecord[]
+): Promise<WinningCouponRecord[]> {
+  const minDate = getWinningCouponsRetentionMinDate();
+  const valid = coupons.filter(
+    (c) => c && c.couponId && c.dateStr >= minDate && Array.isArray(c.legs) && c.legs.length === 6
+  );
+  if (valid.length === 0) return [];
+  try {
+    const res = await fetch('/api/winning-coupons', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ coupons: valid }),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json().catch(() => null)) as {
+      coupons?: WinningCouponRecord[];
+    } | null;
+    return Array.isArray(json?.coupons) ? json.coupons : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function evaluateAndSaveWinningCouponsForHippodrome(
   hippo: Hippodrome,
   unitPrice: number,
   ownerUid?: string | null,
   botCache?: Record<string, GanyanBotCacheEntry>
 ): Promise<WinningCouponRecord[]> {
+  const minDate = getWinningCouponsRetentionMinDate();
   const effectiveOwner = ownerUid || auth.currentUser?.uid || 'local';
   const radarDetected = detectWinningCouponsForHippodrome(
     hippo,
     unitPrice,
     effectiveOwner,
-    WINNING_COUPONS_MIN_DATE
+    minDate
   );
   const botDetected = detectWinningCouponsFromGanyanBot(
     hippo,
     botCache,
     unitPrice,
     effectiveOwner,
-    WINNING_COUPONS_MIN_DATE
+    minDate
   );
   const detected = [...radarDetected, ...botDetected];
   if (detected.length === 0) return [];
 
-  const saved: WinningCouponRecord[] = [];
-  for (const rec of detected) {
-    const localSaved = await saveWinningCoupon(rec);
-    saved.push(localSaved);
+  const saved = await saveWinningCouponsBatch(detected);
+  if (saved.length === 0) return [];
+
+  // Share across all visitors via server store immediately (works even without Firebase login)
+  void publishWinningCouponsToServer(saved).catch(() => {});
+
+  for (const rec of saved) {
     try {
-      await syncWinningCouponToFirestore(localSaved);
+      await syncWinningCouponToFirestore(rec);
     } catch (err) {
       console.warn('Tutan kupon bulut senkronizasyonu atlandı:', err);
     }
@@ -447,9 +504,13 @@ export async function evaluateAndSaveWinningCouponsForHippodrome(
 }
 
 export async function pushLocalWinningCouponsToFirestore(): Promise<void> {
+  const minDate = getWinningCouponsRetentionMinDate();
+  const localCoupons = await loadWinningCoupons(minDate);
+  if (localCoupons.length > 0) {
+    void publishWinningCouponsToServer(localCoupons).catch(() => {});
+  }
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
-  const localCoupons = await loadWinningCoupons(WINNING_COUPONS_MIN_DATE);
   for (const coupon of localCoupons) {
     try {
       await syncWinningCouponToFirestore(coupon);
@@ -463,9 +524,10 @@ export function mergeWinningCouponLists(
   primary: WinningCouponRecord[],
   secondary: WinningCouponRecord[]
 ): WinningCouponRecord[] {
+  const minDate = getWinningCouponsRetentionMinDate();
   const map = new Map<string, WinningCouponRecord>();
   [...secondary, ...primary].forEach((c) => {
-    if (!c || !c.couponId || c.dateStr < WINNING_COUPONS_MIN_DATE) return;
+    if (!c || !c.couponId || c.dateStr < minDate) return;
     const prev = map.get(c.couponId);
     if (!prev) {
       map.set(c.couponId, c);
@@ -473,6 +535,7 @@ export function mergeWinningCouponLists(
       map.set(c.couponId, {
         ...prev,
         ...c,
+        createdAtMs: Math.min(prev.createdAtMs || c.createdAtMs, c.createdAtMs || prev.createdAtMs),
         payoutTl: c.payoutTl ?? prev.payoutTl,
         payoutLabel: c.payoutTl != null ? c.payoutLabel : prev.payoutLabel,
       });
@@ -487,26 +550,54 @@ export function mergeWinningCouponLists(
 export function subscribePublicWinningCoupons(
   onUpdate: (coupons: WinningCouponRecord[]) => void
 ): () => void {
+  const minDate = getWinningCouponsRetentionMinDate();
   let localCache: WinningCouponRecord[] = [];
+  let serverCache: WinningCouponRecord[] = [];
   let cloudCache: WinningCouponRecord[] = [];
   let unsubscribed = false;
 
   const emit = () => {
     if (unsubscribed) return;
-    onUpdate(mergeWinningCouponLists(cloudCache, localCache));
+    const merged = mergeWinningCouponLists(
+      cloudCache,
+      mergeWinningCouponLists(serverCache, localCache)
+    );
+    onUpdate(merged);
   };
 
-  void loadWinningCoupons(WINNING_COUPONS_MIN_DATE).then((rows) => {
-    localCache = rows;
-    emit();
-  });
+  void Promise.all([loadWinningCoupons(minDate), fetchServerWinningCoupons()]).then(
+    ([localRows, srvRows]) => {
+      if (unsubscribed) return;
+      localCache = localRows;
+      serverCache = srvRows;
+
+      // Persist server coupons into IndexedDB for offline/1-year quick lookup
+      const localIds = new Set(localRows.map((r) => r.couponId));
+      const newFromServer = srvRows.filter((r) => !localIds.has(r.couponId));
+      if (newFromServer.length > 0) {
+        void saveWinningCouponsBatch(newFromServer).catch(() => {});
+      }
+
+      // If local IndexedDB has winning coupons missing from server or with newer payout, publish to server
+      const serverById = new Map(srvRows.map((r) => [r.couponId, r]));
+      const missingOrUpdatedOnServer = localRows.filter((r) => {
+        const srv = serverById.get(r.couponId);
+        return !srv || (r.payoutTl != null && srv.payoutTl !== r.payoutTl);
+      });
+      if (missingOrUpdatedOnServer.length > 0) {
+        void publishWinningCouponsToServer(missingOrUpdatedOnServer).catch(() => {});
+      }
+
+      emit();
+    }
+  );
 
   try {
     const q = query(
       collection(db, 'winningCoupons'),
-      where('dateStr', '>=', WINNING_COUPONS_MIN_DATE),
+      where('dateStr', '>=', minDate),
       orderBy('dateStr', 'desc'),
-      limit(40)
+      limit(365)
     );
     const stopSnapshot = onSnapshot(
       q,
@@ -519,6 +610,9 @@ export function subscribePublicWinningCoupons(
           }
         });
         cloudCache = docs;
+        if (docs.length > 0) {
+          void saveWinningCouponsBatch(docs).catch(() => {});
+        }
         emit();
       },
       (error) => {

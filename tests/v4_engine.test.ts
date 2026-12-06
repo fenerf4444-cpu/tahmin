@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ArchivedRacePrediction,
   DEFAULT_ALGORITHM_SETTINGS,
   DEFAULT_GANYANBOT_CONFIG,
   EmpiricalEntityPriors,
@@ -12,6 +13,16 @@ import {
   PredictionSnapshot,
   Race,
 } from '../types';
+import {
+  buildBotHistoricalContextLines,
+  buildHistoricalArchiveKnowledge,
+  deriveArchiveEmpiricalPriors,
+  getHorseArchiveAppearances,
+} from '../services/archiveLearningService';
+import {
+  detectWinningCouponsForHippodrome,
+  detectWinningCouponsFromGanyanBot,
+} from '../services/winningCouponService';
 import { runJointPlackettLuceMonteCarlo } from '../services/plackettLuceEngine';
 import {
   assertFundamentalOnly,
@@ -41,6 +52,8 @@ import { buildHippodromeDashboard } from '../services/couponEngine';
 import { initializeSimHorses } from '../services/racePhysics';
 import {
   appendSnapshotOutcome,
+  getRetentionCutoffDateStr,
+  HISTORY_RETENTION_DAYS,
   loadLockedHippodrome,
   loadPredictionSnapshot,
   LockedHippodromeRecord,
@@ -3359,6 +3372,186 @@ test('33. parseTjkTextProgram parses TJK bulletin lines, equipment badges, and e
   assert.ok(Boolean(r.horses[0].stablemate));
   assert.equal(r.horses[1].equipment, 'SKG');
   assert.ok(Boolean(r.horses[1].stablemate));
+});
+
+test('34. 1-year retention cutoff helper enforces 365-day window and minFloorDate', () => {
+  assert.equal(HISTORY_RETENTION_DAYS, 365);
+  const cutoff = getRetentionCutoffDateStr(365);
+  assert.match(cutoff, /^20\d{6}$/);
+  const floored = getRetentionCutoffDateStr(365, '20261204');
+  assert.ok(floored >= '20261204');
+});
+
+test('35. Causal historical archive learning derives priors & context strictly from prior dates without future leakage', () => {
+  const mkArchive = (date: string, winnerName: string, jockeyName: string): ArchivedRacePrediction => ({
+    archiveId: `${date}_istanbul_R1`,
+    ownerId: 'local',
+    raceDate: date,
+    raceDateFormatted: `${date.slice(6, 8)}.${date.slice(4, 6)}.${date.slice(0, 4)}`,
+    hippodromeKey: 'istanbul',
+    hippodromeName: 'İstanbul Veliefendi',
+    city: 'İstanbul',
+    raceNumber: 1,
+    raceTime: '14:00',
+    distanceMeters: 1400,
+    surface: 'Kum',
+    isYesterdayOrPast: true,
+    hasOfficialResults: true,
+    top1WinHit: true,
+    top1PlaceHit: true,
+    top3InTop4Count: 2,
+    top4Predictions: [
+      {
+        rank: 1,
+        horseId: `h_${date}`,
+        startNumber: '1',
+        name: winnerName,
+        jockey: jockeyName,
+        score: 88,
+        agfPct: 28,
+        agfRank: 1,
+        runningStyle: 'Takipçi',
+        officialRank: 1,
+      },
+    ],
+    officialTop6: [
+      {
+        rank: 1,
+        horseId: `h_${date}`,
+        startNumber: '1',
+        name: winnerName,
+        jockey: jockeyName,
+        time: '1.24.10',
+        margin: 'Kazanan',
+        ganyan: 3.6,
+        agfPct: 28,
+        agfRank: 1,
+        lateBreak: '',
+        appPredRank: 1,
+        appScore: 88,
+      },
+    ],
+    settingsSnapshot: DEFAULT_ALGORITHM_SETTINGS,
+    createdAtMs: Date.now() - 86_400_000,
+    updatedAtMs: Date.now(),
+  });
+
+  const pastArchive = mkArchive('20261205', 'KARTAL_CAN', 'G.KOCAKAYA');
+  const futureLeakArchive = mkArchive('20261206', 'GELECEK_AT', 'H.KARATAS');
+
+  const priorsBeforeToday = deriveArchiveEmpiricalPriors([pastArchive, futureLeakArchive], '20261206');
+  assert.ok(priorsBeforeToday.jockeys['name:g kocakaya']);
+  assert.equal(priorsBeforeToday.jockeys['name:h karatas'], undefined);
+  assert.equal(priorsBeforeToday.sampleRaces, 1);
+
+  const knowledge = buildHistoricalArchiveKnowledge([pastArchive, futureLeakArchive], undefined, '20261206');
+  assert.equal(knowledge.totalRacesAnalyzed, 1);
+
+  const apps = getHorseArchiveAppearances({ id: 'x', name: 'KARTAL_CAN' }, knowledge, '20261206');
+  assert.equal(apps.length, 1);
+  assert.equal(apps[0].raceDate, '20261205');
+  assert.equal(apps[0].officialRank, 1);
+
+  const futureApps = getHorseArchiveAppearances({ id: 'y', name: 'GELECEK_AT' }, knowledge, '20261206');
+  assert.equal(futureApps.length, 0);
+
+  const targetRace = makeRace(3, { number: 1, code: 'CTX_1', raceDate: '20261206' });
+  targetRace.horses[0] = { ...targetRace.horses[0], name: 'KARTAL_CAN', startNumber: '1' };
+  const ctxLines = buildBotHistoricalContextLines(
+    { name: 'İstanbul Veliefendi', city: 'İstanbul', key: 'istanbul', code: '1', date: '20261206', races: [targetRace] },
+    [targetRace],
+    [pastArchive, futureLeakArchive]
+  );
+  assert.ok(ctxLines.some((l) => l.includes('KARTAL_CAN')));
+  assert.ok(!ctxLines.some((l) => l.includes('GELECEK_AT')));
+});
+
+test('36. Retroactive detector captures both GanyanRadar and GanyanBot 6/6 winners across Altili windows on 20261205', () => {
+  const races: Race[] = Array.from({ length: 7 }, (_, idx) => {
+    const r = makeRace(4, {
+      number: idx + 1,
+      code: `RETRO_${idx + 1}`,
+      raceDate: '20261205',
+      time: `${14 + idx}:00`,
+      hasOfficialResults: true,
+    });
+    const scored = scoreRaceHorses(r, 'İstanbul', DEFAULT_ALGORITHM_SETTINGS, {
+      monteCarloIterations: 500,
+    });
+    const ranked = [...scored.horses].sort((a, b) => b.predictionScore - a.predictionScore);
+    const topPickId = ranked[0].id;
+    return {
+      ...scored,
+      hasOfficialResults: true,
+      horses: scored.horses.map((h) =>
+        h.id === topPickId
+          ? { ...h, officialResult: { rank: 1, time: '1.22.10', margin: '1 Boy', ganyan: 3.1 } }
+          : { ...h, officialResult: { rank: 2, time: '1.22.50', margin: '1 Boy' } }
+      ),
+    };
+  });
+
+  const hippo: Hippodrome = {
+    name: 'İstanbul Veliefendi',
+    city: 'İstanbul',
+    key: 'istanbul',
+    code: '1',
+    date: '20261205',
+    altiliPayouts: {
+      first: { window: 'first', label: "1. 6'lı Ganyan", amountTl: 12450.75 },
+      second: { window: 'second', label: "2. 6'lı Ganyan", amountTl: 28900.25 },
+    },
+    races,
+  };
+
+  const radarWinners = detectWinningCouponsForHippodrome(hippo, 1.25);
+  assert.ok(radarWinners.length >= 2);
+  assert.ok(radarWinners.some((c) => c.window === 'first' && c.payoutTl === 12450.75));
+  assert.ok(radarWinners.some((c) => c.window === 'second' && c.payoutTl === 28900.25));
+
+  const botLegs = races.slice(1, 7).map((r, idx) => {
+    const winner = r.horses.find((h) => h.officialResult?.rank === 1)!;
+    return {
+      legIndex: idx + 1,
+      raceNumber: r.number,
+      isBanko: true,
+      startNumbers: [winner.startNumber],
+      note: 'Test AI',
+    };
+  });
+  const firstWinner = races[1].horses.find((h) => h.officialResult?.rank === 1)!;
+  const botCache: Record<string, GanyanBotCacheEntry> = {
+    '20261205_istanbul_altili_second': {
+      mode: 'altili',
+      cacheKey: '20261205_istanbul_altili_second',
+      dateStr: '20261205',
+      hippoKey: 'istanbul',
+      hippodromeName: 'İstanbul Veliefendi',
+      generatedAt: Date.now() - 3600_000,
+      windowLabel: "2. Altılı Ganyan",
+      result: {
+        summary: 'Test özet',
+        banko: {
+          raceNumber: races[1].number,
+          startNumber: firstWinner.startNumber,
+          horseName: firstWinner.name,
+          reason: 'Test banko',
+        },
+        surpriseAlert: {
+          raceNumber: races[2].number,
+          startNumber: '1',
+          horseName: 'Test Sürpriz',
+          reason: 'Test sürpriz',
+        },
+        ekonomikLegs: botLegs,
+        genisLegs: botLegs,
+      },
+    },
+  };
+
+  const botWinners = detectWinningCouponsFromGanyanBot(hippo, botCache, 1.25);
+  assert.equal(botWinners.length, 2); // bot_ekonomik + bot_genis
+  assert.ok(botWinners.every((b) => b.sourceLabel === 'GanyanBot AI' && b.payoutTl === 28900.25));
 });
 
 

@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { GallopRecord, Horse, PastRace, Race, SurfaceStat } from '../types';
+import type { HorseArchiveAppearance } from '../services/archiveLearningService';
 import {
   computePastRaceGaps,
   diffEquipment,
@@ -31,6 +32,7 @@ interface HorseDetailModalProps {
   history: PastRace[];
   surfaceStats: SurfaceStat[];
   gallops: GallopRecord[];
+  archiveAppearances?: HorseArchiveAppearance[];
   loading: boolean;
   isStarred?: boolean;
   onToggleStar?: () => void;
@@ -200,6 +202,7 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
   history,
   surfaceStats,
   gallops,
+  archiveAppearances = [],
   loading,
   isStarred = false,
   onToggleStar,
@@ -644,6 +647,80 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
               </div>
             )}
           </section>
+
+          {/* 2B. GEÇMİŞ BÜLTEN & TAHMİN HAFIZASI (1 YIL) */}
+          {archiveAppearances.length > 0 && (
+            <section className="neu-card rounded-xl sm:rounded-2xl overflow-hidden">
+              <div className="px-3 py-2 border-b border-slate-300/60 flex items-center justify-between gap-2">
+                <h4 className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-bold text-slate-900">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" strokeWidth={2.2} />
+                  <span>Geçmiş Bülten &amp; Tahmin Hafızası</span>
+                </h4>
+                <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-slate-200/80 text-slate-700">
+                  {archiveAppearances.length} Kayıt
+                </span>
+              </div>
+              <div className="divide-y divide-slate-300/55">
+                {archiveAppearances.slice(0, 6).map((app, aIdx) => (
+                  <div
+                    key={`arch-app-${app.archiveId}-${aIdx}`}
+                    className="px-2.5 sm:px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap font-bold text-slate-900">
+                        <span className="font-mono text-slate-700">{app.raceDateFormatted}</span>
+                        <span className="text-slate-400">·</span>
+                        <span>{app.hippodromeName}</span>
+                        <span className="font-mono text-slate-600">{app.raceNumber}.K</span>
+                        <span className="text-slate-600 font-medium">
+                          {app.distanceMeters}m {app.surface}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                        {app.predictedRank ? (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-600/15 text-rose-800 font-mono text-[10px] font-bold">
+                            Model #{app.predictedRank}
+                            {app.predictedScore ? ` (${app.predictedScore}p)` : ''}
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-mono text-[10px] font-semibold">
+                            İlk 4 Dışı
+                          </span>
+                        )}
+                        {app.botTag && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-600/15 text-indigo-900 font-mono text-[10px] font-bold">
+                            {app.botTag}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 font-mono tabular-nums">
+                      {app.officialRank ? (
+                        <div
+                          className={`text-xs font-extrabold ${
+                            app.officialRank === 1
+                              ? 'text-emerald-700'
+                              : app.officialRank <= 3
+                                ? 'text-blue-700'
+                                : 'text-slate-700'
+                          }`}
+                        >
+                          Resmi {app.officialRank}.
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-slate-500">Bekliyor</div>
+                      )}
+                      {app.ganyan && app.ganyan > 0 ? (
+                        <div className="text-[10px] font-semibold text-slate-600">
+                          Gny {app.ganyan.toFixed(2)}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* 3. SON 4 İDMAN */}
           <section className="neu-card rounded-xl sm:rounded-2xl overflow-hidden">

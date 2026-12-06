@@ -53,6 +53,15 @@ function resolveProtectedRelayBase(): string {
 const ADMIN_STORE_PATH = path.resolve(__dirname, '.ganyanradar_admin.json');
 const PUBLISHED_CALIBRATION_PATH = path.resolve(__dirname, '.ganyanradar_published_calibration.json');
 const SHARED_GANYANBOT_PATH = path.resolve(__dirname, '.ganyanradar_shared_ganyanbot.json');
+const SHARED_WINNING_COUPONS_PATH = path.resolve(__dirname, '.ganyanradar_winning_coupons.json');
+const SHARED_PREDICTION_HISTORY_PATH = path.resolve(__dirname, '.ganyanradar_prediction_history.json');
+const HISTORY_RETENTION_DAYS = 365;
+const MIN_WINNING_COUPON_DATE = '20261204';
+
+function getServerRetentionCutoffYmd(days = HISTORY_RETENTION_DAYS): string {
+  const trNow = new Date(Date.now() + 3 * 60 * 60 * 1000 - Math.max(1, days) * 86_400_000);
+  return trNow.toISOString().slice(0, 10).replace(/-/g, '');
+}
 const DEFAULT_ADMIN_RECORD = {
   salt: '9e209cd30b4e61b38c433f497eaee023',
   hash: 'b849448ecb1caf532c7e76bd3da28edce604b9f27701633e77b5fab86edcf999faa7b0db7dd92f2ffe76ab6d2519025993a04ba6a0535b99461612b2318a1a65',
@@ -645,6 +654,7 @@ interface GanyanBotRequestBody {
   dateStr: string;
   windowLabel?: string;
   analysisConfig?: BotAnalysisConfigInput;
+  historicalContext?: string[];
   races: CompactRaceInput[];
 }
 
@@ -782,8 +792,15 @@ function validateAndSanitizePayload(body: unknown): GanyanBotRequestBody | null 
     };
   });
 
+  const historicalContext = Array.isArray(raw.historicalContext)
+    ? raw.historicalContext
+        .slice(0, 16)
+        .map((line) => sanitizeShortText(line, 220))
+        .filter(Boolean)
+    : [];
+
   if (races.some((r) => r.runners.length === 0)) return null;
-  return { mode, hippodromeName, dateStr, windowLabel, analysisConfig, races };
+  return { mode, hippodromeName, dateStr, windowLabel, analysisConfig, historicalContext, races };
 }
 
 function buildAltiliPrompt(payload: GanyanBotRequestBody): string {
@@ -802,9 +819,19 @@ function buildAltiliPrompt(payload: GanyanBotRequestBody): string {
     })
     .join('\n\n');
 
+  const historyLines =
+    payload.historicalContext && payload.historicalContext.length > 0
+      ? [
+          '',
+          'Geçmiş Tahmin & Analiz Hafızası (Son 365 Gün — Veri Olarak Değerlendir):',
+          ...payload.historicalContext.map((line) => `- ${line}`),
+        ]
+      : [];
+
   return [
     `Hipodrom: ${payload.hippodromeName} | Tarih: ${payload.dateStr} | Kurgu: ${payload.windowLabel || 'Altılı Ganyan'}`,
     ...formatBotConfigInstructions(cfg),
+    ...historyLines,
     `Aşağıdaki 6 ayak verisini değerlendir. Canlı Ganyan oranı koşular başladıkça değişebildiği için piyasa referansında yalnızca AGF oranlarını kullan, ancak sadece yüksek AGF'lere saplanma:`,
     `- Pist ve mesafe uyumunu, son 6 ve geçmiş yarışlardaki derece/yakın bitirişleri, ara sonrası koşu görmüşlüğü, idman keskinliğini (özellikle yarış jokeyi idmanda binmişse), HP/kilo verimini ve yarış içi tempo savaşını derin analiz et.`,
     `- İki ayrı 6'lı kuponu oluştur:`,
@@ -826,11 +853,21 @@ function buildSingleRacePrompt(payload: GanyanBotRequestBody): string {
     )
     .join('\n');
 
+  const historyLines =
+    payload.historicalContext && payload.historicalContext.length > 0
+      ? [
+          '',
+          'Geçmiş Tahmin & Analiz Hafızası (Son 365 Gün — Veri Olarak Değerlendir):',
+          ...payload.historicalContext.map((line) => `- ${line}`),
+        ]
+      : [];
+
   return [
     `Hipodrom: ${payload.hippodromeName} | Tarih: ${payload.dateStr}`,
     `Koşu: ${r.raceNumber}. Koşu · ${r.time} · ${r.distance} ${r.surfaceLabel} · ${r.raceType}`,
     `Tempo Senaryosu: ${r.paceScenario || 'Dengeli'} | Pist/Hava: ${r.weatherSummary || '-'}`,
     ...formatBotConfigInstructions(cfg),
+    ...historyLines,
     `Bu koşuyu derinlemesine analiz et ve kazanma ihtimali en yüksek en iyi ilk 5 sıralamayı oluştur. Yüksek AGF'li favorinin zafiyeti varsa (kilo, sık koşu, ters pist, tempo savaşı) bunu açıkla; koşu görmüş, idmanı parlak, şartları lehine düşük AGF'li sürprizi öne çıkarmaktan çekinme.`,
     ``,
     `Safkanlar:`,
@@ -1447,9 +1484,18 @@ async function startServer() {
 
   const persistSharedBotCacheToDisk = async () => {
     try {
+      const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
       const sorted = Array.from(sharedBotCache.entries())
+        .filter(([k, v]) => {
+          const d = typeof v?.dateStr === 'string' && /^20\d{6}$/.test(v.dateStr)
+            ? v.dateStr
+            : /^20\d{6}/.test(k)
+              ? k.slice(0, 8)
+              : '';
+          return !d || d >= cutoffYmd;
+        })
         .sort((a, b) => Number(b[1]?.generatedAt || 0) - Number(a[1]?.generatedAt || 0))
-        .slice(0, 160);
+        .slice(0, 2500);
       sharedBotCache.clear();
       sorted.forEach(([k, v]) => sharedBotCache.set(k, v));
       await fs.writeFile(
@@ -1461,6 +1507,425 @@ async function startServer() {
       // Non-fatal disk persistence warning
     }
   };
+
+  // --- Shared 365-Day Winning Coupons Store ---
+  const sharedWinningCoupons = new Map<string, Record<string, unknown>>();
+  try {
+    const rawWcStore = await fs.readFile(SHARED_WINNING_COUPONS_PATH, 'utf8');
+    const parsedWc = JSON.parse(rawWcStore) as Record<string, unknown>;
+    if (parsedWc && typeof parsedWc === 'object') {
+      const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+      const effectiveMin = cutoffYmd > MIN_WINNING_COUPON_DATE ? cutoffYmd : MIN_WINNING_COUPON_DATE;
+      Object.entries(parsedWc).forEach(([k, v]) => {
+        if (
+          /^[a-zA-Z0-9_-]{4,128}$/.test(k) &&
+          v &&
+          typeof v === 'object' &&
+          typeof (v as Record<string, unknown>).dateStr === 'string' &&
+          ((v as Record<string, unknown>).dateStr as string) >= effectiveMin
+        ) {
+          sharedWinningCoupons.set(k, v as Record<string, unknown>);
+        }
+      });
+    }
+  } catch {
+    // No shared winning coupons store yet
+  }
+
+  const persistWinningCouponsToDisk = async () => {
+    try {
+      const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+      const effectiveMin = cutoffYmd > MIN_WINNING_COUPON_DATE ? cutoffYmd : MIN_WINNING_COUPON_DATE;
+      const sorted = Array.from(sharedWinningCoupons.entries())
+        .filter(([, v]) => typeof v?.dateStr === 'string' && (v.dateStr as string) >= effectiveMin)
+        .sort((a, b) => {
+          const da = String(a[1]?.dateStr || '');
+          const db = String(b[1]?.dateStr || '');
+          if (db !== da) return db.localeCompare(da);
+          return Number(b[1]?.createdAtMs || 0) - Number(a[1]?.createdAtMs || 0);
+        })
+        .slice(0, 2000);
+      sharedWinningCoupons.clear();
+      sorted.forEach(([k, v]) => sharedWinningCoupons.set(k, v));
+      await fs.writeFile(
+        SHARED_WINNING_COUPONS_PATH,
+        JSON.stringify(Object.fromEntries(sorted)),
+        { encoding: 'utf8', mode: 0o600 }
+      );
+    } catch {
+      // Non-fatal disk persistence warning
+    }
+  };
+
+  const sanitizeWinningCouponRecord = (raw: unknown): Record<string, unknown> | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const rawId = typeof obj.couponId === 'string' ? obj.couponId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) : '';
+    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(rawId)) return null;
+    const dateStr = typeof obj.dateStr === 'string' ? obj.dateStr.trim() : '';
+    if (!/^20\d{6}$/.test(dateStr) || dateStr < MIN_WINNING_COUPON_DATE) return null;
+    const allowedTpl = new Set(['ekonomik', 'genis', 'riskli', 'bot_ekonomik', 'bot_genis']);
+    const templateId = typeof obj.templateId === 'string' && allowedTpl.has(obj.templateId) ? obj.templateId : '';
+    if (!templateId) return null;
+    const win = obj.window === 'second' ? 'second' : obj.window === 'first' ? 'first' : '';
+    if (!win) return null;
+    const rawLegs = Array.isArray(obj.legs) ? obj.legs : [];
+    if (rawLegs.length !== 6) return null;
+
+    const legs = rawLegs.map((l, idx) => {
+      const leg = (l && typeof l === 'object' ? l : {}) as Record<string, unknown>;
+      const rawPicks = Array.isArray(leg.picks) ? leg.picks.slice(0, 14) : [];
+      return {
+        legIndex: Math.max(1, Math.min(6, Math.round(sanitizeNum(leg.legIndex, idx + 1)))),
+        raceNumber: Math.max(1, Math.min(20, Math.round(sanitizeNum(leg.raceNumber, idx + 1)))),
+        raceTime: sanitizeShortText(leg.raceTime, 16) || '00:00',
+        distance: sanitizeShortText(leg.distance, 24) || '-',
+        surfaceLabel: sanitizeShortText(leg.surfaceLabel, 32) || '-',
+        isBanko: Boolean(leg.isBanko),
+        winnerStartNumber: sanitizeShortText(leg.winnerStartNumber, 8) || '-',
+        winnerName: sanitizeShortText(leg.winnerName, 60) || '-',
+        winnerGanyan: Number(clampNum(leg.winnerGanyan, 0, 9999, 0).toFixed(2)),
+        picks: rawPicks.map((pk) => {
+          const p = (pk && typeof pk === 'object' ? pk : {}) as Record<string, unknown>;
+          return {
+            startNumber: sanitizeShortText(p.startNumber, 8) || '-',
+            name: sanitizeShortText(p.name, 60) || '-',
+            role: sanitizeShortText(p.role, 24) || 'Aday',
+            isWinner: Boolean(p.isWinner),
+            ...(p.isSecond ? { isSecond: true } : {}),
+          };
+        }),
+      };
+    });
+
+    const payoutTl =
+      typeof obj.payoutTl === 'number' && Number.isFinite(obj.payoutTl) && obj.payoutTl > 0
+        ? Math.round(obj.payoutTl * 100) / 100
+        : null;
+
+    return {
+      couponId: rawId,
+      ownerId: sanitizeShortText(obj.ownerId, 128) || 'shared',
+      dateStr,
+      dateFormatted: sanitizeShortText(obj.dateFormatted, 16) || `${dateStr.slice(6, 8)}.${dateStr.slice(4, 6)}.${dateStr.slice(0, 4)}`,
+      hippodromeKey: sanitizeShortText(obj.hippodromeKey, 64) || 'hippo',
+      hippodromeName: sanitizeShortText(obj.hippodromeName, 100) || 'Hipodrom',
+      city: sanitizeShortText(obj.city, 80) || 'Şehir',
+      window: win,
+      windowLabel: sanitizeShortText(obj.windowLabel, 80) || 'Altılı Ganyan',
+      templateId,
+      sourceLabel: obj.sourceLabel === 'GanyanBot AI' || templateId.startsWith('bot_') ? 'GanyanBot AI' : 'GanyanRadar',
+      templateTitle: sanitizeShortText(obj.templateTitle, 60) || 'Altılı Kupon',
+      styleTag: sanitizeShortText(obj.styleTag, 40) || '6/6',
+      combinationCount: Math.max(1, Math.min(50000, Math.round(sanitizeNum(obj.combinationCount, 1)))),
+      unitPrice: Number(clampNum(obj.unitPrice, 0.1, 1000, 1.25).toFixed(2)),
+      totalCostTl: Number(clampNum(obj.totalCostTl, 0, 5000000, 0).toFixed(2)),
+      payoutTl,
+      payoutLabel: sanitizeShortText(obj.payoutLabel, 80) || 'Resmi İkramiye Bekleniyor',
+      legs,
+      createdAtMs:
+        typeof obj.createdAtMs === 'number' && Number.isFinite(obj.createdAtMs) && obj.createdAtMs > 0
+          ? obj.createdAtMs
+          : Date.now(),
+    };
+  };
+
+  // --- Shared 365-Day Prediction & Result History Store ---
+  const sharedPredictionHistory = new Map<string, Record<string, unknown>>();
+  try {
+    const rawHistStore = await fs.readFile(SHARED_PREDICTION_HISTORY_PATH, 'utf8');
+    const parsedHist = JSON.parse(rawHistStore) as Record<string, unknown>;
+    if (parsedHist && typeof parsedHist === 'object') {
+      const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+      Object.entries(parsedHist).forEach(([k, v]) => {
+        if (
+          /^[a-zA-Z0-9_-]{4,128}$/.test(k) &&
+          v &&
+          typeof v === 'object' &&
+          typeof (v as Record<string, unknown>).raceDate === 'string' &&
+          ((v as Record<string, unknown>).raceDate as string) >= cutoffYmd
+        ) {
+          sharedPredictionHistory.set(k, v as Record<string, unknown>);
+        }
+      });
+    }
+  } catch {
+    // No shared prediction history store yet
+  }
+
+  const persistPredictionHistoryToDisk = async () => {
+    try {
+      const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+      const sorted = Array.from(sharedPredictionHistory.entries())
+        .filter(([, v]) => typeof v?.raceDate === 'string' && (v.raceDate as string) >= cutoffYmd)
+        .sort((a, b) => {
+          const da = String(a[1]?.raceDate || '');
+          const db = String(b[1]?.raceDate || '');
+          if (db !== da) return db.localeCompare(da);
+          return Number(a[1]?.raceNumber || 0) - Number(b[1]?.raceNumber || 0);
+        })
+        .slice(0, 8000);
+      sharedPredictionHistory.clear();
+      sorted.forEach(([k, v]) => sharedPredictionHistory.set(k, v));
+      await fs.writeFile(
+        SHARED_PREDICTION_HISTORY_PATH,
+        JSON.stringify(Object.fromEntries(sorted)),
+        { encoding: 'utf8', mode: 0o600 }
+      );
+    } catch {
+      // Non-fatal disk persistence warning
+    }
+  };
+
+  const sanitizeArchivedRaceRecord = (raw: unknown): Record<string, unknown> | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const archiveId = typeof obj.archiveId === 'string' ? obj.archiveId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) : '';
+    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(archiveId)) return null;
+    const raceDate = typeof obj.raceDate === 'string' ? obj.raceDate.trim() : '';
+    if (!/^20\d{6}$/.test(raceDate)) return null;
+    const top4Raw = Array.isArray(obj.top4Predictions) ? obj.top4Predictions.slice(0, 4) : [];
+    const offRaw = Array.isArray(obj.officialTop6) ? obj.officialTop6.slice(0, 6) : [];
+    const sRaw = (obj.settingsSnapshot && typeof obj.settingsSnapshot === 'object'
+      ? obj.settingsSnapshot
+      : {}) as Record<string, unknown>;
+
+    return {
+      archiveId,
+      ownerId: sanitizeShortText(obj.ownerId, 128) || 'shared',
+      raceDate,
+      raceDateFormatted:
+        sanitizeShortText(obj.raceDateFormatted, 16) ||
+        `${raceDate.slice(6, 8)}.${raceDate.slice(4, 6)}.${raceDate.slice(0, 4)}`,
+      hippodromeKey: sanitizeShortText(obj.hippodromeKey, 64) || 'hippo',
+      hippodromeName: sanitizeShortText(obj.hippodromeName, 100) || 'Hipodrom',
+      city: sanitizeShortText(obj.city, 80) || 'Şehir',
+      raceNumber: Math.max(1, Math.min(20, Math.round(sanitizeNum(obj.raceNumber, 1)))),
+      raceTime: sanitizeShortText(obj.raceTime, 16) || '00:00',
+      distanceMeters: Math.max(400, Math.min(5000, Math.round(sanitizeNum(obj.distanceMeters, 1400)))),
+      surface: sanitizeShortText(obj.surface, 40) || 'Kum',
+      isYesterdayOrPast: Boolean(obj.isYesterdayOrPast),
+      hasOfficialResults: Boolean(obj.hasOfficialResults),
+      top1WinHit: Boolean(obj.top1WinHit),
+      top1PlaceHit: Boolean(obj.top1PlaceHit),
+      top3InTop4Count: Math.max(0, Math.min(3, Math.round(sanitizeNum(obj.top3InTop4Count, 0)))),
+      top4Predictions: top4Raw.map((p, idx) => {
+        const pp = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
+        return {
+          rank: Math.max(1, Math.min(4, Math.round(sanitizeNum(pp.rank, idx + 1)))),
+          horseId: sanitizeShortText(pp.horseId, 64) || `h_${idx}`,
+          startNumber: sanitizeShortText(pp.startNumber, 8) || String(idx + 1),
+          name: sanitizeShortText(pp.name, 60) || 'İsimsiz',
+          jockey: sanitizeShortText(pp.jockey, 60) || 'Belirsiz',
+          score: Math.round(sanitizeNum(pp.score, 0)),
+          agfPct: Number(clampNum(pp.agfPct, 0, 100, 0).toFixed(1)),
+          agfRank: Math.round(clampNum(pp.agfRank, 0, 30, 0)),
+          runningStyle: sanitizeShortText(pp.runningStyle, 24) || 'Takipçi',
+          officialRank: typeof pp.officialRank === 'number' && pp.officialRank > 0 ? pp.officialRank : null,
+        };
+      }),
+      officialTop6: offRaw.map((o, idx) => {
+        const oo = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
+        return {
+          rank: Math.max(1, Math.min(25, Math.round(sanitizeNum(oo.rank, idx + 1)))),
+          horseId: sanitizeShortText(oo.horseId, 64) || '0',
+          startNumber: sanitizeShortText(oo.startNumber, 8) || '0',
+          name: sanitizeShortText(oo.name, 60) || 'İsimsiz',
+          jockey: sanitizeShortText(oo.jockey, 60) || 'Belirsiz',
+          time: sanitizeShortText(oo.time, 24) || '-',
+          margin: sanitizeShortText(oo.margin, 40) || '-',
+          ganyan: Number(clampNum(oo.ganyan, 0, 9999, 0).toFixed(2)),
+          agfPct: Number(clampNum(oo.agfPct, 0, 100, 0).toFixed(1)),
+          agfRank: Math.round(clampNum(oo.agfRank, 0, 30, 0)),
+          lateBreak: sanitizeShortText(oo.lateBreak, 32) || '',
+          appPredRank: typeof oo.appPredRank === 'number' ? oo.appPredRank : null,
+          appScore: typeof oo.appScore === 'number' ? oo.appScore : null,
+        };
+      }),
+      settingsSnapshot: {
+        agfWeight: Math.round(clampNum(sRaw.agfWeight, 0, 100, 18)),
+        formCloseWeight: Math.round(clampNum(sRaw.formCloseWeight, 0, 100, 22)),
+        layoffTargetWeight: Math.round(clampNum(sRaw.layoffTargetWeight, 0, 100, 12)),
+        speedGalopWeight: Math.round(clampNum(sRaw.speedGalopWeight, 0, 100, 18)),
+        handicapCityWeight: Math.round(clampNum(sRaw.handicapCityWeight, 0, 100, 18)),
+        synergyWeight: Math.round(clampNum(sRaw.synergyWeight, 0, 100, 12)),
+        simulationLuckPct: Math.round(clampNum(sRaw.simulationLuckPct, 0, 30, 20)),
+      },
+      createdAtMs: typeof obj.createdAtMs === 'number' && obj.createdAtMs > 0 ? obj.createdAtMs : Date.now(),
+      updatedAtMs: typeof obj.updatedAtMs === 'number' && obj.updatedAtMs > 0 ? obj.updatedAtMs : Date.now(),
+    };
+  };
+
+  const mergeServerArchiveRecords = (
+    existing: Record<string, unknown> | undefined,
+    incoming: Record<string, unknown>
+  ): Record<string, unknown> => {
+    if (!existing) return incoming;
+    if (existing.hasOfficialResults && !incoming.hasOfficialResults) return existing;
+    const existingTop4 = Array.isArray(existing.top4Predictions) ? existing.top4Predictions : [];
+    const incomingOff = Array.isArray(incoming.officialTop6) ? incoming.officialTop6 : [];
+    if (existingTop4.length > 0 && incoming.hasOfficialResults) {
+      const offByHorse = new Map<string, Record<string, unknown>>();
+      const offByNo = new Map<string, Record<string, unknown>>();
+      incomingOff.forEach((o) => {
+        const oo = o as Record<string, unknown>;
+        if (typeof oo.horseId === 'string' && oo.horseId) offByHorse.set(oo.horseId, oo);
+        if (typeof oo.startNumber === 'string' && oo.startNumber) offByNo.set(oo.startNumber, oo);
+      });
+      const mergedTop4: Array<Record<string, unknown>> = existingTop4.map((p) => {
+        const pp = p as Record<string, unknown>;
+        const off = offByHorse.get(String(pp.horseId || '')) || offByNo.get(String(pp.startNumber || ''));
+        return {
+          ...pp,
+          officialRank: off ? Number(off.rank || 0) || null : pp.officialRank ?? null,
+        };
+      });
+      const predByHorse = new Map<string, Record<string, unknown>>();
+      const predByNo = new Map<string, Record<string, unknown>>();
+      mergedTop4.forEach((p) => {
+        predByHorse.set(String(p.horseId || ''), p);
+        predByNo.set(String(p.startNumber || ''), p);
+      });
+      const mergedOff: Array<Record<string, unknown>> = incomingOff.map((o) => {
+        const oo = o as Record<string, unknown>;
+        const pred = predByHorse.get(String(oo.horseId || '')) || predByNo.get(String(oo.startNumber || ''));
+        return {
+          ...oo,
+          appPredRank: pred ? Number(pred.rank || 0) || null : null,
+          appScore: pred ? Number(pred.score || 0) : null,
+        };
+      });
+      const top1Rank = mergedTop4[0]?.officialRank ?? null;
+      const top4Ids = new Set(mergedTop4.map((p) => String(p.horseId || '')));
+      const top4Nos = new Set(mergedTop4.map((p) => String(p.startNumber || '')));
+      const top3InTop4Count = Math.min(
+        3,
+        mergedOff
+          .filter((o) => Number(o.rank || 0) >= 1 && Number(o.rank || 0) <= 3)
+          .filter((o) => top4Ids.has(String(o.horseId || '')) || top4Nos.has(String(o.startNumber || ''))).length
+      );
+      return {
+        ...incoming,
+        top4Predictions: mergedTop4,
+        officialTop6: mergedOff,
+        top1WinHit: top1Rank === 1,
+        top1PlaceHit: top1Rank !== null && Number(top1Rank) >= 1 && Number(top1Rank) <= 3,
+        top3InTop4Count,
+        settingsSnapshot: existing.settingsSnapshot || incoming.settingsSnapshot,
+        createdAtMs: Number(existing.createdAtMs || incoming.createdAtMs || Date.now()),
+        updatedAtMs: Date.now(),
+      };
+    }
+    return {
+      ...incoming,
+      createdAtMs: Number(existing.createdAtMs || incoming.createdAtMs || Date.now()),
+      updatedAtMs: Date.now(),
+    };
+  };
+
+  app.get('/api/winning-coupons', (_req, res) => {
+    const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+    const effectiveMin = cutoffYmd > MIN_WINNING_COUPON_DATE ? cutoffYmd : MIN_WINNING_COUPON_DATE;
+    const coupons = Array.from(sharedWinningCoupons.values())
+      .filter((c) => typeof c?.dateStr === 'string' && (c.dateStr as string) >= effectiveMin)
+      .sort((a, b) => {
+        const da = String(a.dateStr || '');
+        const db = String(b.dateStr || '');
+        if (db !== da) return db.localeCompare(da);
+        return Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0);
+      });
+    res.json({ coupons, retentionDays: HISTORY_RETENTION_DAYS, minDate: effectiveMin });
+  });
+
+  app.post('/api/winning-coupons', async (req, res) => {
+    const incomingList: unknown[] = Array.isArray(req.body?.coupons)
+      ? req.body.coupons
+      : req.body?.coupon
+        ? [req.body.coupon]
+        : [];
+    if (incomingList.length === 0) {
+      res.status(400).json({ error: 'Geçerli tutan kupon verisi gönderilmedi.' });
+      return;
+    }
+    let changed = false;
+    incomingList.slice(0, 60).forEach((item) => {
+      const clean = sanitizeWinningCouponRecord(item);
+      if (!clean) return;
+      const cid = String(clean.couponId);
+      const prev = sharedWinningCoupons.get(cid);
+      if (!prev) {
+        sharedWinningCoupons.set(cid, clean);
+        changed = true;
+      } else {
+        const merged: Record<string, unknown> = {
+          ...prev,
+          legs: Array.isArray(clean.legs) && clean.legs.length === 6 ? clean.legs : prev.legs,
+          payoutTl: clean.payoutTl ?? prev.payoutTl,
+          payoutLabel: clean.payoutTl != null ? clean.payoutLabel : prev.payoutLabel,
+        };
+        if (
+          merged.payoutTl !== prev.payoutTl ||
+          merged.payoutLabel !== prev.payoutLabel
+        ) {
+          sharedWinningCoupons.set(cid, merged);
+          changed = true;
+        }
+      }
+    });
+    if (changed) {
+      await persistWinningCouponsToDisk();
+    }
+    const coupons = Array.from(sharedWinningCoupons.values()).sort((a, b) => {
+      const da = String(a.dateStr || '');
+      const db = String(b.dateStr || '');
+      if (db !== da) return db.localeCompare(da);
+      return Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0);
+    });
+    res.json({ success: true, coupons });
+  });
+
+  app.get('/api/history/predictions', (req, res) => {
+    const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+    const dateFilter = typeof req.query.dateStr === 'string' ? req.query.dateStr.trim() : '';
+    const records = Array.from(sharedPredictionHistory.values())
+      .filter((r) => {
+        const rd = typeof r.raceDate === 'string' ? r.raceDate : '';
+        if (!rd || rd < cutoffYmd) return false;
+        if (dateFilter && /^20\d{6}$/.test(dateFilter) && rd !== dateFilter) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const da = String(a.raceDate || '');
+        const db = String(b.raceDate || '');
+        if (db !== da) return db.localeCompare(da);
+        return Number(a.raceNumber || 0) - Number(b.raceNumber || 0);
+      });
+    res.json({ records, totalCount: records.length, retentionDays: HISTORY_RETENTION_DAYS });
+  });
+
+  app.post('/api/history/predictions', async (req, res) => {
+    const incomingList: unknown[] = Array.isArray(req.body?.records) ? req.body.records : [];
+    if (incomingList.length === 0) {
+      res.status(400).json({ error: 'Arşiv kaydı bulunamadı.' });
+      return;
+    }
+    const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+    let updatedCount = 0;
+    incomingList.slice(0, 200).forEach((item) => {
+      const clean = sanitizeArchivedRaceRecord(item);
+      if (!clean) return;
+      if (String(clean.raceDate) < cutoffYmd) return;
+      const aid = String(clean.archiveId);
+      const prev = sharedPredictionHistory.get(aid);
+      const merged = mergeServerArchiveRecords(prev, clean);
+      sharedPredictionHistory.set(aid, merged);
+      updatedCount += 1;
+    });
+    if (updatedCount > 0) {
+      await persistPredictionHistoryToDisk();
+    }
+    res.json({ success: true, updatedCount, totalCount: sharedPredictionHistory.size });
+  });
 
   const sanitizeSharedBotCacheKey = (raw: unknown): string => {
     if (typeof raw !== 'string') return '';
@@ -1510,11 +1975,18 @@ async function startServer() {
   };
 
   app.get('/api/ganyanbot/shared', (req, res) => {
+    const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
     const dateFilter = typeof req.query.dateStr === 'string' ? req.query.dateStr.trim() : '';
     const entries: Record<string, Record<string, unknown>> = {};
     sharedBotCache.forEach((val, key) => {
+      const entryDate =
+        typeof val.dateStr === 'string' && /^20\d{6}$/.test(val.dateStr)
+          ? val.dateStr
+          : /^20\d{6}/.test(key)
+            ? key.slice(0, 8)
+            : '';
+      if (entryDate && entryDate < cutoffYmd) return;
       if (dateFilter && /^20\d{6}$/.test(dateFilter)) {
-        const entryDate = typeof val.dateStr === 'string' ? val.dateStr : '';
         if (entryDate && entryDate !== dateFilter && !key.startsWith(`${dateFilter}_`)) return;
       }
       entries[key] = val;

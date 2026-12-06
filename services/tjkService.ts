@@ -1183,7 +1183,7 @@ export function sortHippodromesByRaceCount(
   });
 }
 
-function fastScoreHippodrome(
+export function fastScoreHippodrome(
   hippo: Hippodrome,
   settings: AlgorithmSettings,
   ingestMode: IngestMode

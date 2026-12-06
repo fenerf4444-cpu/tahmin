@@ -45,6 +45,7 @@ import {
   freezeOrLoadRaceSnapshot,
   listLockedHippodromes,
   loadBotLearningLedger,
+  loadGanyanBotHistoryCache,
   loadLastCalibrationReport,
   loadModelRegistry,
   loadModelVersions,
@@ -52,6 +53,7 @@ import {
   LockedHippodromeRecord,
   rollbackToModelVersion,
   saveBotLearningLedger,
+  saveGanyanBotHistoryCache,
   saveLastCalibrationReport,
   saveLockedHippodrome,
   saveSameDayBulletinSnapshot,
@@ -91,11 +93,19 @@ import {
   archiveLiveHippodromeBulletin,
   archiveSimulationResult,
   fetchAndArchiveLatestFinishedDay,
+  fetchServerPredictionHistory,
   loadAllLocalRaceArchives,
   loadAllLocalSimArchives,
   pushAllLocalArchivesToFirestore,
   subscribeUserArchives,
 } from './services/archiveService';
+import {
+  buildBotHistoricalContextLines,
+  buildHistoricalArchiveKnowledge,
+  deriveArchiveEmpiricalPriors,
+  getHorseArchiveAppearances,
+  mergeEmpiricalEntityPriors,
+} from './services/archiveLearningService';
 import {
   AlgorithmSettings,
   ArchivedRacePrediction,
@@ -273,10 +283,11 @@ function loadGanyanBotCache(): Record<string, GanyanBotCacheEntry> {
 }
 
 function persistGanyanBotCache(cache: Record<string, GanyanBotCacheEntry>): void {
+  void saveGanyanBotHistoryCache(cache).catch(() => {});
   try {
     const entries = Object.entries(cache)
       .sort((a, b) => (b[1]?.generatedAt || 0) - (a[1]?.generatedAt || 0))
-      .slice(0, 36);
+      .slice(0, 48);
     localStorage.setItem(GANYANBOT_CACHE_STORAGE, JSON.stringify(Object.fromEntries(entries)));
   } catch {
     // Ignore storage quota errors
@@ -657,6 +668,10 @@ const App: React.FC = () => {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [raceArchives, setRaceArchives] = useState<ArchivedRacePrediction[]>([]);
+  const raceArchivesRef = useRef<ArchivedRacePrediction[]>([]);
+  useEffect(() => {
+    raceArchivesRef.current = raceArchives;
+  }, [raceArchives]);
   const [archiveSyncing, setArchiveSyncing] = useState<boolean>(false);
   const [archiveStatusMsg, setArchiveStatusMsg] = useState<string>('');
   const [archiveLatestDate, setArchiveLatestDate] = useState<string | null>(null);
@@ -740,6 +755,18 @@ const App: React.FC = () => {
     botLearningLedgerRef.current = botLearningLedger;
   }, [botLearningLedger]);
 
+  const mergedEmpiricalPriors = useMemo(() => {
+    const targetCutoff = data?.dateStr || getDateString(0);
+    const archivePriors =
+      raceArchives.length > 0 ? deriveArchiveEmpiricalPriors(raceArchives, targetCutoff) : null;
+    return mergeEmpiricalEntityPriors(activeEmpiricalPriors, archivePriors);
+  }, [activeEmpiricalPriors, raceArchives, data?.dateStr]);
+
+  const historicalKnowledge = useMemo(
+    () => buildHistoricalArchiveKnowledge(raceArchives, ganyanBotCache),
+    [raceArchives, ganyanBotCache]
+  );
+
   const intelOverridesRef = useRef<{
     empiricalPriors?: EmpiricalEntityPriors;
     segmentTemperatures?: Record<string, number>;
@@ -749,13 +776,13 @@ const App: React.FC = () => {
   }>({});
   useEffect(() => {
     intelOverridesRef.current = {
-      empiricalPriors: activeEmpiricalPriors,
+      empiricalPriors: mergedEmpiricalPriors,
       segmentTemperatures: activeSegmentTemperatures,
       conditionalLogitWeights: activeConditionalLogitWeights,
       calibrationStatus: activeModelVersionId ? 'calibrated' : 'research_only',
       modelVersion: activeModelVersionId || 'v4.0',
     };
-  }, [activeEmpiricalPriors, activeSegmentTemperatures, activeConditionalLogitWeights, activeModelVersionId]);
+  }, [mergedEmpiricalPriors, activeSegmentTemperatures, activeConditionalLogitWeights, activeModelVersionId]);
 
   const dataRef = useRef<FullResponse | null>(data);
   useEffect(() => {
@@ -1504,19 +1531,41 @@ const App: React.FC = () => {
   const handleArchiveLatestFinishedDay = useCallback(
     async (excludeDateYmd?: string) => {
       setArchiveSyncing(true);
-      setArchiveStatusMsg('En son biten yarış bülteni ve resmi sonuçlar çekiliyor...');
+      setArchiveStatusMsg('Son biten yarış bültenleri, resmi sonuçlar ve 6/6 tutan kuponlar taranıyor...');
       try {
         const res = await fetchAndArchiveLatestFinishedDay(
           settingsRef.current,
           excludeDateYmd,
           firebaseUserRef.current?.uid,
-          (msg) => setArchiveStatusMsg(msg)
+          (msg) => setArchiveStatusMsg(msg),
+          ganyanBotCacheRef.current,
+          settingsRef.current.altiliUnitPrice ?? 1.25
         );
         setRaceArchives(res.allArchives);
+        if (res.discoveredWinningCoupons.length > 0) {
+          const hasNewWinner = res.discoveredWinningCoupons.some(
+            (c) => !knownWinningIdsRef.current.has(c.couponId)
+          );
+          res.discoveredWinningCoupons.forEach((c) => knownWinningIdsRef.current.add(c.couponId));
+          setWinningCoupons((prev) =>
+            mergeWinningCouponLists(res.discoveredWinningCoupons, prev)
+          );
+          if (hasNewWinner) setIsWinningBannerClosed(false);
+        }
+        if (res.evaluatedHippos.length > 0 && Object.keys(ganyanBotCacheRef.current).length > 0) {
+          runBotLearningCheck(res.evaluatedHippos, ganyanBotCacheRef.current, false);
+        }
         if (res.archivedDate) {
           setArchiveLatestDate(res.archivedDate);
+          const datesLabel = res.scannedDates
+            .map((d) => `${d.slice(6, 8)}.${d.slice(4, 6)}.${d.slice(0, 4)}`)
+            .join(', ');
+          const winSuffix =
+            res.discoveredWinningCoupons.length > 0
+              ? ` · ${res.discoveredWinningCoupons.length} adet 6/6 tutan kupon kaydedildi!`
+              : '';
           setArchiveStatusMsg(
-            `${res.archivedDate.slice(6, 8)}.${res.archivedDate.slice(4, 6)}.${res.archivedDate.slice(0, 4)} bülteninden ${res.newRecordsCount} koşu tahmin + sonuç olarak arşivlendi.`
+            `${datesLabel} bültenlerinden ${res.newRecordsCount} koşu tahmin + sonuç olarak arşivlendi${winSuffix}`
           );
         } else {
           setArchiveStatusMsg('Son 7 günde tamamlanmış ek bülten bulunamadı.');
@@ -1527,10 +1576,10 @@ const App: React.FC = () => {
         setArchiveSyncing(false);
       }
     },
-    [handleCloudError]
+    [handleCloudError, runBotLearningCheck]
   );
 
-  // Boot local IndexedDB archives & Firebase Auth cloud sync
+  // Boot local IndexedDB archives (365-day IDB + shared server history + 1-year Bot cache) & Firebase Auth cloud sync
   useEffect(() => {
     let active = true;
     loadAllLocalRaceArchives()
@@ -1539,6 +1588,22 @@ const App: React.FC = () => {
         setRaceArchives(rows);
         const pastRow = rows.find((r) => r.isYesterdayOrPast);
         if (pastRow) setArchiveLatestDate(pastRow.raceDate);
+      })
+      .catch(() => {});
+
+    fetchServerPredictionHistory()
+      .then((mergedRows) => {
+        if (!active || mergedRows.length === 0) return;
+        setRaceArchives(mergedRows);
+        const pastRow = mergedRows.find((r) => r.isYesterdayOrPast);
+        if (pastRow) setArchiveLatestDate(pastRow.raceDate);
+      })
+      .catch(() => {});
+
+    loadGanyanBotHistoryCache()
+      .then((idbBotCache) => {
+        if (!active || Object.keys(idbBotCache).length === 0) return;
+        setGanyanBotCache((prev) => mergeGanyanBotCaches(idbBotCache, prev));
       })
       .catch(() => {});
 
@@ -1886,10 +1951,9 @@ const App: React.FC = () => {
     });
   }, []);
 
-  // Subscribe to shared run-once GanyanBot analyses across all users (server store + Firestore)
+  // Subscribe to shared run-once GanyanBot analyses across all users (365-day server store + Firestore)
   useEffect(() => {
-    const activeDateStr = data?.dateStr || loadedDateKey;
-    return subscribeSharedGanyanBotAnalyses(activeDateStr, (sharedEntries) => {
+    return subscribeSharedGanyanBotAnalyses(undefined, (sharedEntries) => {
       if (!sharedEntries || Object.keys(sharedEntries).length === 0) return;
       setGanyanBotCache((prev) => {
         const merged = mergeGanyanBotCaches(sharedEntries, prev);
@@ -1897,7 +1961,7 @@ const App: React.FC = () => {
         return merged;
       });
     });
-  }, [data?.dateStr, loadedDateKey]);
+  }, []);
 
   // Persist same-day bulletin in IndexedDB so finished races/predictions stay intact until Turkey midnight
   useEffect(() => {
@@ -1990,8 +2054,8 @@ const App: React.FC = () => {
 
       autoResultsPollingRef.current = true;
       try {
-        // Prioritize active hippodrome + up to 2 other eligible hippodromes per cycle
-        for (const hippo of candidates.slice(0, 3)) {
+        // Prioritize active hippodrome + up to 4 other eligible hippodromes per cycle
+        for (const hippo of candidates.slice(0, 5)) {
           const updatedHippo = await fetchOfficialResultsForHippodrome(hippo).catch(() => null);
           if (updatedHippo) {
             mergeUpdatedHippodromeResults(updatedHippo);
@@ -3022,6 +3086,12 @@ const App: React.FC = () => {
         if (personalGeminiKey) {
           botHeaders['X-Gemini-Api-Key'] = personalGeminiKey;
         }
+        const historicalContext = buildBotHistoricalContextLines(
+          latestHippo,
+          outRaces,
+          raceArchivesRef.current,
+          ganyanBotCacheRef.current
+        );
         const response = await fetch('/api/ganyanbot/analyze', {
           method: 'POST',
           headers: botHeaders,
@@ -3034,6 +3104,7 @@ const App: React.FC = () => {
             dateStr: latestHippo.date,
             windowLabel: mode === 'altili' ? windowLabel : undefined,
             analysisConfig: activeBotConfigSnapshot,
+            historicalContext,
             races: outRaces.map((r) => serializeRaceForBot(r, latestHippo)),
           }),
         });
@@ -4009,6 +4080,9 @@ const App: React.FC = () => {
           >
             <WinningCouponsTabPanel
               winningCoupons={winningCoupons}
+              onScanHistoryForWinners={() => handleArchiveLatestFinishedDay(data.dateStr)}
+              scanningHistory={archiveSyncing}
+              historyStatusMsg={archiveStatusMsg}
               onOpenAltiliTab={() => {
                 setHasChosenHippodrome(true);
                 setActiveTab('altili');
@@ -4194,6 +4268,7 @@ const App: React.FC = () => {
             onSignInGoogle={handleSignInGoogle}
             onSignOutGoogle={handleSignOutGoogle}
             winningCoupons={winningCoupons}
+            ganyanBotCache={ganyanBotCache}
             requestedSubTab={resultsSubTabReq.tab}
             requestedSubTabNonce={resultsSubTabReq.nonce}
           />
@@ -4562,13 +4637,23 @@ const App: React.FC = () => {
       )}
 
       {/* Horse Detail & History Modal */}
-      {isModalOpen && modalRace && (
+      {isModalOpen && modalRace && (() => {
+        const modalHorseObj = modalRace.horses.find((h) => h.id === selectedHorseId) || null;
+        const modalArchiveAppearances = modalHorseObj
+          ? getHorseArchiveAppearances(
+              modalHorseObj,
+              historicalKnowledge,
+              currentHippodrome?.date
+            )
+          : [];
+        return (
         <HorseDetailModal
-          horse={modalRace.horses.find((h) => h.id === selectedHorseId) || null}
+          horse={modalHorseObj}
           race={modalRace}
           history={selectedHorseHistory}
           surfaceStats={selectedHorseStats}
           gallops={selectedHorseGallops}
+          archiveAppearances={modalArchiveAppearances}
           loading={modalLoading}
           isStarred={Boolean(
             selectedHorseId &&
@@ -4613,7 +4698,8 @@ const App: React.FC = () => {
           }}
           onClose={() => setIsModalOpen(false)}
         />
-      )}
+        );
+      })()}
 
       {/* Full-Screen 3D Broadcast Simulation */}
       {isSimOpen && currentRace && (
