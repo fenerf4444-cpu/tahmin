@@ -777,6 +777,42 @@ const App: React.FC = () => {
     hasChosenHippodromeRef.current = hasChosenHippodrome;
   }, [hasChosenHippodrome]);
 
+  const stickyCityScrollRef = useRef<HTMLDivElement | null>(null);
+  const stickyRaceScrollRef = useRef<HTMLDivElement | null>(null);
+  const bulletinContentRef = useRef<HTMLElement | null>(null);
+
+  const scrollBulletinIntoViewIfNeeded = useCallback(() => {
+    const mainEl = bulletinContentRef.current;
+    if (!mainEl) return;
+    const rect = mainEl.getBoundingClientRect();
+    if (rect.top < 60) {
+      window.scrollTo({
+        top: Math.max(0, window.scrollY + rect.top - 72),
+        behavior: 'smooth',
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'program') return;
+    const centerActiveButton = (container: HTMLDivElement | null) => {
+      if (!container) return;
+      const activeEl = container.querySelector<HTMLElement>('[data-sticky-active="true"]');
+      if (!activeEl) return;
+      const targetLeft =
+        activeEl.offsetLeft - container.clientWidth / 2 + activeEl.clientWidth / 2;
+      container.scrollTo({
+        left: Math.max(0, targetLeft),
+        behavior: 'smooth',
+      });
+    };
+    const raf = window.requestAnimationFrame(() => {
+      centerActiveButton(stickyCityScrollRef.current);
+      centerActiveButton(stickyRaceScrollRef.current);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeTab, selectedHippodromeIndex, selectedRaceIndex]);
+
   useEffect(() => {
     if (!loading) {
       setSlowBootHint(false);
@@ -3554,11 +3590,21 @@ const App: React.FC = () => {
           </div>
 
           {/* ROW 2: Primary Mode Tabs + Compact Hippodrome Strip */}
-          <div className="pt-1.5 sm:pt-2 border-t border-slate-300/60 space-y-1.5 sm:space-y-2">
+          <div
+            className={
+              activeTab === 'program'
+                ? 'hidden md:block pt-2 border-t border-slate-300/60'
+                : 'pt-1.5 sm:pt-2 border-t border-slate-300/60 space-y-1.5 sm:space-y-2'
+            }
+          >
             <div className="hidden md:flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <MapPin className="w-3.5 h-3.5 text-rose-600" strokeWidth={2.2} />
-                <span>Aktif Hipodromlar ({orderedHippodromeEntries.length})</span>
+                <span>
+                  {activeTab === 'program'
+                    ? `Bülten · ${orderedHippodromeEntries.length} Hipodrom`
+                    : `Aktif Hipodromlar (${orderedHippodromeEntries.length})`}
+                </span>
               </div>
 
               {/* Primary Mode Tabs */}
@@ -3612,14 +3658,14 @@ const App: React.FC = () => {
               </nav>
             </div>
 
-            {/* Mobile horizontal hippodrome selector */}
+            {/* Mobile horizontal hippodrome selector (hidden in Program where sticky bar renders it) */}
+            {activeTab !== 'program' && (
             <div className="flex md:hidden items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
               {orderedHippodromeEntries.map(({ hippo: h, idx }) => {
                 const activeHippo =
                   hasChosenHippodrome &&
                   selectedHippodromeIndex === idx &&
                   (activeTab === 'dashboard' ||
-                    activeTab === 'program' ||
                     activeTab === 'altili' ||
                     activeTab === 'ganyanbot' ||
                     activeTab === 'results');
@@ -3630,7 +3676,7 @@ const App: React.FC = () => {
                   <button
                     key={`mob-${h.key}-${idx}`}
                     type="button"
-                    onClick={() => handleSelectHippodromeEntry(idx, activeTab === 'program')}
+                    onClick={() => handleSelectHippodromeEntry(idx, false)}
                     className={`min-h-[30px] px-2.5 py-0.5 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 ${
                       activeHippo ? 'neu-btn-active' : 'neu-btn text-slate-700'
                     }`}
@@ -3663,15 +3709,16 @@ const App: React.FC = () => {
                 );
               })}
             </div>
+            )}
 
-            {/* Desktop symmetrical uniform grid for hippodromes */}
+            {/* Desktop symmetrical uniform grid for hippodromes (hidden in Program where sticky bar renders it) */}
+            {activeTab !== 'program' && (
             <div className="hidden md:grid grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-1.5">
               {orderedHippodromeEntries.map(({ hippo: h, idx, domestic }) => {
                 const activeHippo =
                   hasChosenHippodrome &&
                   selectedHippodromeIndex === idx &&
                   (activeTab === 'dashboard' ||
-                    activeTab === 'program' ||
                     activeTab === 'altili' ||
                     activeTab === 'ganyanbot' ||
                     activeTab === 'results');
@@ -3682,7 +3729,7 @@ const App: React.FC = () => {
                   <button
                     key={`desk-${h.key}-${idx}`}
                     type="button"
-                    onClick={() => handleSelectHippodromeEntry(idx, activeTab === 'program')}
+                    onClick={() => handleSelectHippodromeEntry(idx, false)}
                     title={h.name}
                     className={`w-full min-h-[34px] px-2.5 py-1 rounded-xl text-xs font-bold transition-all flex items-center justify-between gap-1.5 min-w-0 ${
                       activeHippo ? 'neu-btn-active' : 'neu-btn text-slate-700 hover:text-slate-900'
@@ -3725,10 +3772,12 @@ const App: React.FC = () => {
                 );
               })}
             </div>
+            )}
           </div>
 
-          {/* ROW 3: Active Hippodrome's Races Strip (Symmetrical Desktop Race Selector) */}
-          {hasChosenHippodrome &&
+          {/* ROW 3: Active Hippodrome's Races Strip (Symmetrical Desktop Race Selector, non-Program tabs) */}
+          {activeTab !== 'program' &&
+            hasChosenHippodrome &&
             currentHippodrome &&
             currentHippodrome.races.length > 0 &&
             activeTab !== 'game' && (
@@ -3784,7 +3833,130 @@ const App: React.FC = () => {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-2 sm:px-6 py-2 sm:py-5 space-y-2.5 sm:space-y-5">
+      {/* Pinned Top Sticky Cities & Thin Races Bar in Bulletin (Program) */}
+      {activeTab === 'program' && currentHippodrome && (
+        <div
+          aria-label="Bülten Şehir ve Koşu Seçici"
+          className="sticky top-0 z-40 mt-1.5 px-2 sm:px-6 py-1 bg-[#e7ecf3]/95 backdrop-blur-md border-y border-slate-300/75 shadow-sm"
+        >
+          <div className="max-w-7xl mx-auto space-y-1">
+            {/* Row 1: Cities (Hipodromlar) */}
+            <div
+              ref={stickyCityScrollRef}
+              className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5"
+            >
+              {orderedHippodromeEntries.map(({ hippo: h, idx, domestic }) => {
+                const isActiveCity = selectedHippodromeIndex === idx;
+                const isHippoLocked = Boolean(lockedHipposMap[`${h.date}_${h.key}`]);
+                const hippoWeatherVis = h.weather ? resolveWeatherVisual(h.weather) : null;
+                const shortCity = h.name.replace(/\s+Hipodromu$/i, '').trim() || h.name;
+                return (
+                  <button
+                    key={`sticky-city-${h.key}-${idx}`}
+                    type="button"
+                    data-sticky-active={isActiveCity ? 'true' : undefined}
+                    onClick={() => {
+                      handleSelectHippodromeEntry(idx, true);
+                      scrollBulletinIntoViewIfNeeded();
+                    }}
+                    className={`h-[26px] px-2 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 ${
+                      isActiveCity ? 'neu-btn-active' : 'neu-btn text-slate-700 hover:text-slate-900'
+                    }`}
+                    title={h.name}
+                  >
+                    <MapPin
+                      className={`w-2.5 h-2.5 shrink-0 ${
+                        isActiveCity
+                          ? 'text-rose-300'
+                          : domestic
+                            ? 'text-rose-600'
+                            : 'text-slate-400'
+                      }`}
+                      strokeWidth={2.2}
+                    />
+                    <span>{shortCity}</span>
+                    {isHippoLocked && (
+                      <Lock
+                        className={`w-2.5 h-2.5 shrink-0 ${
+                          isActiveCity ? 'text-emerald-300' : 'text-emerald-600'
+                        }`}
+                        strokeWidth={2.3}
+                      />
+                    )}
+                    {hippoWeatherVis && (
+                      <hippoWeatherVis.Icon
+                        className={`w-2.5 h-2.5 shrink-0 ${
+                          isActiveCity ? 'text-amber-300' : hippoWeatherVis.colorClass
+                        }`}
+                        strokeWidth={2.1}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Row 2: Races (Koşular) - Slim Compact Row */}
+            {currentHippodrome.races.length > 0 && (
+              <div
+                ref={stickyRaceScrollRef}
+                className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1 border-t border-slate-300/55"
+              >
+                {currentHippodrome.races.map((race, rIdx) => {
+                  const isActiveRace = selectedRaceIndex === rIdx;
+                  const isOfficial = Boolean(
+                    race.hasOfficialResults || race.horses.some((h) => Boolean(h.officialResult))
+                  );
+                  const isSim = Boolean(
+                    simResultsMap[`${currentHippodrome.date}_${currentHippodrome.key}_${race.number}`]
+                  );
+                  return (
+                    <button
+                      key={`sticky-race-${race.code || race.number}-${rIdx}`}
+                      type="button"
+                      data-sticky-active={isActiveRace ? 'true' : undefined}
+                      onClick={() => {
+                        setSelectedRaceIndex(rIdx);
+                        scrollBulletinIntoViewIfNeeded();
+                      }}
+                      title={`${race.number}. Koşu · ${race.time} (${race.distance} ${race.surfaceLabel})`}
+                      className={`h-[24px] px-2 rounded-md font-mono text-[10.5px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 tabular-nums leading-none ${
+                        isActiveRace
+                          ? 'neu-btn-accent'
+                          : 'neu-btn text-slate-700 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>
+                        {race.number}.K · {race.time}
+                      </span>
+                      {isOfficial ? (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isActiveRace ? 'bg-emerald-300' : 'bg-emerald-600'
+                          }`}
+                          aria-label="Resmi sonuç var"
+                        />
+                      ) : isSim ? (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isActiveRace ? 'bg-amber-300' : 'bg-amber-500'
+                          }`}
+                          aria-label="Simüle edildi"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <main
+        ref={bulletinContentRef}
+        className="max-w-7xl mx-auto px-2 sm:px-6 py-2 sm:py-5 space-y-2.5 sm:space-y-5"
+      >
         {/* Non-blocking Background Sync Strip */}
         <AnimatePresence>
           {bgSyncStatus.active && (
@@ -4186,41 +4358,8 @@ const App: React.FC = () => {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4, transition: { duration: 0.12 } }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="space-y-3.5 sm:space-y-5"
+            className="space-y-3 sm:space-y-4"
           >
-            {/* Sticky 1-Row Mobile Race Selector + Desktop Header */}
-            <div className="md:hidden sticky top-0 z-30 -mx-2 px-2 py-1 bg-[#e7ecf3]/95 backdrop-blur-sm border-b border-slate-300/70 flex items-center gap-1 overflow-x-auto no-scrollbar snap-x">
-              {currentHippodrome.races.map((race, rIdx) => {
-                const isOfficial = Boolean(
-                  race.hasOfficialResults || race.horses.some((h) => Boolean(h.officialResult))
-                );
-                return (
-                  <button
-                    key={`${race.code || race.number}-${rIdx}`}
-                    type="button"
-                    onClick={() => setSelectedRaceIndex(rIdx)}
-                    className={`min-h-[36px] px-2.5 rounded-xl font-mono text-[11px] font-bold transition-all whitespace-nowrap shrink-0 snap-start inline-flex items-center gap-1 tabular-nums ${
-                      selectedRaceIndex === rIdx
-                        ? 'neu-btn-accent'
-                        : 'neu-btn text-slate-700'
-                    }`}
-                  >
-                    <span>
-                      {race.number}.K · {race.time}
-                    </span>
-                    {isOfficial && (
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          selectedRaceIndex === rIdx ? 'bg-emerald-300' : 'bg-emerald-600'
-                        }`}
-                        aria-label="Resmi sonuç var"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
               <div className="hidden md:flex items-center gap-2 text-xs text-slate-600">
                 <span className="font-display text-sm font-extrabold text-slate-900">
