@@ -22,7 +22,19 @@ import {
 } from 'lucide-react';
 import { buildHippodromeDashboard } from '../services/couponEngine';
 import { LockedHippodromeRecord } from '../services/localDb';
-import { AltiliTemplate, Hippodrome, Horse, WinningCouponRecord } from '../types';
+import {
+  applyScratchOnlyReplacements,
+  buildAltiliTemplateLockKey,
+  computeAltiliWindowTiming,
+  hydrateLockedTemplatesForHippodrome,
+} from '../services/templateLockService';
+import {
+  AltiliTemplate,
+  Hippodrome,
+  Horse,
+  LockedAltiliTemplateRecord,
+  WinningCouponRecord,
+} from '../types';
 import SocialCouponShareModal, {
   formatTlCurrency,
   ShareableCouponData,
@@ -39,6 +51,7 @@ interface DashboardPanelProps {
   lastCalibratedAt: number | null;
   isGlobalCalibrated?: boolean;
   lockedRecord?: LockedHippodromeRecord | null;
+  lockedAltiliTemplatesMap?: Record<string, LockedAltiliTemplateRecord>;
   onRequestCalibrateAndLock?: () => void;
   onSelectHippodromeEntry: (hippoIdx: number) => void;
   onOpenHippodromePicker: () => void;
@@ -84,6 +97,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
   lastCalibratedAt,
   isGlobalCalibrated = false,
   lockedRecord = null,
+  lockedAltiliTemplatesMap = {},
   onRequestCalibrateAndLock,
   onSelectHippodromeEntry,
   onOpenHippodromePicker,
@@ -132,6 +146,41 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
     () => (currentHippodrome ? buildHippodromeDashboard(currentHippodrome, altiliWindow) : null),
     [currentHippodrome, altiliWindow]
   );
+
+  const {
+    effectiveTemplates,
+    activeTemplateLock,
+    windowTiming,
+  } = useMemo(() => {
+    if (!currentHippodrome || !dashboard) {
+      return {
+        effectiveTemplates: [] as AltiliTemplate[],
+        activeTemplateLock: null as LockedAltiliTemplateRecord | null,
+        windowTiming: null,
+      };
+    }
+    const effectiveWin: 'first' | 'second' = dashboard.hasDualAltili ? altiliWindow : 'first';
+    const timing = computeAltiliWindowTiming(currentHippodrome, effectiveWin);
+    const lockKey = buildAltiliTemplateLockKey(
+      currentHippodrome.date,
+      currentHippodrome.key,
+      effectiveWin
+    );
+    const rawLock = lockedAltiliTemplatesMap[lockKey] || null;
+    if (!rawLock) {
+      return {
+        effectiveTemplates: dashboard.templates,
+        activeTemplateLock: null,
+        windowTiming: timing,
+      };
+    }
+    const resolved = applyScratchOnlyReplacements(rawLock, currentHippodrome).record;
+    return {
+      effectiveTemplates: hydrateLockedTemplatesForHippodrome(currentHippodrome, resolved),
+      activeTemplateLock: resolved,
+      windowTiming: timing,
+    };
+  }, [currentHippodrome, dashboard, altiliWindow, lockedAltiliTemplatesMap]);
 
   const finishedRacesCount = useMemo(
     () =>
@@ -872,6 +921,33 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
             <h2 className="font-display text-sm sm:text-lg font-extrabold text-slate-900">
               {dashboard.altiliWindowLabel} · 3 Farklı Şablon
             </h2>
+            {activeTemplateLock ? (
+              <span
+                title="Altılı başlamadan 4 saat önce mevcut verilerle sabitlendi. Yalnızca şablondaki at koşudan çıkarsa tek yedek at ile güncellenir."
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600/15 text-emerald-900 border border-emerald-600/30 text-[10.5px] font-extrabold"
+              >
+                <Lock className="w-3 h-3 text-emerald-700 shrink-0" />
+                <span>
+                  4s Sabitlendi
+                  {(activeTemplateLock.scratchSwaps?.length || 0) > 0
+                    ? ` · ${activeTemplateLock.scratchSwaps!.length} Çıkan Yedeği`
+                    : ''}
+                </span>
+              </span>
+            ) : windowTiming && !windowTiming.isWithinFourHours && windowTiming.minutesUntilLock !== null && windowTiming.minutesUntilLock > 0 ? (
+              <span
+                title="Altılı başlangıcına 4 saat kalana kadar canlı verilerle güncellenir, 4 saat kala otomatik sabitlenir."
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-200/80 text-slate-700 text-[10.5px] font-bold"
+              >
+                <span>
+                  Canlı Güncel ·{' '}
+                  {windowTiming.minutesUntilLock >= 60
+                    ? `${Math.floor(windowTiming.minutesUntilLock / 60)}s ${windowTiming.minutesUntilLock % 60}dk`
+                    : `${windowTiming.minutesUntilLock}dk`}{' '}
+                  sonra sabitlenir
+                </span>
+              </span>
+            ) : null}
             {currentHippodrome?.altiliPayouts?.[altiliWindow] && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-900 border border-amber-500/40 font-mono text-[11px] font-extrabold tabular-nums">
                 <Trophy className="w-3 h-3 text-amber-700 shrink-0" />
@@ -933,7 +1009,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
 
         {/* Mobile Single-Template Switcher (Ekonomik | Geniş | Sürpriz) so 1 full coupon fits on screen */}
         <div className="grid grid-cols-3 gap-1 p-1 neu-inset-sm rounded-xl lg:hidden">
-          {dashboard.templates.map((tpl) => {
+          {effectiveTemplates.map((tpl) => {
             const isSel = mobileTemplateId === tpl.id;
             const shortLabel =
               tpl.id === 'ekonomik' ? 'Ekonomik' : tpl.id === 'genis' ? 'Geniş' : 'Sürpriz';
@@ -953,7 +1029,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4">
-          {dashboard.templates.map((tpl, tplIdx) => {
+          {effectiveTemplates.map((tpl, tplIdx) => {
             const accentBar =
               tpl.id === 'ekonomik'
                 ? 'bg-emerald-950 text-white'

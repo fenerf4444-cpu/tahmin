@@ -61,6 +61,9 @@ interface AlgorithmSettingsPanelProps {
   publishedCalibAt?: number | null;
   publishStatusMsg?: string | null;
   onPublishGlobalCalibration?: (next?: AlgorithmSettings) => Promise<boolean> | void;
+  calibrationLocked?: boolean;
+  calibrationLockedAt?: number | null;
+  onToggleCalibrationLock?: (locked: boolean) => Promise<void> | void;
 }
 
 interface PresetOption {
@@ -266,6 +269,9 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
   publishedCalibAt = null,
   publishStatusMsg = null,
   onPublishGlobalCalibration,
+  calibrationLocked = false,
+  calibrationLockedAt = null,
+  onToggleCalibrationLock,
 }) => {
   const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'admin'>('general');
   const [adminSubTab, setAdminSubTab] = useState<'scoring' | 'calibration'>('scoring');
@@ -955,22 +961,36 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     <div className="neu-inset-sm rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        {hasAnyLocked ? (
+                        {hasAnyLocked || calibrationLocked ? (
                           <Lock className="w-4 h-4 text-emerald-700 shrink-0" strokeWidth={2.3} />
                         ) : (
                           <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" strokeWidth={2.2} />
                         )}
                         <div className="min-w-0">
-                          <div className="text-[10.5px] font-semibold text-slate-500">Bülten Kilidi</div>
+                          <div className="text-[10.5px] font-semibold text-slate-500">
+                            Kalibrasyon &amp; Bülten Kilidi
+                          </div>
                           <div className="text-xs font-extrabold text-slate-900 truncate">
-                            {isAllLocked
-                              ? `Tüm Bültenler Sabit (${lockedCount}/${totalHippodromes})`
-                              : hasAnyLocked
-                                ? `Kısmi Kilit (${lockedCount}/${totalHippodromes})`
-                                : 'Serbest (Anlık Güncellenir)'}
+                            {calibrationLocked
+                              ? `Kalibrasyon Kilitli · Sabit (${lockedCount}/${totalHippodromes})`
+                              : isAllLocked
+                                ? `Tüm Bültenler Sabit (${lockedCount}/${totalHippodromes})`
+                                : hasAnyLocked
+                                  ? `Kısmi Kilit (${lockedCount}/${totalHippodromes})`
+                                  : 'Serbest (Anlık Güncellenir)'}
                           </div>
                         </div>
                       </div>
+                      {onToggleCalibrationLock && (
+                        <button
+                          type="button"
+                          disabled={calibrationRunning}
+                          onClick={() => void onToggleCalibrationLock(!calibrationLocked)}
+                          className="neu-btn px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold text-slate-700 hover:text-rose-700 shrink-0"
+                        >
+                          {calibrationLocked ? 'Kilidi Aç' : 'Kilitle'}
+                        </button>
+                      )}
                     </div>
 
                     <div className="neu-inset-sm rounded-xl px-3.5 py-2.5">
@@ -1007,6 +1027,8 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
                 <CalibrationChangesCard
                   report={calibrationReport}
                   isGloballyLocked={hasAnyLocked}
+                  calibrationLocked={calibrationLocked}
+                  lockedAtMs={calibrationLockedAt}
                   compact
                 />
               )}
@@ -1031,11 +1053,34 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
                   publishedCalibAt={publishedCalibAt}
                   publishStatusMsg={publishStatusMsg}
                   onPublishGlobalCalibration={onPublishGlobalCalibration}
+                  calibrationLocked={calibrationLocked}
+                  calibrationLockedAt={calibrationLockedAt}
+                  onToggleCalibrationLock={onToggleCalibrationLock}
                 />
               )}
             </div>
           ) : (
             <div className="space-y-4 sm:space-y-6">
+              {calibrationLocked && (
+                <div className="neu-inset rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs border border-emerald-600/30">
+                  <div className="flex items-center gap-2 text-emerald-900 font-bold">
+                    <Lock className="w-4 h-4 text-emerald-700 shrink-0" strokeWidth={2.3} />
+                    <span>
+                      Kalibrasyon kilitli — yeni bir kalibrasyon yapılana kadar bu ağırlık ve koşu görme değerleri sabit korunur.
+                    </span>
+                  </div>
+                  {onToggleCalibrationLock && (
+                    <button
+                      type="button"
+                      onClick={() => void onToggleCalibrationLock(false)}
+                      className="neu-btn px-3 py-1.5 rounded-lg text-[11px] font-extrabold text-amber-800 hover:text-rose-700 inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      <span>Düzenlemek İçin Kilidi Aç</span>
+                    </button>
+                  )}
+                </div>
+              )}
               {(publishStatusMsg || publishedCalibAt) && (
                 <div className="neu-inset-sm rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-emerald-800">

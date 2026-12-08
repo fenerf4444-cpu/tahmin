@@ -55,6 +55,7 @@ const PUBLISHED_CALIBRATION_PATH = path.resolve(__dirname, '.ganyanradar_publish
 const SHARED_GANYANBOT_PATH = path.resolve(__dirname, '.ganyanradar_shared_ganyanbot.json');
 const SHARED_WINNING_COUPONS_PATH = path.resolve(__dirname, '.ganyanradar_winning_coupons.json');
 const SHARED_PREDICTION_HISTORY_PATH = path.resolve(__dirname, '.ganyanradar_prediction_history.json');
+const SHARED_LOCKED_TEMPLATES_PATH = path.resolve(__dirname, '.ganyanradar_locked_templates.json');
 const HISTORY_RETENTION_DAYS = 365;
 const MIN_WINNING_COUPON_DATE = '20261204';
 
@@ -373,8 +374,17 @@ function sanitizePublishedCalibrationPayload(raw: unknown): Record<string, unkno
     };
   }
 
+  const isLocked = body.calibrationLocked === false ? false : true;
+  const lockedAtMs = isLocked
+    ? (typeof body.lockedAtMs === 'number' && Number.isFinite(body.lockedAtMs) && body.lockedAtMs > 0
+        ? body.lockedAtMs
+        : Date.now())
+    : null;
+
   return {
     publishedAt: Date.now(),
+    calibrationLocked: isLocked,
+    lockedAtMs,
     settings: sanitizedSettings,
     modelVersionId:
       typeof body.modelVersionId === 'string' && body.modelVersionId.length <= 64
@@ -602,12 +612,22 @@ interface CompactRunnerInput {
   agfRank: number;
   runningStyle: string;
   modelScore: number;
+  safGucScore: number;
+  fundamentalRank: number;
+  reconciliationTag: string;
   winProbPct: number;
   top3ProbPct: number;
   surpriseIndex: number;
   surpriseSignals: string[];
   layoffVerdict: string;
   postMonthState: string;
+  calendarTag: string;
+  calendarSummary: string;
+  starts30d: number;
+  starts60d: number;
+  fieldEdgeSummary: string;
+  safGucGapVsNext: number;
+  h2hSummary: string;
   formTrend: string;
   hippoBench: string;
   jockeyInGallops: boolean;
@@ -759,6 +779,9 @@ function validateAndSanitizePayload(body: unknown): GanyanBotRequestBody | null 
         agfRank: sanitizeNum(hh.agfRank),
         runningStyle: sanitizeShortText(hh.runningStyle, 24),
         modelScore: sanitizeNum(hh.modelScore),
+        safGucScore: sanitizeNum(hh.safGucScore),
+        fundamentalRank: sanitizeNum(hh.fundamentalRank),
+        reconciliationTag: sanitizeShortText(hh.reconciliationTag, 32),
         winProbPct: sanitizeNum(hh.winProbPct),
         top3ProbPct: sanitizeNum(hh.top3ProbPct),
         surpriseIndex: sanitizeNum(hh.surpriseIndex),
@@ -767,6 +790,13 @@ function validateAndSanitizePayload(body: unknown): GanyanBotRequestBody | null 
           : [],
         layoffVerdict: sanitizeShortText(hh.layoffVerdict, 40),
         postMonthState: sanitizeShortText(hh.postMonthState, 60),
+        calendarTag: sanitizeShortText(hh.calendarTag, 40),
+        calendarSummary: sanitizeShortText(hh.calendarSummary, 140),
+        starts30d: sanitizeNum(hh.starts30d),
+        starts60d: sanitizeNum(hh.starts60d),
+        fieldEdgeSummary: sanitizeShortText(hh.fieldEdgeSummary, 140),
+        safGucGapVsNext: sanitizeNum(hh.safGucGapVsNext),
+        h2hSummary: sanitizeShortText(hh.h2hSummary, 40),
         formTrend: sanitizeShortText(hh.formTrend, 40),
         hippoBench: sanitizeShortText(hh.hippoBench, 100),
         jockeyInGallops: Boolean(hh.jockeyInGallops),
@@ -812,7 +842,7 @@ function buildAltiliPrompt(payload: GanyanBotRequestBody): string {
       const runnerLines = r.runners
         .map(
           (h) =>
-            `  - #${h.startNumber} ${h.name} | Jokey:${h.jockey}${h.jockeyInGallops ? '(İdmanJokey!)' : ''} | Ant:${h.trainer} | Kilo:${h.weight}${h.apprenticeAllowance ? `(-${h.apprenticeAllowance})` : ''} | HP:${h.handicap}${h.hpPerKg > 0 ? `(${h.hpPerKg.toFixed(2)}/kg)` : ''} | SON20:${h.son20} | KGS:${h.daysSinceLastRace}g | Son6:${h.lastSix || '-'} | Stil:${h.runningStyle} | AGF1:%${h.agfPct.toFixed(1)} AGF2:%${h.agf2Pct.toFixed(1)} (Sıra:${h.agfRank || '-'}) | Model:${h.modelScore}p (%${h.winProbPct.toFixed(1)} kaz.) | Ara:${h.postMonthState || h.layoffVerdict}${h.formTrend ? ` | Trend:${h.formTrend}` : ''}${h.hippoBench ? ` | HipOrt:${h.hippoBench}` : ''}${h.gallopSummary ? ` | İdman:${h.gallopSummary}` : ''}${h.pastRacesSummary ? ` | Geçmiş:${h.pastRacesSummary}` : ''}${h.surpriseSignals.length ? ` | SürprizSinyal:[${h.surpriseSignals.join('; ')}]` : ''}`
+            `  - #${h.startNumber} ${h.name} | Jokey:${h.jockey}${h.jockeyInGallops ? '(İdmanJokey!)' : ''} | Ant:${h.trainer} | Kilo:${h.weight}${h.apprenticeAllowance ? `(-${h.apprenticeAllowance})` : ''} | HP:${h.handicap}${h.hpPerKg > 0 ? `(${h.hpPerKg.toFixed(2)}/kg)` : ''} | SON20:${h.son20} | KGS:${h.daysSinceLastRace}g | Son6:${h.lastSix || '-'} | Stil:${h.runningStyle} | AGF1:%${h.agfPct.toFixed(1)} AGF2:%${h.agf2Pct.toFixed(1)} (Sıra:${h.agfRank || '-'}) | Model:${h.modelScore}p SafGüç:${h.safGucScore || '-'}p(#${h.fundamentalRank || '-'}, ${h.reconciliationTag || 'Dengeli'}) (%${h.winProbPct.toFixed(1)} kaz.) | Takvim:${h.calendarSummary || h.postMonthState || h.layoffVerdict}${h.fieldEdgeSummary ? ` | RakipFarkı:${h.fieldEdgeSummary}` : ''}${h.h2hSummary ? ` | OrtakKoşu:${h.h2hSummary}` : ''}${h.formTrend ? ` | Trend:${h.formTrend}` : ''}${h.hippoBench ? ` | HipOrt:${h.hippoBench}` : ''}${h.gallopSummary ? ` | İdman:${h.gallopSummary}` : ''}${h.pastRacesSummary ? ` | Geçmiş:${h.pastRacesSummary}` : ''}${h.surpriseSignals.length ? ` | SürprizSinyal:[${h.surpriseSignals.join('; ')}]` : ''}`
         )
         .join('\n');
       return `${idx + 1}. Ayak (${r.raceNumber}. Koşu · ${r.time} · ${r.distance} ${r.surfaceLabel} · ${r.raceType})\nTempo: ${r.paceScenario || 'Dengeli'} | Pist/Hava: ${r.weatherSummary || '-'}\n${runnerLines}`;
@@ -832,11 +862,13 @@ function buildAltiliPrompt(payload: GanyanBotRequestBody): string {
     `Hipodrom: ${payload.hippodromeName} | Tarih: ${payload.dateStr} | Kurgu: ${payload.windowLabel || 'Altılı Ganyan'}`,
     ...formatBotConfigInstructions(cfg),
     ...historyLines,
-    `Aşağıdaki 6 ayak verisini değerlendir. Canlı Ganyan oranı koşular başladıkça değişebildiği için piyasa referansında yalnızca AGF oranlarını kullan, ancak sadece yüksek AGF'lere saplanma:`,
-    `- Pist ve mesafe uyumunu, son 6 ve geçmiş yarışlardaki derece/yakın bitirişleri, ara sonrası koşu görmüşlüğü, idman keskinliğini (özellikle yarış jokeyi idmanda binmişse), HP/kilo verimini ve yarış içi tempo savaşını derin analiz et.`,
+    `Aşağıdaki 6 ayak verisini profesyonel bir hipodrom eksperi, derin yarış sezgisi (his) ve acımasız rakip-farkı kıyaslamasıyla oku:`,
+    `- KOŞU TAKVİMİ HAKİMİYETİ: Her atın son 30-60 gündeki koşu sıklığını, kaç günlük aralarla kazanıp hangi KGS ritminde zirve yaptığını, uzun ara sonrası koşu görüp açılma penceresini (2./3. yarış), ya da aşırı sık koşmanın yorgunluğunu dikkate al.`,
+    `- RAKİPLERLE ARADAKİ FARK: Saf Güç puanı (#rank ve +p farkı), hız (sn/100m farkı), HP/kg verimliliği ve ortak koşu (H2H) üstünlüklerini okuyarak gerçekten grubun üzerinde olan atı tespit et; kafa kafaya denk ayaklarda tuzağa düşme.`,
+    `- PİST & HİS OKUMASI: Yalnız kaçak tempo, ağır siklet altında kırılacak şişkin AGF favorisi ('Şişmiş Favori Riski') ve koşu görmüş/kendi jokeyi idmanlı değerli sürpriz ('Değerli Sürpriz') fırsatlarını yakala. Canlı Ganyan oranı koşular başladıkça değiştiği için yalnızca AGF oranlarını piyasa referansı al.`,
     `- İki ayrı 6'lı kuponu oluştur:`,
-    `  1) Ekonomik Altılı (en güçlü ${minBanko} tek ile dar ve isabet odaklı ayak seçimleri)`,
-    `  2) Geniş / Sürpriz Altılı (en az ${minBanko} net tek bırakarak toplam kombinasyonu ${maxGenisCombs} sınırını aşmayacak şekilde sürpriz ve bombaları yakalayan sigortalı kurgu)`,
+    `  1) Ekonomik Altılı (rakibine Saf Güç + Takvim + Tempo olarak net fark atmış ${minBanko} veya 2 gerçek tek ile dar ve vurucu şablon)`,
+    `  2) Geniş / Sürpriz Altılı (en az ${minBanko} sağlam tek bırakıp toplam kombinasyonu ${maxGenisCombs} sınırını aşmadan günün bombalarını ve tuzak ayaklarını yakalayan profesyonel şablon)`,
     `- Her ayakta seçtiğin at numaralarını ('startNumbers' olarak tam forma numarası string listesi, örn ["5","1"]) ve her ayağın net taktik yorumunu ver.`,
     ``,
     raceBlocks,
@@ -849,7 +881,7 @@ function buildSingleRacePrompt(payload: GanyanBotRequestBody): string {
   const runnerLines = r.runners
     .map(
       (h) =>
-        `- #${h.startNumber} ${h.name} (${h.age}) | Jokey:${h.jockey}${h.jockeyInGallops ? '(İdmanJokey!)' : ''} | Antrenör:${h.trainer} | Kilo:${h.weight}${h.apprenticeAllowance ? `(-${h.apprenticeAllowance})` : ''} | Takı:${h.equipment || '-'} | HP:${h.handicap}${h.hpPerKg > 0 ? `(${h.hpPerKg.toFixed(2)}/kg)` : ''} | SON20:${h.son20} | KGS:${h.daysSinceLastRace}g | Son6:${h.lastSix || '-'} | Enİyi:${h.bestTime || '-'} | Stil:${h.runningStyle} | AGF1:%${h.agfPct.toFixed(1)} AGF2:%${h.agf2Pct.toFixed(1)} (Sıra:${h.agfRank || '-'}) | Model:${h.modelScore}p (%${h.winProbPct.toFixed(1)} kaz, %${h.top3ProbPct.toFixed(1)} ilk3) | PistSıra:${h.sameSurfaceRank ?? '-'} | Ara:${h.postMonthState || h.layoffVerdict}${h.formTrend ? ` | Trend:${h.formTrend}` : ''}${h.hippoBench ? ` | HipOrt:${h.hippoBench}` : ''}${h.surfaceStatSummary ? ` | Pistİst:${h.surfaceStatSummary}` : ''}${h.gallopSummary ? ` | İdman:${h.gallopSummary}` : ''}${h.pastRacesSummary ? ` | Geçmiş:${h.pastRacesSummary}` : ''}${h.surpriseSignals.length ? ` | Sinyaller:[${h.surpriseSignals.join('; ')}]` : ''}`
+        `- #${h.startNumber} ${h.name} (${h.age}) | Jokey:${h.jockey}${h.jockeyInGallops ? '(İdmanJokey!)' : ''} | Antrenör:${h.trainer} | Kilo:${h.weight}${h.apprenticeAllowance ? `(-${h.apprenticeAllowance})` : ''} | Takı:${h.equipment || '-'} | HP:${h.handicap}${h.hpPerKg > 0 ? `(${h.hpPerKg.toFixed(2)}/kg)` : ''} | SON20:${h.son20} | KGS:${h.daysSinceLastRace}g | Son6:${h.lastSix || '-'} | Enİyi:${h.bestTime || '-'} | Stil:${h.runningStyle} | AGF1:%${h.agfPct.toFixed(1)} AGF2:%${h.agf2Pct.toFixed(1)} (Sıra:${h.agfRank || '-'}) | Model:${h.modelScore}p SafGüç:${h.safGucScore || '-'}p(#${h.fundamentalRank || '-'}, ${h.reconciliationTag || 'Dengeli'}) (%${h.winProbPct.toFixed(1)} kaz, %${h.top3ProbPct.toFixed(1)} ilk3) | PistSıra:${h.sameSurfaceRank ?? '-'} | Takvim:${h.calendarSummary || h.postMonthState || h.layoffVerdict}${h.fieldEdgeSummary ? ` | RakipFarkı:${h.fieldEdgeSummary}` : ''}${h.h2hSummary ? ` | OrtakKoşu:${h.h2hSummary}` : ''}${h.formTrend ? ` | Trend:${h.formTrend}` : ''}${h.hippoBench ? ` | HipOrt:${h.hippoBench}` : ''}${h.surfaceStatSummary ? ` | Pistİst:${h.surfaceStatSummary}` : ''}${h.gallopSummary ? ` | İdman:${h.gallopSummary}` : ''}${h.pastRacesSummary ? ` | Geçmiş:${h.pastRacesSummary}` : ''}${h.surpriseSignals.length ? ` | Sinyaller:[${h.surpriseSignals.join('; ')}]` : ''}`
     )
     .join('\n');
 
@@ -868,7 +900,7 @@ function buildSingleRacePrompt(payload: GanyanBotRequestBody): string {
     `Tempo Senaryosu: ${r.paceScenario || 'Dengeli'} | Pist/Hava: ${r.weatherSummary || '-'}`,
     ...formatBotConfigInstructions(cfg),
     ...historyLines,
-    `Bu koşuyu derinlemesine analiz et ve kazanma ihtimali en yüksek en iyi ilk 5 sıralamayı oluştur. Yüksek AGF'li favorinin zafiyeti varsa (kilo, sık koşu, ters pist, tempo savaşı) bunu açıkla; koşu görmüş, idmanı parlak, şartları lehine düşük AGF'li sürprizi öne çıkarmaktan çekinme.`,
+    `Bu koşuyu her safkanın KOŞU TAKVİMİ (son 30-60g yükü, kazandığı dinlenme aralığına uyumu, ara dönüşü hedef yarışı) ve BUGÜNKÜ RAKİPLERLE ARASINDAKİ FARK (Saf Güç farkı, hız farkı, HP/kg avantajı, ortak koşu H2H üstünlüğü) açısından bir baş eksperi sezgisi ve insani hisle analiz et; kazanma ihtimali en yüksek ilk 5 sıralamayı oluştur. Yüksek AGF'li favorinin zafiyeti varsa (ağır kilo, sık koşu yorgunluğu, ters pist, tempo savaşı) netçe işaret et; takvimi hedefe oturan ve rakipleriyle fark yaratan sürprizi öne çıkar.`,
     ``,
     `Safkanlar:`,
     runnerLines,
@@ -1031,6 +1063,7 @@ interface CalibrationSyncRequestBody {
     explanation: string;
   }>;
   activeBulletinSummary: string;
+  deepContextLines?: string[];
 }
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
@@ -1120,6 +1153,13 @@ function validateAndSanitizeCalibrationSync(body: unknown): CalibrationSyncReque
       })
     : [];
 
+  const deepContextLines = Array.isArray(raw.deepContextLines)
+    ? raw.deepContextLines
+        .slice(0, 18)
+        .map((line) => sanitizeShortText(line, 240))
+        .filter(Boolean)
+    : [];
+
   return {
     daysAnalyzed: Math.round(clampNum(raw.daysAnalyzed, 1, 60, 20)),
     totalRacesAnalyzed,
@@ -1134,7 +1174,10 @@ function validateAndSanitizeCalibrationSync(body: unknown): CalibrationSyncReque
     factorStats,
     winningTraits,
     failureReasons,
-    activeBulletinSummary: sanitizeShortText(raw.activeBulletinSummary, 400),
+    activeBulletinSummary: Array.isArray(raw.activeBulletinSummary)
+      ? raw.activeBulletinSummary.slice(0, 8).map((s) => sanitizeShortText(s, 80)).filter(Boolean).join(' · ')
+      : sanitizeShortText(raw.activeBulletinSummary, 400),
+    deepContextLines,
   };
 }
 
@@ -1227,6 +1270,12 @@ const CALIBRATION_SYNC_SCHEMA = {
       items: { type: Type.STRING },
       description: 'Hangi yönlere daha fazla ağırlık verildiğini açıklayan 3-5 somut Türkçe madde.',
     },
+    humanIntuitionNotes: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description:
+        'Pist karakteri, hedef yarış zamanlaması, jokey niyeti ve piyasa psikolojisine dayalı 3-4 adet usta yarışçı sezgisi / insani okuma maddesi.',
+    },
     knobChangesSummary: {
       type: Type.STRING,
       description: 'AGF tavanı, sürpriz hassasiyeti, koşu görmüşlük, idman/galop ve şişkin favori freni ayarlarının özeti.',
@@ -1241,6 +1290,7 @@ const CALIBRATION_SYNC_SCHEMA = {
     'advancedKnobs',
     'strategySummary',
     'emphasisDirections',
+    'humanIntuitionNotes',
     'knobChangesSummary',
     'riskNote',
   ],
@@ -1262,9 +1312,13 @@ function buildCalibrationSyncPrompt(payload: CalibrationSyncRequestBody): string
   const failureLines = payload.failureReasons
     .map((r) => `  - ${r.title}: ${r.count} koşu (%${r.sharePct.toFixed(1)}) — ${r.explanation}`)
     .join('\n');
+  const deepLines =
+    payload.deepContextLines && payload.deepContextLines.length > 0
+      ? payload.deepContextLines.map((l) => `  - ${l}`).join('\n')
+      : '  (Ek hipodrom/pist/ara sinyali yok)';
 
   return [
-    `Son ${payload.daysAnalyzed} yarış günü (${payload.totalRacesAnalyzed} tamamlanmış koşu) Walk-Forward kalibrasyon verileri aşağıdadır:`,
+    `Son ${payload.daysAnalyzed} yarış günü (${payload.totalRacesAnalyzed} tamamlanmış koşu) Walk-Forward kalibrasyon verileri ve derin yarış istihbaratı aşağıdadır:`,
     ``,
     `Mevcut Ayarlar -> Kantitatif Walk-Forward Önerisi:`,
     `- Çekirdek Ağırlıklar (Toplam 100): AGF=${payload.currentSettings.agfWeight}->${payload.quantSettings.agfWeight}, Form/Yakın=${payload.currentSettings.formCloseWeight}->${payload.quantSettings.formCloseWeight}, Ara/Hedef=${payload.currentSettings.layoffTargetWeight}->${payload.quantSettings.layoffTargetWeight}, Derece/Galop=${payload.currentSettings.speedGalopWeight}->${payload.quantSettings.speedGalopWeight}, HP/Kilo/Şehir=${payload.currentSettings.handicapCityWeight}->${payload.quantSettings.handicapCityWeight}, Pist/Jokey=${payload.currentSettings.synergyWeight}->${payload.quantSettings.synergyWeight}`,
@@ -1283,12 +1337,14 @@ function buildCalibrationSyncPrompt(payload: CalibrationSyncRequestBody): string
     ``,
     `1. Aday Sapma Kök Nedenleri:\n${failureLines || '  (Sapma kaydı yok)'}`,
     ``,
+    `Hipodrom, Pist/Mesafe Karakteri, Ara Dönüşü & Bot Öğrenim Özeti:\n${deepLines}`,
+    ``,
     `Bugünkü Aktif Bülten Özeti: ${payload.activeBulletinSummary || 'Standart program'}`,
     ``,
-    `Görev:`,
-    `1) Tüm bu geçmiş veri ve sapma nedenlerini GanyanBot uzmanlığıyla okuyup 6 çekirdek ağırlığı (sınırlar: agf 6-24, formClose 14-32, layoffTarget 8-22, speedGalop 12-30, handicapCity 12-30, synergy 8-22; toplam=100) ve 6 hassas kalibrasyon ayarını (agfCeilingPct 8-26, surpriseSensitivity 40-95, kosuGormeSensitivity 45-95, gallopSharpnessWeight 45-95, conditionFitSensitivity 45-95, chalkPenaltyStrength 35-90, softmaxTemperature 0.70-1.25) ince ayarla.`,
-    `2) Yüksek AGF favorilerinin şiştiği ve koşu görmüş/dereceli/idmanlı düşük AGF atların kazandığı sapmalara göre AGF tavanını ve sürpriz/koşu görme/galop hassasiyetini akıllıca dengele; ancak LogLoss kalibrasyonunu bozacak aşırı uç değerlere kaçma.`,
-    `3) Kullanıcıya tam olarak hangi ayarların yapıldığını ve hangi yönlere daha çok ağırlık verildiğini Türkçe, şeffaf ve net maddelerle açıkla.`,
+    `Görev (Yapay Zeka Gücü + Usta Yarışçı / İnsani His Birleşimi):`,
+    `1) Tüm bu geçmiş veri, hipodrom/pist karakteri ve sapma nedenlerini GanyanBot uzmanlığı ve usta bir yarışçının sezgisiyle okuyup 6 çekirdek ağırlığı (sınırlar: agf 6-24, formClose 14-32, layoffTarget 8-22, speedGalop 12-30, handicapCity 12-30, synergy 8-22; toplam=100) ve 6 hassas kalibrasyon ayarını (agfCeilingPct 8-26, surpriseSensitivity 40-95, kosuGormeSensitivity 45-95, gallopSharpnessWeight 45-95, conditionFitSensitivity 45-95, chalkPenaltyStrength 35-90, softmaxTemperature 0.70-1.25) ince ayarla.`,
+    `2) Yüksek AGF favorilerinin şiştiği, 1+ ay ara sonrası koşu görüp açılan/kendi jokeyinin idman yaptığı/HP-kilo verimi yüksek düşük AGF atların kazandığı sapmalara göre denge kur; ancak LogLoss kalibrasyonunu bozacak uç değerlere kaçma.`,
+    `3) 'humanIntuitionNotes' alanına sanki hipodrom tribününden bülteni okuyan tecrübeli bir handicapper gibi 3-4 net insani sezgi/taktik okuma yaz ve 'emphasisDirections' içinde yapılan ağırlık tercihlerini şeffafça açıkla.`,
   ].join('\n');
 }
 
@@ -2015,6 +2071,202 @@ async function startServer() {
     res.json({ success: true, locked: true, alreadyLocked: false, entry: sanitized });
   });
 
+  // --- Shared 365-Day 4-Hour Locked Altılı Templates Store ---
+  const sharedLockedTemplates = new Map<string, Record<string, unknown>>();
+  try {
+    const rawLockTpl = await fs.readFile(SHARED_LOCKED_TEMPLATES_PATH, 'utf8');
+    const parsedLockTpl = JSON.parse(rawLockTpl) as Record<string, unknown>;
+    if (parsedLockTpl && typeof parsedLockTpl === 'object') {
+      const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+      Object.entries(parsedLockTpl).forEach(([k, v]) => {
+        if (
+          /^[a-zA-Z0-9_-]{4,128}$/.test(k) &&
+          v &&
+          typeof v === 'object' &&
+          typeof (v as Record<string, unknown>).dateStr === 'string' &&
+          ((v as Record<string, unknown>).dateStr as string) >= cutoffYmd
+        ) {
+          sharedLockedTemplates.set(k, v as Record<string, unknown>);
+        }
+      });
+    }
+  } catch {
+    // No shared locked templates store yet
+  }
+
+  const persistLockedTemplatesToDisk = async () => {
+    try {
+      const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+      const sorted = Array.from(sharedLockedTemplates.entries())
+        .filter(([, v]) => typeof v?.dateStr === 'string' && (v.dateStr as string) >= cutoffYmd)
+        .sort((a, b) => Number(b[1]?.lockedAtMs || 0) - Number(a[1]?.lockedAtMs || 0))
+        .slice(0, 2000);
+      sharedLockedTemplates.clear();
+      sorted.forEach(([k, v]) => sharedLockedTemplates.set(k, v));
+      await fs.writeFile(
+        SHARED_LOCKED_TEMPLATES_PATH,
+        JSON.stringify(Object.fromEntries(sorted)),
+        { encoding: 'utf8', mode: 0o600 }
+      );
+    } catch {
+      // Non-fatal disk persistence warning
+    }
+  };
+
+  const sanitizeLockedTemplateRecord = (raw: unknown): Record<string, unknown> | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const lockKey = sanitizeSharedBotCacheKey(obj.lockKey);
+    const dateStr = typeof obj.dateStr === 'string' ? obj.dateStr.trim() : '';
+    const win = obj.window === 'second' ? 'second' : obj.window === 'first' ? 'first' : null;
+    if (!lockKey || !/^20\d{6}$/.test(dateStr) || !win) return null;
+    const rawTemplates = Array.isArray(obj.templates) ? obj.templates.slice(0, 4) : [];
+    if (rawTemplates.length === 0) return null;
+
+    const sanitizeHorsePick = (rawPk: unknown) => {
+      const pk = (rawPk && typeof rawPk === 'object' ? rawPk : {}) as Record<string, unknown>;
+      return {
+        horseId: sanitizeShortText(pk.horseId, 64),
+        startNumber: sanitizeShortText(String(pk.startNumber ?? ''), 10),
+        horseName: sanitizeShortText(pk.horseName, 60),
+        score: Math.round(clampNum(pk.score, 0, 200, 0)),
+        role: sanitizeShortText(pk.role, 24) || 'Aday',
+      };
+    };
+
+    const sanitizeTemplates = rawTemplates
+      .map((tpl) => {
+        const t = (tpl && typeof tpl === 'object' ? tpl : {}) as Record<string, unknown>;
+        const id = t.id === 'ekonomik' || t.id === 'genis' || t.id === 'riskli' ? t.id : null;
+        const legs = Array.isArray(t.legs) ? t.legs.slice(0, 6) : [];
+        if (!id || legs.length !== 6) return null;
+        return {
+          id,
+          title: sanitizeShortText(t.title, 60) || id,
+          styleTag: sanitizeShortText(t.styleTag, 40) || id,
+          description: sanitizeShortText(t.description, 160),
+          riskNote: sanitizeShortText(t.riskNote, 120),
+          combinationCount: Math.max(1, Math.min(50000, Math.round(sanitizeNum(t.combinationCount, 1)))),
+          legs: legs.map((lg, idx) => {
+            const l = (lg && typeof lg === 'object' ? lg : {}) as Record<string, unknown>;
+            const picks = Array.isArray(l.picks) ? l.picks.slice(0, 14).map(sanitizeHorsePick) : [];
+            return {
+              raceNumber: Math.max(1, Math.min(20, Math.round(sanitizeNum(l.raceNumber, idx + 1)))),
+              raceTime: sanitizeShortText(l.raceTime, 16) || '00:00',
+              distanceMeters: Math.max(400, Math.min(5000, Math.round(sanitizeNum(l.distanceMeters, 1400)))),
+              surfaceLabel: sanitizeShortText(l.surfaceLabel, 32) || '-',
+              isBanko: Boolean(l.isBanko),
+              picks,
+            };
+          }),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (sanitizeTemplates.length === 0) return null;
+
+    const scratchSwaps = Array.isArray(obj.scratchSwaps)
+      ? obj.scratchSwaps.slice(0, 40).map((sw) => {
+          const s = (sw && typeof sw === 'object' ? sw : {}) as Record<string, unknown>;
+          return {
+            templateId: sanitizeShortText(s.templateId, 20),
+            raceNumber: Math.max(1, Math.min(20, Math.round(sanitizeNum(s.raceNumber, 1)))),
+            removedHorseId: sanitizeShortText(s.removedHorseId, 64),
+            removedStartNumber: sanitizeShortText(String(s.removedStartNumber ?? ''), 10),
+            removedHorseName: sanitizeShortText(s.removedHorseName, 60),
+            addedHorseId: sanitizeShortText(s.addedHorseId, 64),
+            addedStartNumber: sanitizeShortText(String(s.addedStartNumber ?? ''), 10),
+            addedHorseName: sanitizeShortText(s.addedHorseName, 60),
+            swappedAtMs:
+              typeof s.swappedAtMs === 'number' && Number.isFinite(s.swappedAtMs) && s.swappedAtMs > 0
+                ? s.swappedAtMs
+                : Date.now(),
+          };
+        })
+      : [];
+
+    return {
+      lockKey,
+      dateStr,
+      hippoKey: sanitizeShortText(obj.hippoKey, 64),
+      hippodromeName: sanitizeShortText(obj.hippodromeName, 100),
+      window: win,
+      windowLabel: sanitizeShortText(obj.windowLabel, 80) || 'Altılı Ganyan',
+      firstRaceTime: sanitizeShortText(obj.firstRaceTime, 16),
+      firstRaceUtcMs: Math.round(sanitizeNum(obj.firstRaceUtcMs, 0)),
+      lockTriggerUtcMs: Math.round(sanitizeNum(obj.lockTriggerUtcMs, 0)),
+      lockedAtMs:
+        typeof obj.lockedAtMs === 'number' && Number.isFinite(obj.lockedAtMs) && obj.lockedAtMs > 0
+          ? obj.lockedAtMs
+          : Date.now(),
+      lockedAtLabel: sanitizeShortText(obj.lockedAtLabel, 32),
+      lastScratchUpdateAtMs:
+        typeof obj.lastScratchUpdateAtMs === 'number' &&
+        Number.isFinite(obj.lastScratchUpdateAtMs) &&
+        obj.lastScratchUpdateAtMs > 0
+          ? obj.lastScratchUpdateAtMs
+          : undefined,
+      scratchSwaps,
+      templates: sanitizeTemplates,
+    };
+  };
+
+  app.get('/api/locked-templates', (req, res) => {
+    const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
+    const dateFilter = typeof req.query.dateStr === 'string' ? req.query.dateStr.trim() : '';
+    const records: Record<string, Record<string, unknown>> = {};
+    sharedLockedTemplates.forEach((val, key) => {
+      const ds = typeof val.dateStr === 'string' ? val.dateStr : '';
+      if (ds && ds < cutoffYmd) return;
+      if (dateFilter && /^20\d{6}$/.test(dateFilter) && ds !== dateFilter) return;
+      records[key] = val;
+    });
+    res.json({ records, retentionDays: HISTORY_RETENTION_DAYS });
+  });
+
+  app.post('/api/locked-templates', async (req, res) => {
+    const action = req.body?.action === 'scratch_update' ? 'scratch_update' : 'create';
+    const sanitized = sanitizeLockedTemplateRecord(req.body?.record);
+    if (!sanitized) {
+      res.status(400).json({ error: 'Geçersiz sabit Altılı şablon kaydı.' });
+      return;
+    }
+    const lockKey = String(sanitized.lockKey);
+    const existing = sharedLockedTemplates.get(lockKey);
+
+    if (action === 'create') {
+      if (existing) {
+        res.json({ success: true, alreadyLocked: true, record: existing });
+        return;
+      }
+      sharedLockedTemplates.set(lockKey, sanitized);
+      await persistLockedTemplatesToDisk();
+      res.json({ success: true, alreadyLocked: false, record: sanitized });
+      return;
+    }
+
+    // scratch_update: only allowed when existing lock record exists and new scratch swaps occurred
+    if (!existing) {
+      res.status(404).json({ error: 'Çıkan at güncellemesi için sabitlenmiş şablon bulunamadı.' });
+      return;
+    }
+    const prevSwaps = Array.isArray(existing.scratchSwaps) ? existing.scratchSwaps : [];
+    const nextSwaps = Array.isArray(sanitized.scratchSwaps) ? sanitized.scratchSwaps : [];
+    if (nextSwaps.length <= prevSwaps.length) {
+      res.json({ success: true, unchanged: true, record: existing });
+      return;
+    }
+    const updatedRecord: Record<string, unknown> = {
+      ...existing,
+      templates: sanitized.templates,
+      scratchSwaps: nextSwaps,
+      lastScratchUpdateAtMs: sanitized.lastScratchUpdateAtMs || Date.now(),
+    };
+    sharedLockedTemplates.set(lockKey, updatedRecord);
+    await persistLockedTemplatesToDisk();
+    res.json({ success: true, unchanged: false, record: updatedRecord });
+  });
+
   app.get('/api/calibration/published', async (_req, res) => {
     try {
       const raw = await fs.readFile(PUBLISHED_CALIBRATION_PATH, 'utf8');
@@ -2040,9 +2292,46 @@ async function startServer() {
         encoding: 'utf8',
         mode: 0o600,
       });
-      res.json({ success: true, publishedAt: sanitized.publishedAt });
+      res.json({
+        success: true,
+        publishedAt: sanitized.publishedAt,
+        calibrationLocked: sanitized.calibrationLocked,
+        lockedAtMs: sanitized.lockedAtMs,
+      });
     } catch {
       res.status(500).json({ error: 'Kalibrasyon paketi sunucuya kaydedilemedi.' });
+    }
+  });
+
+  app.post('/api/calibration/lock', async (req, res) => {
+    if (!isValidAdminSession(req)) {
+      res.status(401).json({ error: 'Kalibrasyon kilidini değiştirmek için yönetici oturumu gerekir.' });
+      return;
+    }
+    const locked = Boolean(req.body?.locked);
+    try {
+      const raw = await fs.readFile(PUBLISHED_CALIBRATION_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object') {
+        res.status(404).json({ error: 'Kilitlenecek yayınlanmış kalibrasyon bulunamadı.' });
+        return;
+      }
+      const next = {
+        ...parsed,
+        calibrationLocked: locked,
+        lockedAtMs: locked ? Date.now() : null,
+      };
+      await fs.writeFile(PUBLISHED_CALIBRATION_PATH, JSON.stringify(next), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      res.json({
+        success: true,
+        calibrationLocked: next.calibrationLocked,
+        lockedAtMs: next.lockedAtMs,
+      });
+    } catch {
+      res.status(404).json({ error: 'Önce kalibrasyon çalıştırıp yayınlayın.' });
     }
   });
 
@@ -2175,6 +2464,116 @@ async function startServer() {
     res.status(200).send(upstream.body);
   });
 
+  // TJK Live Mode JSON proxy endpoints (hips, race, agf, results)
+  const handleTjkGameProxy = async (
+    req: Request,
+    res: Response,
+    buildUrl: (ymd: string, safeKey: string) => string,
+    ttlMs: number
+  ) => {
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const ymd = rawDate.replace(/-/g, '');
+    if (!/^\d{8}$/.test(ymd)) {
+      res.status(400).json({ ok: false, error: 'Geçersiz tarih parametresi.' });
+      return;
+    }
+    const rawKey = typeof req.query.key === 'string' ? req.query.key.trim() : '';
+    if (rawKey && !/^[a-zA-Z0-9_-]{1,64}$/.test(rawKey)) {
+      res.status(400).json({ ok: false, error: 'Geçersiz hipodrom anahtarı.' });
+      return;
+    }
+    const targetUrl = buildUrl(ymd, rawKey);
+    const cacheKey = `tjk:${targetUrl}`;
+    const cached = upstreamFeedCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      try {
+        res.json({ ok: true, data: JSON.parse(cached.body) });
+        return;
+      } catch {
+        upstreamFeedCache.delete(cacheKey);
+      }
+    }
+
+    const upstream = await fetchUpstreamWithFallback(targetUrl, true, 900);
+    if (!upstream.ok || !upstream.body) {
+      res.status(upstream.status === 404 ? 404 : 502).json({
+        ok: false,
+        error: 'TJK canlı veri servisine ulaşılamadı.',
+      });
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(upstream.body);
+      if (ttlMs > 0) {
+        upstreamFeedCache.set(cacheKey, {
+          body: upstream.body,
+          contentType: 'application/json; charset=utf-8',
+          expiresAt: Date.now() + ttlMs,
+        });
+      }
+      res.json({ ok: true, data: parsed });
+    } catch {
+      res.status(502).json({ ok: false, error: 'TJK yanıtı çözümlenemedi.' });
+    }
+  };
+
+  app.get('/api/tjk/hips', (req, res) => {
+    void handleTjkGameProxy(
+      req,
+      res,
+      (ymd) => `${UPSTREAM_PROGRAM_BASE}/${ymd}/yarislar.json`,
+      3 * 60 * 1000
+    );
+  });
+
+  app.get('/api/tjk/race', (req, res) => {
+    const key = typeof req.query.key === 'string' ? req.query.key.trim() : '';
+    if (!key) {
+      res.status(400).json({ ok: false, error: 'Hipodrom anahtarı gerekli.' });
+      return;
+    }
+    void handleTjkGameProxy(
+      req,
+      res,
+      (ymd, k) => `${UPSTREAM_PROGRAM_BASE}/${ymd}/full/${encodeURIComponent(k)}.json`,
+      60 * 1000
+    );
+  });
+
+  app.get('/api/tjk/agf', (req, res) => {
+    const key = typeof req.query.key === 'string' ? req.query.key.trim() : '';
+    if (!key) {
+      res.status(400).json({ ok: false, error: 'Hipodrom anahtarı gerekli.' });
+      return;
+    }
+    void handleTjkGameProxy(
+      req,
+      res,
+      (ymd, k) => `${UPSTREAM_PROGRAM_BASE}/${ymd}/agf/${encodeURIComponent(k)}.json`,
+      45 * 1000
+    );
+  });
+
+  app.get('/api/tjk/results', (req, res) => {
+    const key = typeof req.query.key === 'string' ? req.query.key.trim() : '';
+    if (!key) {
+      res.status(400).json({ ok: false, error: 'Hipodrom anahtarı gerekli.' });
+      return;
+    }
+    void handleTjkGameProxy(
+      req,
+      res,
+      (ymd, k) => `${UPSTREAM_RESULTS_BASE}/${ymd}/full/${encodeURIComponent(k)}.json`,
+      5 * 60 * 1000
+    );
+  });
+
+  const inFlightBotAnalyses = new Map<
+    string,
+    Promise<{ mode: 'altili' | 'race'; model: string; generatedAt: number; result: unknown }>
+  >();
+
   app.post('/api/ganyanbot/analyze', async (req, res) => {
     const cacheKey = sanitizeSharedBotCacheKey(req.body?.cacheKey);
     const forceRefresh = Boolean(req.body?.forceRefresh) && isValidAdminSession(req);
@@ -2191,6 +2590,24 @@ async function startServer() {
           result: cached.result,
         });
         return;
+      }
+      const pending = inFlightBotAnalyses.get(cacheKey);
+      if (pending) {
+        try {
+          const done = await pending;
+          res.json({
+            success: true,
+            cached: true,
+            locked: true,
+            mode: done.mode,
+            model: done.model,
+            generatedAt: done.generatedAt,
+            result: done.result,
+          });
+          return;
+        } catch {
+          // Fall through if the first request failed
+        }
       }
     }
 
@@ -2210,13 +2627,13 @@ async function startServer() {
       return;
     }
 
-    try {
+    const isAltili = payload.mode === 'altili';
+    const runTask = async () => {
       const systemInstruction =
-        'Sen Türkiye Jokey Kulübü (TJK) yarışları konusunda uzman, veriye dayalı profesyonel bir at yarışı analisti (GanyanBot) ve kupon kurgulayıcısısın. ' +
-        'Yanıtlarını Türkçe, net, somut yarış gerekçeleriyle (pist uyumu, derece, KGS/dinlenme, 1+ ay ara sonrası kademeli yükseliş, idman/galop, yarış jokeyinin idman sürüşü, siklet/HP ve tempo senaryosu) ve kesinlikle verilen forma numaralarına sadık kalarak üret. ' +
-        'Kullanıcının seçtiği analiz ayarlarına (AGF tavanı, sürpriz hassasiyeti, minimum banko ve kombinasyon sınırı) sadık kal. Hiçbir at numarasını veya adını uydurma; yalnızca sana verilen listedeki startNumber ve isimleri kullan.';
+        'Sen Türkiye Jokey Kulübü (TJK) yarışları konusunda Türkiye çapında otorite sayılan, veriye dayalı nicel analizini tecrübeli bir yarışçının yüksek sezgisi ve insani hissiyle birleştiren profesyonel bir at yarışı baş eksperi (GanyanBot) ve Altılı Ganyan kurgulayıcısısın. ' +
+        'Her atı incelerken özellikle KOŞU TAKVİMİNE (son 30-60 günlük yük, kaç günde bir koşup dinlendiği, başarılı olduğu KGS aralığı, 30/45+ gün ara dönüşünde koşu görmüşlük penceresi) ve BUGÜNKÜ RAKİPLERLE ARASINDAKİ FARKA (Saf Güç puanı ve sırası, sn/100m hız farkı, HP/kilo verimliliği, ortak koşulardaki H2H üstünlükleri) tam hakimiyet göster. ' +
+        'Yanıtlarını Türkçe, net, somut yarış gerekçeleriyle ve kesinlikle verilen forma numaralarına sadık kalarak üret. Hiçbir at numarasını veya adını uydurma; yalnızca sana verilen listedeki startNumber ve isimleri kullan.';
 
-      const isAltili = payload.mode === 'altili';
       const prompt = isAltili ? buildAltiliPrompt(payload) : buildSingleRacePrompt(payload);
       const schema = isAltili ? ALTILI_RESPONSE_SCHEMA : SINGLE_RACE_RESPONSE_SCHEMA;
       const preferredThinkingLevel =
@@ -2258,14 +2675,29 @@ async function startServer() {
         }
       }
 
-      res.json({
-        success: true,
-        cached: false,
-        locked: Boolean(cacheKey),
+      return {
         mode: payload.mode,
         model: generated.model,
         generatedAt,
         result: parsed,
+      };
+    };
+
+    const activePromise = runTask();
+    if (cacheKey && !forceRefresh) {
+      inFlightBotAnalyses.set(cacheKey, activePromise);
+    }
+
+    try {
+      const done = await activePromise;
+      res.json({
+        success: true,
+        cached: false,
+        locked: Boolean(cacheKey),
+        mode: done.mode,
+        model: done.model,
+        generatedAt: done.generatedAt,
+        result: done.result,
       });
     } catch (err: unknown) {
       const statusCode =
@@ -2278,6 +2710,10 @@ async function startServer() {
           : classifyGeminiError(err).userMessage;
 
       res.status(statusCode).json({ error: message });
+    } finally {
+      if (cacheKey && inFlightBotAnalyses.get(cacheKey) === activePromise) {
+        inFlightBotAnalyses.delete(cacheKey);
+      }
     }
   });
 
@@ -2300,9 +2736,9 @@ async function startServer() {
 
     try {
       const systemInstruction =
-        'Sen TJK yarışları için niceliksel kalibrasyon mühendisi ve GanyanBot baş analistisin. ' +
-        '20 günlük Walk-Forward istatistiklerini, kazanan DNA özelliklerini ve sapma kök nedenlerini inceleyerek ' +
-        'olasılık kalibrasyonunu (LogLoss/ECE) koruyan ama koşu görmüş, dereceli, idmanlı ve uygun şartlı sürprizleri yakalayan dengeli parametreler belirle.';
+        'Sen TJK yarışları için niceliksel kalibrasyon mühendisi, GanyanBot baş analisti ve yılların saha tecrübesine sahip usta bir yarış yorumcususun. ' +
+        '20 günlük Walk-Forward istatistiklerini, hipodrom/pist karakterini, ara dönüşü ve jokey idman verilerini, kazanan DNA özelliklerini ve sapma kök nedenlerini hem matematiksel titizlik (LogLoss/ECE) hem de insani yarış hissiyle okuyarak ' +
+        'koşu görmüş, dereceli, idmanlı ve uygun şartlı sürprizleri yakalayan dengeli parametreler ve net sezgisel notlar üret.';
 
       const generated = await generateGeminiWithResilience({
         apiKey,
@@ -2317,6 +2753,7 @@ async function startServer() {
         advancedKnobs?: Record<string, number>;
         strategySummary?: string;
         emphasisDirections?: string[];
+        humanIntuitionNotes?: string[];
         knobChangesSummary?: string;
         riskNote?: string;
       };
@@ -2355,6 +2792,9 @@ async function startServer() {
           strategySummary: sanitizeShortText(parsed.strategySummary, 420),
           emphasisDirections: Array.isArray(parsed.emphasisDirections)
             ? parsed.emphasisDirections.slice(0, 6).map((x) => sanitizeShortText(x, 200)).filter(Boolean)
+            : [],
+          humanIntuitionNotes: Array.isArray(parsed.humanIntuitionNotes)
+            ? parsed.humanIntuitionNotes.slice(0, 5).map((x) => sanitizeShortText(x, 220)).filter(Boolean)
             : [],
           knobChangesSummary: sanitizeShortText(parsed.knobChangesSummary, 320),
           riskNote: sanitizeShortText(parsed.riskNote, 240),

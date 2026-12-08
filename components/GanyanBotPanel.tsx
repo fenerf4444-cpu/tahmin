@@ -17,6 +17,7 @@ import {
   MapPin,
   Play,
   RefreshCw,
+  Search,
   Share2,
   ShieldCheck,
   Sparkles,
@@ -32,6 +33,7 @@ import {
 import {
   AlgorithmSettings,
   AlgorithmWeightKey,
+  ArchivedRacePrediction,
   CalibrationReport,
   DEFAULT_GANYANBOT_CONFIG,
   GanyanBotAltiliLeg,
@@ -131,6 +133,7 @@ interface GanyanBotPanelProps {
   userGeminiApiKey?: string;
   onUserGeminiApiKeyChange?: (key: string) => void;
   isAdmin?: boolean;
+  raceArchives?: ArchivedRacePrediction[];
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -208,12 +211,22 @@ export function serializeRaceForBot(race: Race, hippo: Hippodrome) {
           agfRank: h.agfRank || 0,
           runningStyle: h.scoreBreakdown?.runningStyle || 'UNKNOWN',
           modelScore: Math.round(h.predictionScore || 0),
+          safGucScore: Math.round(h.scoreBreakdown?.safGucScore || 0),
+          fundamentalRank: h.scoreBreakdown?.fundamentalRank || 0,
+          reconciliationTag: h.scoreBreakdown?.reconciliationTag || 'Dengeli Aday',
           winProbPct: Number((h.scoreBreakdown?.winProbPct || 0).toFixed(1)),
           top3ProbPct: Number((h.scoreBreakdown?.top3ProbPct || 0).toFixed(1)),
           surpriseIndex: Math.round(h.scoreBreakdown?.surpriseIndex || 0),
           surpriseSignals: h.scoreBreakdown?.surpriseSignals || [],
           layoffVerdict: h.scoreBreakdown?.expertPerspective?.layoffVerdict || 'Standart Aralık',
           postMonthState: h.scoreBreakdown?.postMonthStateLabel || '',
+          calendarTag: h.scoreBreakdown?.calendarProfile?.cadenceTag || '',
+          calendarSummary: h.scoreBreakdown?.calendarProfile?.summary || '',
+          starts30d: h.scoreBreakdown?.calendarProfile?.startsLast30d || 0,
+          starts60d: h.scoreBreakdown?.calendarProfile?.startsLast60d || 0,
+          fieldEdgeSummary: h.scoreBreakdown?.fieldEdgeSummary?.summary || '',
+          safGucGapVsNext: h.scoreBreakdown?.fieldEdgeSummary?.safGucGapVsNext ?? 0,
+          h2hSummary: h.scoreBreakdown?.h2hSummary?.label || '',
           formTrend: h.scoreBreakdown?.formTrajectoryLabel || '',
           hippoBench: h.scoreBreakdown?.hippoBenchmarkNote || '',
           jockeyInGallops,
@@ -348,6 +361,7 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
   userGeminiApiKey = '',
   onUserGeminiApiKeyChange,
   isAdmin = false,
+  raceArchives = [],
 }) => {
   const [internalBotMode, setInternalBotMode] = useState<'altili' | 'race'>('altili');
   const [internalAltiliWindow, setInternalAltiliWindow] = useState<'first' | 'second'>('second');
@@ -360,6 +374,9 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
   const [isBotWeightsOpen, setIsBotWeightsOpen] = useState<boolean>(false);
   const [isLearningDetailsOpen, setIsLearningDetailsOpen] = useState<boolean>(false);
   const [mobileBotView, setMobileBotView] = useState<'summary' | 'ai-ekonomik' | 'ai-genis'>('ai-ekonomik');
+  const [historyQuery, setHistoryQuery] = useState<string>('');
+  const [historyModeFilter, setHistoryModeFilter] = useState<'all' | 'altili' | 'race'>('all');
+  const [expandedHistoryKey, setExpandedHistoryKey] = useState<string | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = useState<string>(userGeminiApiKey);
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
   const [apiKeyFeedback, setApiKeyFeedback] = useState<string | null>(null);
@@ -571,6 +588,145 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
 
     return rows.sort((a, b) => b.entry.generatedAt - a.entry.generatedAt);
   }, [hippodromes, botCache]);
+
+  const historicalBotEntries = useMemo(() => {
+    const activeDateHippos = new Set(hippodromes.map((h) => `${h.date}_${h.key}`));
+    const archiveByRaceKey = new Map<string, ArchivedRacePrediction>();
+    raceArchives.forEach((a) => {
+      archiveByRaceKey.set(`${a.raceDate}_${a.hippodromeKey}_${a.raceNumber}`, a);
+    });
+
+    const formatDateTr = (raw: string): string => {
+      if (!/^\d{8}$/.test(raw)) return raw;
+      return `${raw.slice(6, 8)}.${raw.slice(4, 6)}.${raw.slice(0, 4)}`;
+    };
+
+    const items: Array<{
+      key: string;
+      entry: GanyanBotCacheEntry;
+      dateFormatted: string;
+      statusBadge: string;
+      isWin: boolean;
+      hasResults: boolean;
+      legWinnersByRace: Record<number, { startNumber: string; name: string; ganyan: number }>;
+    }> = [];
+
+    Object.entries(botCache).forEach(([k, entry]) => {
+      if (!entry || !entry.dateStr || !entry.hippoKey || !entry.result) return;
+      if (activeDateHippos.has(`${entry.dateStr}_${entry.hippoKey}`)) return;
+
+      const legWinnersByRace: Record<number, { startNumber: string; name: string; ganyan: number }> = {};
+
+      if (entry.mode === 'altili') {
+        const evalLegs = (legs: GanyanBotAltiliLeg[]) => {
+          let finished = 0;
+          let hit = 0;
+          legs.forEach((leg) => {
+            const arch = archiveByRaceKey.get(
+              `${entry.dateStr}_${entry.hippoKey}_${leg.raceNumber}`
+            );
+            const winner = arch?.officialTop6?.find((f) => f.rank === 1);
+            if (winner) {
+              legWinnersByRace[leg.raceNumber] = {
+                startNumber: winner.startNumber,
+                name: winner.name,
+                ganyan: winner.ganyan,
+              };
+              finished++;
+              const winTok = String(winner.startNumber).replace(/[^\d]/g, '');
+              if (
+                leg.startNumbers.some(
+                  (num) => String(num).replace(/[^\d]/g, '') === winTok
+                )
+              ) {
+                hit++;
+              }
+            }
+          });
+          return { finished, hit };
+        };
+
+        const eko = evalLegs(entry.result.ekonomikLegs || []);
+        const gen = evalLegs(entry.result.genisLegs || []);
+        const hasResults = eko.finished > 0 || gen.finished > 0;
+        const isWin =
+          (eko.finished >= 6 && eko.hit === eko.finished) ||
+          (gen.finished >= 6 && gen.hit === gen.finished);
+        const statusBadge = hasResults
+          ? isWin
+            ? `6/6 TUTTU · Eko ${eko.hit}/${eko.finished} · Geniş ${gen.hit}/${gen.finished}`
+            : `Eko ${eko.hit}/${eko.finished} · Geniş ${gen.hit}/${gen.finished}`
+          : 'Arşiv Sonucu Bekleniyor';
+
+        items.push({
+          key: k,
+          entry,
+          dateFormatted: formatDateTr(entry.dateStr),
+          statusBadge,
+          isWin,
+          hasResults,
+          legWinnersByRace,
+        });
+      } else {
+        const arch = archiveByRaceKey.get(
+          `${entry.dateStr}_${entry.hippoKey}_${entry.raceNumber}`
+        );
+        const winner = arch?.officialTop6?.find((f) => f.rank === 1);
+        const hasResults = Boolean(winner);
+        let statusBadge = 'Arşiv Sonucu Bekleniyor';
+        let isWin = false;
+        if (winner) {
+          legWinnersByRace[entry.raceNumber] = {
+            startNumber: winner.startNumber,
+            name: winner.name,
+            ganyan: winner.ganyan,
+          };
+          const winTok = String(winner.startNumber).replace(/[^\d]/g, '');
+          const hitPick = entry.result.rankedPicks.find(
+            (p) => String(p.startNumber).replace(/[^\d]/g, '') === winTok
+          );
+          if (hitPick?.rank === 1) {
+            statusBadge = `1. Tahmin Kazandı (#${winTok} ${winner.name})`;
+            isWin = true;
+          } else if (hitPick && hitPick.rank <= 3) {
+            statusBadge = `${hitPick.rank}. Sıradan Bildi (#${winTok})`;
+            isWin = true;
+          } else {
+            statusBadge = `Kazanan: #${winTok} ${winner.name}`;
+          }
+        }
+
+        items.push({
+          key: k,
+          entry,
+          dateFormatted: formatDateTr(entry.dateStr),
+          statusBadge,
+          isWin,
+          hasResults,
+          legWinnersByRace,
+        });
+      }
+    });
+
+    const q = historyQuery.trim().toLocaleLowerCase('tr-TR');
+    return items
+      .filter((it) => {
+        if (historyModeFilter !== 'all' && it.entry.mode !== historyModeFilter) return false;
+        if (!q) return true;
+        const haystack = [
+          it.entry.hippodromeName,
+          it.dateFormatted,
+          it.entry.dateStr,
+          it.entry.mode === 'altili'
+            ? `${it.entry.windowLabel} ${it.entry.result.banko?.horseName || ''} ${it.entry.result.surpriseAlert?.horseName || ''} ${it.entry.result.summary || ''}`
+            : `${it.entry.raceNumber}. koşu ${it.entry.result.rankedPicks.map((p) => p.horseName).join(' ')}`,
+        ]
+          .join(' ')
+          .toLocaleLowerCase('tr-TR');
+        return haystack.includes(q);
+      })
+      .sort((a, b) => b.entry.generatedAt - a.entry.generatedAt);
+  }, [botCache, hippodromes, raceArchives, historyQuery, historyModeFilter]);
 
   const handleAnalyze = () => {
     if (!currentHippo || races.length === 0 || !cacheKey) return;
@@ -1519,6 +1675,264 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
                 );
               })}
             </div>
+          </section>
+        )}
+
+        {/* Shared 365-Day GanyanBot Search History Browser */}
+        {Object.keys(botCache).length > savedBotSummaries.length && (
+          <section className="neu-card rounded-2xl p-3 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                  <CalendarDays className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={2.2} />
+                  <span>Geçmiş GanyanBot Aramaları (Son 365 Gün)</span>
+                  <span className="font-mono text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-700 tabular-nums">
+                    {historicalBotEntries.length} Kayıt
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-snug">
+                  Herkesin yaptırdığı geçmiş GanyanBot taramaları ortak arşivde 1 yıl saklanır; aynı yarışı tekrar taratmadan tahminleri ve resmi sonuçları inceleyebilirsiniz.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <div className="relative flex-1 sm:flex-initial">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={historyQuery}
+                    onChange={(e) => setHistoryQuery(e.target.value)}
+                    placeholder="Şehir, tarih veya at ara..."
+                    className="w-full sm:w-44 pl-8 pr-2.5 py-1.5 rounded-xl bg-white/90 border border-slate-300/80 text-[11.5px] font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-rose-500"
+                  />
+                </div>
+                <div className="inline-flex items-center gap-1 p-0.5 neu-inset-sm rounded-xl text-[10.5px] font-bold">
+                  {(['all', 'altili', 'race'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setHistoryModeFilter(m)}
+                      className={`px-2.5 py-1 rounded-lg transition-colors ${
+                        historyModeFilter === m
+                          ? 'neu-btn-active'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {m === 'all' ? 'Tümü' : m === 'altili' ? 'Altılı' : 'Tek Koşu'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {historicalBotEntries.length === 0 ? (
+              <div className="neu-inset-sm rounded-xl px-3 py-2.5 text-xs text-slate-600">
+                Filtreye uygun geçmiş GanyanBot araması bulunamadı.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                {historicalBotEntries.slice(0, 60).map((item) => {
+                  const isOpen = expandedHistoryKey === item.key;
+                  const genDate = new Date(item.entry.generatedAt).toLocaleString('tr-TR', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  });
+
+                  return (
+                    <div key={item.key} className="neu-inset rounded-xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedHistoryKey((prev) => (prev === item.key ? null : item.key))
+                        }
+                        className="w-full px-3 py-2.5 text-left flex flex-wrap items-center justify-between gap-2 hover:bg-white/40 transition-colors"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="font-mono font-bold text-slate-500 tabular-nums">
+                              {item.dateFormatted}
+                            </span>
+                            <span className="font-extrabold text-rose-700">
+                              {item.entry.hippodromeName}
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="font-bold text-slate-800 truncate">
+                              {item.entry.mode === 'altili'
+                                ? item.entry.windowLabel
+                                : `${item.entry.raceNumber}. Koşu · #${
+                                    item.entry.result.rankedPicks[0]?.startNumber || '-'
+                                  } ${item.entry.result.rankedPicks[0]?.horseName || ''}`}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                            <span className="inline-flex items-center gap-1 font-semibold">
+                              <Lock className="w-2.5 h-2.5 text-slate-400" />
+                              <span>Kayıt: {genDate}</span>
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-extrabold font-mono tabular-nums ${
+                                item.isWin
+                                  ? 'bg-emerald-600 text-white'
+                                  : item.hasResults
+                                    ? 'bg-amber-500/20 text-amber-900'
+                                    : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {item.isWin && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                              <span>{item.statusBadge}</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 shrink-0">
+                          <span>{isOpen ? 'Kapat' : 'İncele'}</span>
+                          {isOpen ? (
+                            <ChevronUp className="w-4 h-4" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4" />
+                          )}
+                        </div>
+                      </button>
+
+                      {isOpen && (
+                        <div className="px-3 pb-3 pt-2 border-t border-slate-300/60 bg-white/50 space-y-2.5 text-xs">
+                          {item.entry.mode === 'altili' ? (
+                            <>
+                              {item.entry.result.summary && (
+                                <p className="text-[11.5px] text-slate-700 leading-relaxed">
+                                  {item.entry.result.summary}
+                                </p>
+                              )}
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                {[
+                                  {
+                                    title: 'AI Ekonomik Şablon',
+                                    legs: item.entry.result.ekonomikLegs || [],
+                                  },
+                                  {
+                                    title: 'AI Geniş / Sürpriz Şablon',
+                                    legs: item.entry.result.genisLegs || [],
+                                  },
+                                ].map((tpl) => {
+                                  const combos = tpl.legs.reduce(
+                                    (acc, l) => acc * Math.max(1, l.startNumbers.length),
+                                    tpl.legs.length > 0 ? 1 : 0
+                                  );
+                                  const tutar = combos * effectiveUnitPrice;
+                                  return (
+                                    <div
+                                      key={tpl.title}
+                                      className="rounded-xl border border-slate-300/70 bg-white/75 p-2.5 space-y-1.5"
+                                    >
+                                      <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-900">
+                                        <span>{tpl.title}</span>
+                                        <span className="font-mono text-rose-700 tabular-nums">
+                                          {tutar > 0 ? `${tutar.toFixed(2)} TL` : ''}
+                                        </span>
+                                      </div>
+                                      <div className="space-y-1">
+                                        {tpl.legs.map((leg) => {
+                                          const win = item.legWinnersByRace[leg.raceNumber];
+                                          const winTok = win
+                                            ? String(win.startNumber).replace(/[^\d]/g, '')
+                                            : '';
+                                          const legHit =
+                                            Boolean(winTok) &&
+                                            leg.startNumbers.some(
+                                              (n) => String(n).replace(/[^\d]/g, '') === winTok
+                                            );
+                                          return (
+                                            <div
+                                              key={`${leg.legIndex}_${leg.raceNumber}`}
+                                              className="flex flex-wrap items-center justify-between gap-1 text-[11px] py-0.5 border-b border-slate-200/70 last:border-0"
+                                            >
+                                              <div className="flex items-center gap-1.5 min-w-0">
+                                                <span className="font-mono font-bold text-slate-500">
+                                                  {leg.legIndex + 1}.A ({leg.raceNumber}.K)
+                                                </span>
+                                                <span className="font-mono font-extrabold text-slate-900">
+                                                  {leg.startNumbers.join(', ')}
+                                                </span>
+                                                {leg.isBanko && (
+                                                  <span className="px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-extrabold">
+                                                    TEK
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {win && (
+                                                <span
+                                                  className={`font-mono text-[10px] font-bold ${
+                                                    legHit ? 'text-emerald-700' : 'text-rose-700'
+                                                  }`}
+                                                >
+                                                  {legHit ? '✓ ' : '✗ '}#{win.startNumber} {win.name}
+                                                </span>
+                                              )}
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </>
+                          ) : (
+                            (() => {
+                              const raceEntry = item.entry;
+                              const raceWin = item.legWinnersByRace[raceEntry.raceNumber];
+                              return (
+                                <div className="space-y-2">
+                                  {raceEntry.result.raceHeadline && (
+                                    <p className="text-[11.5px] text-slate-700 leading-relaxed">
+                                      {raceEntry.result.raceHeadline}
+                                    </p>
+                                  )}
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                    {raceEntry.result.rankedPicks.map((pick) => {
+                                      const isWinnerPick =
+                                        raceWin &&
+                                        String(pick.startNumber).replace(/[^\d]/g, '') ===
+                                          String(raceWin.startNumber).replace(/[^\d]/g, '');
+                                      return (
+                                        <div
+                                          key={pick.startNumber}
+                                          className={`rounded-lg px-2.5 py-1.5 border text-[11px] flex items-start justify-between gap-2 ${
+                                            isWinnerPick
+                                              ? 'bg-emerald-50 border-emerald-300'
+                                              : 'bg-white/80 border-slate-200'
+                                          }`}
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="font-bold text-slate-900 truncate">
+                                              {pick.rank}. #{pick.startNumber} {pick.horseName}
+                                            </div>
+                                            <div className="text-[10px] text-slate-600 line-clamp-2">
+                                              {pick.reason}
+                                            </div>
+                                          </div>
+                                          {isWinnerPick && (
+                                            <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9.5px] font-extrabold shrink-0">
+                                              1. GELDİ
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })()
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
 

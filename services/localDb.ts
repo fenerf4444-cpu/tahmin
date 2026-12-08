@@ -82,6 +82,8 @@ export interface ModelRegistryEntry {
   afterLogLoss?: number;
   afterBrier?: number;
   empiricalPriors?: EmpiricalEntityPriors;
+  calibrationLocked?: boolean;
+  lockedAtMs?: number;
 }
 
 export interface FeatureSnapshotRecord {

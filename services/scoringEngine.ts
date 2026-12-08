@@ -27,6 +27,7 @@ import {
   computeHorseHippodromeBenchmarkSummary,
   doesJockeyNameMatch,
   evaluatePostMonthLayoffState,
+  evaluateRaceCalendarProfile,
   evaluateWorkJockeyGallopSignal,
   filterPastRacesBeforeRace,
   filterPreRaceGallops,
@@ -593,6 +594,7 @@ export function scoreRaceHorses(
     const pastRaces = filterPastRacesBeforeRace(horse.pastRaces || [], targetDateYmd, race.code);
     const hasHistory = pastRaces.length > 0;
     const postMonthState = evaluatePostMonthLayoffState(horse, targetDateYmd, race.code);
+    const raceCalendar = evaluateRaceCalendarProfile(horse, targetDateYmd, race.code);
     const preRaceGallopFilter = filterPreRaceGallops(horse, targetDateYmd, 24);
     const hasGallops = preRaceGallopFilter.hasPreRaceWork;
     const son6Entries = parseSon6Entries(horse.lastSix);
@@ -1128,6 +1130,14 @@ export function scoreRaceHorses(
             ? 'Standart'
             : 'Eksik';
 
+    if (raceCalendar.consistencyMatchesOptimalGap && !raceCalendar.overworkedRisk) {
+      layoffRatio = Math.min(1, layoffRatio + 0.05);
+      insights.push(`Koşu takvimi uyumu: ${raceCalendar.summary}`);
+    } else if (raceCalendar.overworkedRisk) {
+      layoffRatio = Math.max(0.28, layoffRatio - 0.07);
+      insights.push(`Sık koşu takvimi (${raceCalendar.startsLast30d} start / 30g) yorgunluk riski taşıyor`);
+    }
+
     const layoffScore = Number((layoffRatio * wLayoff).toFixed(1));
 
     // ------------------------------------------------------------------
@@ -1639,6 +1649,12 @@ export function scoreRaceHorses(
     const precisionDelta =
       precisionGates >= 4 ? (precisionGates === 5 ? 3.8 : 2.1) : precisionGates <= 1 ? -1.8 : 0;
 
+    if (horseIntel?.fieldEdgeSummary && horseIntel.fundamentalRank === 1 && horseIntel.fieldEdgeSummary.safGucGapVsNext >= 4) {
+      insights.unshift(
+        `Rakiplerine fark: ${horseIntel.fieldEdgeSummary.summary}`
+      );
+    }
+
     if (isMarketUndervalued && surpriseIndex >= 50) {
       insights.unshift(
         `Günün dikkat çeken sürprizi: ${surpriseSignals.slice(0, 3).join(', ').toLocaleLowerCase('tr-TR')} avantajlarıyla bahis oranlarının çok üzerinde şans taşıyor`
@@ -2033,6 +2049,16 @@ export function scoreRaceHorses(
       engineScores,
       agfTrend,
       expertPerspective,
+      calendarProfile: horseIntel?.calendarProfile ?? {
+        daysSinceLast: raceCalendar.daysSinceLast,
+        recentGaps: raceCalendar.recentGaps,
+        startsLast30d: raceCalendar.startsLast30d,
+        startsLast60d: raceCalendar.startsLast60d,
+        cadenceTag: raceCalendar.cadenceTag,
+        readinessScore: raceCalendar.readinessScore,
+        summary: raceCalendar.summary,
+      },
+      fieldEdgeSummary: horseIntel?.fieldEdgeSummary,
       engine2Factors: horseIntel?.engine2Factors,
       engine2Confidence: horseIntel?.engine2Confidence,
       engine2Validation: horseIntel?.engine2Validation,

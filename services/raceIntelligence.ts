@@ -52,12 +52,14 @@ import {
   computeHorseHippodromeBenchmarkSummary,
   diffEquipment,
   evaluatePostMonthLayoffState,
+  evaluateRaceCalendarProfile,
   evaluateWorkJockeyGallopSignal,
   filterPastRacesBeforeRace,
   filterPreRaceGallops,
   HippodromeBenchmarkIndex,
   normalizeHippodromeCityKey,
   parseCalendarDateUtcMs,
+  RaceCalendarProfile,
   sortPastRacesNewestFirst,
 } from './racingMetrics';
 
@@ -128,6 +130,22 @@ export interface HorseIntelligenceOutput {
   };
   postMonthStateLabel?: string;
   postMonthCycleTag?: string;
+  calendarProfile?: {
+    daysSinceLast: number;
+    recentGaps: number[];
+    startsLast30d: number;
+    startsLast60d: number;
+    cadenceTag: RaceCalendarProfile['cadenceTag'];
+    readinessScore: number;
+    summary: string;
+  };
+  fieldEdgeSummary?: {
+    safGucGapVsNext: number;
+    safGucGapVsLeader: number;
+    speedEdgeSecPer100: number | null;
+    hpKgEdge: number | null;
+    summary: string;
+  };
   engine2Factors?: Engine2FactorEvaluation[];
   engine2Confidence?: Engine2ConfidenceSummary;
   engine2Validation?: Engine2ValidationSummary;
@@ -1373,13 +1391,19 @@ export function evaluateRaceIntelligence4(
         : { tokens: [], added: [], removed: [], changed: false };
     const equipBonus = eqDiff.added.length > 0 ? 3.5 : eqDiff.changed ? 2.0 : 0;
 
+    const calendarProfile = evaluateRaceCalendarProfile(horse, targetDateYmd, race.code);
+    const calendarBonus =
+      (calendarProfile.consistencyMatchesOptimalGap && !calendarProfile.overworkedRisk ? 4.5 : 0) +
+      (calendarProfile.readinessScore >= 82 ? 3.5 : calendarProfile.overworkedRisk ? -5.5 : 0);
+
     const fitnessScore = clamp(
       50 +
         fitness.readiness * 0.65 +
         (fitness.prepMatchesHistory ? 8 : 0) +
         (fitness.workoutLoadTrend === 'Artıyor' ? 5 : 0) +
         trajectory.score * 6 +
-        equipBonus,
+        equipBonus +
+        calendarBonus,
       20,
       97
     );
@@ -1671,6 +1695,7 @@ export function evaluateRaceIntelligence4(
       hippoBenchSignal: hippoBench.combinedSignal,
       postMonth,
       postMonthStepBoost,
+      calendarProfile,
       trajectory,
       expectedSec:
         sf.expectedTimeSec ||
@@ -1800,6 +1825,15 @@ export function evaluateRaceIntelligence4(
       item.postMonth.cyclePatternTag === 'POST_45_PEAK_WINNER';
     const multiPillarCombo =
       item.hasKosuGormePlusForm && item.galopSignal >= 0.55 ? 0.11 * kosuGormeMult : 0;
+    const calendarEdgeLogit =
+      (item.calendarProfile.consistencyMatchesOptimalGap && !item.calendarProfile.overworkedRisk
+        ? 0.09
+        : 0) +
+      (item.calendarProfile.readinessScore >= 84
+        ? 0.06
+        : item.calendarProfile.overworkedRisk
+          ? -0.09
+          : 0);
     const evidenceSynergyBoost =
       multiPillarCombo +
       (item.hasKosuGormePlusForm ? 0.09 * kosuGormeMult : 0) +
@@ -1809,7 +1843,8 @@ export function evaluateRaceIntelligence4(
       item.postMonthStepBoost * 0.44 * kosuGormeMult +
       (isElitePostLayoffCycle ? 0.16 * kosuGormeMult : 0) +
       item.hippoBenchSignal * hippoBenchWeight * 0.28 +
-      trajectoryBoost;
+      trajectoryBoost +
+      calendarEdgeLogit;
 
     const runnerHasHistory =
       (item.horse.pastRaces?.length || 0) > 0 || (item.horse.gallops?.length || 0) > 0;
@@ -2142,6 +2177,27 @@ export function evaluateRaceIntelligence4(
     }
   );
 
+  // Compute pure fundamental field superiority gaps across active runners (zero AGF!)
+  const safGucSortedDesc = [...combinedItems]
+    .map((x) => x.safGucScore)
+    .sort((a, b) => b - a);
+  const topSafGuc = safGucSortedDesc[0] ?? 50;
+  const secondSafGuc = safGucSortedDesc[1] ?? topSafGuc;
+  const validPaceVals = combinedItems
+    .map((x) => x.estimatedPacePer100m)
+    .filter((v): v is number => typeof v === 'number' && v > 0);
+  const fieldMeanPaceVal =
+    validPaceVals.length > 0
+      ? validPaceVals.reduce((a, b) => a + b, 0) / validPaceVals.length
+      : null;
+  const validHpKgVals = combinedItems
+    .map((x) => (x.horse.handicap > 0 ? x.horse.handicap / Math.max(46, x.effWeightNow) : 0))
+    .filter((v) => v > 0);
+  const fieldMeanHpKg =
+    validHpKgVals.length > 0
+      ? validHpKgVals.reduce((a, b) => a + b, 0) / validHpKgVals.length
+      : null;
+
   const byHorseId = new Map<string, HorseIntelligenceOutput>();
   combinedItems.forEach((item, idx) => {
     const mc = plOutput.byHorseId.get(item.horse.id)!;
@@ -2149,6 +2205,52 @@ export function evaluateRaceIntelligence4(
     const modelVsMarketEdgePct = Number(
       (fundamentalWinProbPct - item.impliedWinProbPct).toFixed(1)
     );
+    const safGucGapVsLeader = item.safGucScore - topSafGuc;
+    const safGucGapVsNext =
+      item.fundamentalRank === 1 ? item.safGucScore - secondSafGuc : item.safGucScore - topSafGuc;
+    const speedEdgeSecPer100 =
+      item.estimatedPacePer100m !== null && fieldMeanPaceVal !== null
+        ? Number((fieldMeanPaceVal - item.estimatedPacePer100m).toFixed(2))
+        : null;
+    const horseHpKg =
+      item.horse.handicap > 0 ? item.horse.handicap / Math.max(46, item.effWeightNow) : 0;
+    const hpKgEdge =
+      horseHpKg > 0 && fieldMeanHpKg !== null && fieldMeanHpKg > 0
+        ? Number((((horseHpKg - fieldMeanHpKg) / fieldMeanHpKg) * 100).toFixed(1))
+        : null;
+    const edgeParts: string[] = [];
+    if (item.fundamentalRank === 1 && safGucGapVsNext >= 3) {
+      edgeParts.push(`Saf Güç #1 (2. adaya +${safGucGapVsNext}p fark)`);
+    } else if (safGucGapVsLeader >= -3) {
+      edgeParts.push(`Liderle kafa kafaya (${safGucGapVsLeader}p)`);
+    } else {
+      edgeParts.push(`Liderin ${Math.abs(safGucGapVsLeader)}p gerisinde`);
+    }
+    if (speedEdgeSecPer100 !== null && Math.abs(speedEdgeSecPer100) >= 0.04) {
+      edgeParts.push(
+        `hız ${speedEdgeSecPer100 >= 0 ? '+' : ''}${speedEdgeSecPer100.toFixed(2)} sn/100m`
+      );
+    }
+    if (hpKgEdge !== null && Math.abs(hpKgEdge) >= 4) {
+      edgeParts.push(`HP/kg ${hpKgEdge >= 0 ? '+' : ''}%${hpKgEdge.toFixed(0)}`);
+    }
+    const fieldEdgeSummary = {
+      safGucGapVsNext,
+      safGucGapVsLeader,
+      speedEdgeSecPer100,
+      hpKgEdge,
+      summary: edgeParts.join(' · '),
+    };
+    const calendarProfileSummary = {
+      daysSinceLast: item.calendarProfile.daysSinceLast,
+      recentGaps: item.calendarProfile.recentGaps,
+      startsLast30d: item.calendarProfile.startsLast30d,
+      startsLast60d: item.calendarProfile.startsLast60d,
+      cadenceTag: item.calendarProfile.cadenceTag,
+      readinessScore: item.calendarProfile.readinessScore,
+      summary: item.calendarProfile.summary,
+    };
+
     const e2Bundle = evaluateEngine2Factors({
       horse: item.horse,
       race,
@@ -2179,6 +2281,8 @@ export function evaluateRaceIntelligence4(
       postMonthStateLabel:
         item.postMonth.label !== 'Standart Aralık' ? item.postMonth.label : undefined,
       postMonthCycleTag: item.postMonth.cyclePatternTag,
+      calendarProfile: calendarProfileSummary,
+      fieldEdgeSummary,
       reconciliationTag: item.reconciliationTag,
       winProbPct: mc.winProbPct,
       top2ProbPct: mc.top2ProbPct ?? Math.max(mc.winProbPct, Number((mc.winProbPct * 1.65).toFixed(1))),

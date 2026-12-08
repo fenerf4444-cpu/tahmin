@@ -15,6 +15,7 @@ import {
   GanyanBotAltiliLeg,
   GanyanBotCacheEntry,
   Hippodrome,
+  LockedAltiliTemplateRecord,
   WinningCouponLegRecord,
   WinningCouponRecord,
 } from '../types';
@@ -26,6 +27,11 @@ import {
   loadWinningCoupons,
   saveWinningCouponsBatch,
 } from './localDb';
+import {
+  applyScratchOnlyReplacements,
+  buildAltiliTemplateLockKey,
+  hydrateLockedTemplatesForHippodrome,
+} from './templateLockService';
 
 export const WINNING_COUPONS_MIN_DATE = '20261204';
 
@@ -67,7 +73,8 @@ export function detectWinningCouponsForHippodrome(
   hippo: Hippodrome,
   unitPrice: number,
   ownerId = 'local',
-  minDateStr = WINNING_COUPONS_MIN_DATE
+  minDateStr = WINNING_COUPONS_MIN_DATE,
+  lockedTemplatesMap?: Record<string, LockedAltiliTemplateRecord>
 ): WinningCouponRecord[] {
   if (!hippo || !hippo.date || hippo.date < minDateStr) return [];
   const races = hippo.races || [];
@@ -79,6 +86,15 @@ export function detectWinningCouponsForHippodrome(
 
   for (const win of windows) {
     const dashboard = buildHippodromeDashboard(hippo, win);
+    const lockKey = buildAltiliTemplateLockKey(hippo.date, hippo.key, win);
+    const rawLockedRec = lockedTemplatesMap?.[lockKey];
+    const effectiveLockedRec = rawLockedRec
+      ? applyScratchOnlyReplacements(rawLockedRec, hippo).record
+      : null;
+    const activeTemplates = effectiveLockedRec
+      ? hydrateLockedTemplatesForHippodrome(hippo, effectiveLockedRec)
+      : dashboard.templates;
+
     const officialPayout = hippo.altiliPayouts?.[win];
     const payoutTl =
       officialPayout && Number.isFinite(officialPayout.amountTl) && officialPayout.amountTl > 0
@@ -87,7 +103,7 @@ export function detectWinningCouponsForHippodrome(
     const payoutLabel =
       payoutTl != null ? formatTlCurrency(payoutTl) : 'Resmi İkramiye Bekleniyor';
 
-    for (const tpl of dashboard.templates) {
+    for (const tpl of activeTemplates) {
       if (tpl.legs.length !== 6) continue;
       if (
         tpl.id !== 'ekonomik' &&
@@ -467,7 +483,8 @@ export async function evaluateAndSaveWinningCouponsForHippodrome(
   hippo: Hippodrome,
   unitPrice: number,
   ownerUid?: string | null,
-  botCache?: Record<string, GanyanBotCacheEntry>
+  botCache?: Record<string, GanyanBotCacheEntry>,
+  lockedTemplatesMap?: Record<string, LockedAltiliTemplateRecord>
 ): Promise<WinningCouponRecord[]> {
   const minDate = getWinningCouponsRetentionMinDate();
   const effectiveOwner = ownerUid || auth.currentUser?.uid || 'local';
@@ -475,7 +492,8 @@ export async function evaluateAndSaveWinningCouponsForHippodrome(
     hippo,
     unitPrice,
     effectiveOwner,
-    minDate
+    minDate,
+    lockedTemplatesMap
   );
   const botDetected = detectWinningCouponsFromGanyanBot(
     hippo,

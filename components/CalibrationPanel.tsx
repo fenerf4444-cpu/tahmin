@@ -50,6 +50,9 @@ interface CalibrationPanelProps {
   publishedCalibAt?: number | null;
   publishStatusMsg?: string | null;
   onPublishGlobalCalibration?: (next?: AlgorithmSettings) => Promise<boolean> | void;
+  calibrationLocked?: boolean;
+  calibrationLockedAt?: number | null;
+  onToggleCalibrationLock?: (locked: boolean) => Promise<void> | void;
   onRunCalibration: (daysTarget?: number, opts?: { openLockboxNow?: boolean }) => void;
   onApplyCalibratedSettings: (next: AlgorithmSettings) => void;
   onRollbackVersion?: (versionId: string) => void;
@@ -171,6 +174,9 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
   publishedCalibAt = null,
   publishStatusMsg = null,
   onPublishGlobalCalibration,
+  calibrationLocked = false,
+  calibrationLockedAt = null,
+  onToggleCalibrationLock,
   onRunCalibration,
   onApplyCalibratedSettings,
   onRollbackVersion,
@@ -355,6 +361,20 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
                 Son Yayın: {new Date(publishedCalibAt).toLocaleString('tr-TR')}
               </span>
             )}
+            {calibrationLocked && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-lg bg-emerald-700 text-white">
+                <Lock className="w-3 h-3" strokeWidth={2.3} />
+                <span>
+                  Kalibrasyon Kilitli
+                  {calibrationLockedAt
+                    ? ` · ${new Date(calibrationLockedAt).toLocaleTimeString('tr-TR', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
+                    : ''}
+                </span>
+              </span>
+            )}
           </div>
           <h2 className="font-display text-base sm:text-xl font-extrabold text-slate-900">
             {daysTarget} Günlük Kalibrasyon &amp; Sürüm Denetimi
@@ -430,6 +450,27 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
                 <span>{publishingNow ? 'Yayınlanıyor...' : 'Tüm Kullanıcılara Yayınla'}</span>
+              </button>
+            )}
+
+            {adminAuthenticated && onToggleCalibrationLock && (
+              <button
+                type="button"
+                disabled={running}
+                onClick={() => void onToggleCalibrationLock(!calibrationLocked)}
+                className="neu-btn min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold text-slate-800 hover:text-rose-700 whitespace-nowrap inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                {calibrationLocked ? (
+                  <>
+                    <Unlock className="w-3.5 h-3.5 shrink-0 text-amber-700" strokeWidth={2.2} />
+                    <span>Kalibrasyon Kilidini Aç</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-emerald-700" strokeWidth={2.2} />
+                    <span>Kalibrasyonu Kilitle</span>
+                  </>
+                )}
               </button>
             )}
           </div>
@@ -1154,7 +1195,11 @@ export const CalibrationPanel: React.FC<CalibrationPanelProps> = ({
               )}
 
               {/* Changes Card */}
-              <CalibrationChangesCard report={report} />
+              <CalibrationChangesCard
+                report={report}
+                calibrationLocked={calibrationLocked}
+                lockedAtMs={calibrationLockedAt}
+              />
 
               {/* "Neden Değişti?" Parameter Diffs + Lock/Unlock */}
               {summary && (

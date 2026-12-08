@@ -613,6 +613,29 @@ export interface ScoreBreakdown {
   engineScores?: { selfcal: number; v3: number; legacy: number };
   agfTrend?: AgfTrendSummary; // Historical vs today AGF shift & scoring contribution
   expertPerspective?: ExpertPerspective;
+  calendarProfile?: {
+    daysSinceLast: number;
+    recentGaps: number[];
+    startsLast30d: number;
+    startsLast60d: number;
+    cadenceTag:
+      | 'Taze Dinlenmiş'
+      | 'İdeal Döngü'
+      | 'Hedef Yarış (2./3. Koşu)'
+      | 'Dinçlik Penceresi'
+      | 'Sık Yarış Riski'
+      | 'Uzun Ara Dönüşü'
+      | 'İlk Start / Veri Az';
+    readinessScore: number;
+    summary: string;
+  };
+  fieldEdgeSummary?: {
+    safGucGapVsNext: number;
+    safGucGapVsLeader: number;
+    speedEdgeSecPer100: number | null;
+    hpKgEdge: number | null;
+    summary: string;
+  };
   engine2Factors?: Engine2FactorEvaluation[];
   engine2Confidence?: Engine2ConfidenceSummary;
   engine2Validation?: Engine2ValidationSummary;
@@ -1034,6 +1057,7 @@ export interface AiCalibrationSyncReport {
   generatedAt?: number;
   strategySummary: string;
   emphasisDirections: string[];
+  humanIntuitionNotes?: string[];
   knobChangesSummary: string;
   riskNote?: string;
   appliedVsQuantitative: boolean;
@@ -1490,6 +1514,8 @@ export type GanyanBotCacheEntry =
 
 export interface PublishedCalibrationRecord {
   publishedAt: number;
+  calibrationLocked?: boolean;
+  lockedAtMs?: number | null;
   settings: AlgorithmSettings;
   modelVersionId?: string | null;
   calibrationStatus?: 'calibrated' | 'research_only';
@@ -1626,4 +1652,70 @@ export interface WinningCouponRecord {
   payoutLabel: string;
   legs: WinningCouponLegRecord[];
   createdAtMs: number;
+}
+
+export interface LockedAltiliTemplateHorsePick {
+  horseId: string;
+  startNumber: string;
+  name: string;
+  role: 'Tek' | 'Favori' | 'Rakip' | 'Sürpriz';
+  predictionScore: number;
+  winProbPct?: number;
+  agfPct?: number;
+}
+
+export interface LockedAltiliTemplateLegSnapshot {
+  raceIndex: number;
+  raceNumber: number;
+  raceTime: string;
+  distance: string;
+  surfaceLabel: string;
+  isBanko: boolean;
+  legNote: string;
+  guidanceTag?: 'Sağlam Banko' | 'Az Atla Favori + Sürpriz' | 'Sürpriz Odaklı' | 'Dengeli Geçiş';
+  coveragePct?: number;
+  legDifficulty?: 'Banko' | 'Dengeli' | 'Zorlu';
+  horses: LockedAltiliTemplateHorsePick[];
+}
+
+export interface LockedAltiliTemplateItem {
+  id: 'ekonomik' | 'genis' | 'riskli';
+  title: string;
+  subtitle: string;
+  styleTag: string;
+  combinationCount: number;
+  estimatedHitPct?: number;
+  avgCoveragePct?: number;
+  bankoCount?: number;
+  summaryNote: string;
+  legs: LockedAltiliTemplateLegSnapshot[];
+}
+
+export interface LockedAltiliScratchSwapEntry {
+  templateId: 'ekonomik' | 'genis' | 'riskli';
+  raceNumber: number;
+  removedHorseId: string;
+  removedStartNumber: string;
+  removedHorseName: string;
+  replacementHorseId: string;
+  replacementStartNumber: string;
+  replacementHorseName: string;
+  swappedAtMs: number;
+}
+
+export interface LockedAltiliTemplateRecord {
+  lockKey: string; // `${dateStr}_${hippoKey}_${window}`
+  dateStr: string;
+  hippoKey: string;
+  hippodromeName: string;
+  window: 'first' | 'second';
+  windowLabel: string;
+  firstRaceNumber: number;
+  firstRaceTime: string;
+  firstRaceUtcMs: number;
+  lockTriggerUtcMs: number; // firstRaceUtcMs - 4 * 3600 * 1000
+  lockedAtMs: number;
+  lastScratchUpdatedAtMs?: number;
+  scratchSwaps?: LockedAltiliScratchSwapEntry[];
+  templates: LockedAltiliTemplateItem[];
 }

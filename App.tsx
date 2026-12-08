@@ -56,6 +56,7 @@ import {
   saveGanyanBotHistoryCache,
   saveLastCalibrationReport,
   saveLockedHippodrome,
+  saveModelRegistry,
   saveSameDayBulletinSnapshot,
 } from './services/localDb';
 import {
@@ -64,6 +65,18 @@ import {
   pushLocalWinningCouponsToFirestore,
   subscribePublicWinningCoupons,
 } from './services/winningCouponService';
+import {
+  applyScratchOnlyReplacements,
+  buildAltiliTemplateLockKey,
+  buildLockedAltiliRecordFromHippodrome,
+  computeAltiliWindowTiming,
+  fetchServerLockedAltiliTemplates,
+  hasHippodromeWindowScoredHorses,
+  loadLocalLockedAltiliTemplates,
+  mergeLockedAltiliTemplatesMap,
+  persistLocalLockedAltiliTemplates,
+  publishLockedAltiliTemplateToServer,
+} from './services/templateLockService';
 import {
   fetchServerSharedGanyanBotAnalyses,
   mergeGanyanBotCaches,
@@ -119,6 +132,7 @@ import {
   GanyanBotLearningLedger,
   Hippodrome,
   Horse,
+  LockedAltiliTemplateRecord,
   ModelVersionEntry,
   PastRace,
   PublishedCalibrationRecord,
@@ -627,6 +641,23 @@ const App: React.FC = () => {
     return ts > 0 ? ts : null;
   });
   const [publishStatusMsg, setPublishStatusMsg] = useState<string | null>(null);
+  const [publishedCalibSynced, setPublishedCalibSynced] = useState<boolean>(false);
+  const [calibrationLocked, setCalibrationLocked] = useState<boolean>(false);
+  const calibrationLockedRef = useRef<boolean>(false);
+  useEffect(() => {
+    calibrationLockedRef.current = calibrationLocked;
+  }, [calibrationLocked]);
+  const [calibrationLockedAt, setCalibrationLockedAt] = useState<number | null>(null);
+  const [lockedAltiliTemplatesMap, setLockedAltiliTemplatesMap] = useState<
+    Record<string, LockedAltiliTemplateRecord>
+  >(loadLocalLockedAltiliTemplates);
+  const lockedAltiliTemplatesRef = useRef<Record<string, LockedAltiliTemplateRecord>>(
+    lockedAltiliTemplatesMap
+  );
+  useEffect(() => {
+    lockedAltiliTemplatesRef.current = lockedAltiliTemplatesMap;
+  }, [lockedAltiliTemplatesMap]);
+  const inFlightTemplateLocksRef = useRef<Set<string>>(new Set());
 
   // Selections
   const [selectedHippodromeIndex, setSelectedHippodromeIndex] = useState<number>(0);
@@ -690,6 +721,8 @@ const App: React.FC = () => {
   const firebaseUserRef = useRef<User | null>(null);
   const harvestedPastSessionRef = useRef<boolean>(false);
   const archivedHippoKeysRef = useRef<Set<string>>(new Set());
+  const eodSavedHippoKeysRef = useRef<Set<string>>(new Set());
+  const eodSelfLearnInFlightRef = useRef<boolean>(false);
   const bootTokenRef = useRef<number>(0);
   const userManuallyPickedHippoRef = useRef<boolean>(false);
   const sameDayCacheRef = useRef<FullResponse | null>(null);
@@ -854,8 +887,15 @@ const App: React.FC = () => {
   }, []);
 
   const handleSettingsChange = useCallback(
-    (nextSettings: AlgorithmSettings) => {
+    (nextSettings: AlgorithmSettings, opts?: { bypassLock?: boolean }) => {
       if (!getInMemoryAdminToken()) return;
+      if (calibrationLockedRef.current && !opts?.bypassLock) {
+        setPublishStatusMsg(
+          'Kalibrasyon kilitli — yeni kalibrasyon yapılana veya Yönetici Panelinden kilidi açılana kadar ayarlar sabit.'
+        );
+        window.setTimeout(() => setPublishStatusMsg(null), 4500);
+        return;
+      }
       settingsRef.current = nextSettings;
       setAlgorithmSettings(nextSettings);
       try {
@@ -891,10 +931,14 @@ const App: React.FC = () => {
       conditionalLogitWeights?: Record<string, number>;
       empiricalPriors?: EmpiricalEntityPriors;
       summaryReport?: CalibrationReport | null;
+      calibrationLocked?: boolean;
+      lockedAtMs?: number | null;
       explicitToken?: string | null;
     }): Promise<boolean> => {
       const tok = params.explicitToken || getInMemoryAdminToken();
       if (!tok) return false;
+      const lockedFlag = params.calibrationLocked ?? true;
+      const lockedTs = lockedFlag ? params.lockedAtMs ?? Date.now() : null;
       try {
         const resp = await fetch('/api/calibration/publish', {
           method: 'POST',
@@ -910,14 +954,30 @@ const App: React.FC = () => {
             conditionalLogitWeights: params.conditionalLogitWeights,
             empiricalPriors: params.empiricalPriors,
             summaryReport: params.summaryReport ?? null,
+            calibrationLocked: lockedFlag,
+            lockedAtMs: lockedTs,
           }),
         });
         const json = await resp.json().catch(() => null);
         if (resp.ok && json?.publishedAt) {
           const ts = Number(json.publishedAt);
+          const nextLocked = Boolean(json.published?.calibrationLocked ?? lockedFlag);
+          const nextLockedAt =
+            typeof json.published?.lockedAtMs === 'number'
+              ? json.published.lockedAtMs
+              : nextLocked
+                ? ts
+                : null;
+          calibrationLockedRef.current = nextLocked;
+          setCalibrationLocked(nextLocked);
+          setCalibrationLockedAt(nextLockedAt);
           persistPublishedCalibTs(ts);
           setPublishedCalibAt(ts);
-          setPublishStatusMsg('Son kalibrasyon tüm kullanıcılar için sunucuda yayınlandı.');
+          setPublishStatusMsg(
+            nextLocked
+              ? 'Son kalibrasyon kilitlendi ve tüm kullanıcılar için sunucuda yayınlandı.'
+              : 'Son kalibrasyon tüm kullanıcılar için sunucuda yayınlandı.'
+          );
           window.setTimeout(() => setPublishStatusMsg(null), 5000);
           return true;
         }
@@ -973,12 +1033,69 @@ const App: React.FC = () => {
     persistGanyanBotConfig(synced);
   }, []);
 
+  const handleToggleCalibrationLock = useCallback(async (locked: boolean): Promise<void> => {
+    const tok = getInMemoryAdminToken();
+    if (!tok) {
+      setPublishStatusMsg('Kalibrasyon kilidini değiştirmek için Yönetici oturumunu açın.');
+      window.setTimeout(() => setPublishStatusMsg(null), 4500);
+      return;
+    }
+    const nextAt = locked ? Date.now() : null;
+    calibrationLockedRef.current = locked;
+    setCalibrationLocked(locked);
+    setCalibrationLockedAt(nextAt);
+    try {
+      const reg = await loadModelRegistry();
+      if (reg) {
+        await saveModelRegistry({
+          ...reg,
+          calibrationLocked: locked,
+          lockedAtMs: nextAt ?? undefined,
+        });
+      }
+    } catch {
+      // Non-blocking registry update
+    }
+    try {
+      const resp = await fetch('/api/calibration/lock', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tok}`,
+        },
+        body: JSON.stringify({ locked }),
+      });
+      if (resp.ok) {
+        const json = await resp.json().catch(() => null);
+        const srvLocked = Boolean(json?.calibrationLocked ?? locked);
+        const srvAt = typeof json?.lockedAtMs === 'number' ? json.lockedAtMs : nextAt;
+        calibrationLockedRef.current = srvLocked;
+        setCalibrationLocked(srvLocked);
+        setCalibrationLockedAt(srvAt);
+      }
+    } catch {
+      // Local lock state updated even if offline
+    }
+    setPublishStatusMsg(
+      locked
+        ? 'Kalibrasyon kilitlendi — yeni bir kalibrasyon çalıştırılana kadar sabit kalacak.'
+        : 'Kalibrasyon kilidi açıldı — ayarlar yeniden düzenlenebilir.'
+    );
+    window.setTimeout(() => setPublishStatusMsg(null), 5000);
+  }, []);
+
   const runBotLearningCheck = useCallback(
     (
       hippodromes: Hippodrome[],
       botCache: Record<string, GanyanBotCacheEntry>,
       forceManualApply = false
     ) => {
+      if (forceManualApply && calibrationLockedRef.current) {
+        setBotLearningStatusMsg(
+          'Kalibrasyon kilitli olduğu için ağırlıklar değiştirilmedi. Yeni kalibrasyon yapabilir veya Yönetici Panelinden kilidi açabilirsiniz.'
+        );
+        return;
+      }
       if (!hippodromes.length || Object.keys(botCache).length === 0) {
         if (forceManualApply && botLearningLedgerRef.current.goodCount > 0) {
           const { updatedSettings, changed, deltaSummary } = deriveMainCalibrationImprovement(
@@ -1015,10 +1132,11 @@ const App: React.FC = () => {
 
       let workingLedger = evalRes.ledger;
       const shouldAutoApply =
+        !calibrationLockedRef.current &&
         hasAdminSession &&
         evalRes.newlyGoodCount > 0 &&
         ganyanBotConfigRef.current.autoLearnToMainCalibration;
-      const allowManualApply = hasAdminSession && forceManualApply;
+      const allowManualApply = !calibrationLockedRef.current && hasAdminSession && forceManualApply;
 
       if (evalRes.newEntries.length > 0) {
         botLearningLedgerRef.current = workingLedger;
@@ -1054,6 +1172,11 @@ const App: React.FC = () => {
   );
 
   const handleResetSettings = useCallback(() => {
+    if (calibrationLockedRef.current) {
+      setPublishStatusMsg('Kalibrasyon kilitli — sıfırlamadan önce Yönetici Panelinden kilidi açın.');
+      window.setTimeout(() => setPublishStatusMsg(null), 4500);
+      return;
+    }
     handleSettingsChange(DEFAULT_ALGORITHM_SETTINGS);
   }, [handleSettingsChange]);
 
@@ -1219,7 +1342,8 @@ const App: React.FC = () => {
           mergedSnapshot,
           settingsRef.current.altiliUnitPrice ?? 1.25,
           firebaseUserRef.current?.uid,
-          ganyanBotCacheRef.current
+          ganyanBotCacheRef.current,
+          lockedAltiliTemplatesRef.current
         ).then((savedCoupons) => {
           if (savedCoupons.length > 0) {
             const hasNewWinner = savedCoupons.some((c) => !knownWinningIdsRef.current.has(c.couponId));
@@ -1679,6 +1803,18 @@ const App: React.FC = () => {
         if (active) setBotLedgerReady(true);
       });
 
+    fetchServerLockedAltiliTemplates()
+      .then((serverRecords) => {
+        if (!active || Object.keys(serverRecords).length === 0) return;
+        setLockedAltiliTemplatesMap((prev) => {
+          const merged = mergeLockedAltiliTemplatesMap(serverRecords, prev);
+          lockedAltiliTemplatesRef.current = merged;
+          persistLocalLockedAltiliTemplates(merged);
+          return merged;
+        });
+      })
+      .catch(() => {});
+
     loadModelRegistry()
       .then((registry) => {
         if (!active || !registry) return;
@@ -1690,6 +1826,10 @@ const App: React.FC = () => {
         setActiveSegmentTemperatures(nextSegs);
         setActiveConditionalLogitWeights(nextCond);
         setActiveModelVersionId(nextVer);
+        const regLocked = registry.calibrationLocked ?? true;
+        calibrationLockedRef.current = regLocked;
+        setCalibrationLocked(regLocked);
+        setCalibrationLockedAt(registry.lockedAtMs ?? registry.updatedAt ?? null);
         if (registry.updatedAt && registry.updatedAt > lastCalibTsRef.current) {
           lastCalibTsRef.current = registry.updatedAt;
           persistLastCalibTs(registry.updatedAt);
@@ -1741,6 +1881,13 @@ const App: React.FC = () => {
       .then((payload: { published?: PublishedCalibrationRecord | null } | null) => {
         if (!active || !payload?.published?.settings) return;
         const pub = payload.published;
+        const pubLocked = pub.calibrationLocked ?? true;
+        const pubLockedAt =
+          typeof pub.lockedAtMs === 'number' ? pub.lockedAtMs : pubLocked ? pub.publishedAt : null;
+        calibrationLockedRef.current = pubLocked;
+        setCalibrationLocked(pubLocked);
+        setCalibrationLockedAt(pubLockedAt);
+
         const localPublishedTs = loadPublishedCalibTs();
         const isAdminNow = Boolean(getInMemoryAdminToken());
         if (isAdminNow && pub.publishedAt <= localPublishedTs) {
@@ -1814,7 +1961,10 @@ const App: React.FC = () => {
             : curr
         );
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setPublishedCalibSynced(true);
+      });
 
     let unsubCloud = () => {};
     const unsubAuth = onFirebaseUserChanged((user) => {
@@ -1903,7 +2053,8 @@ const App: React.FC = () => {
           h,
           settingsRef.current.altiliUnitPrice ?? 1.25,
           firebaseUserRef.current?.uid,
-          ganyanBotCacheRef.current
+          ganyanBotCacheRef.current,
+          lockedAltiliTemplatesRef.current
         ).then((savedCoupons) => {
           if (savedCoupons.length > 0) {
             setWinningCoupons((prev) => mergeWinningCouponLists(savedCoupons, prev));
@@ -1913,16 +2064,19 @@ const App: React.FC = () => {
     });
   }, [data, handleCloudError]);
 
-  // Re-evaluate all finished 6/6 winning coupons (GanyanRadar & GanyanBot) whenever race results, payouts, or bot predictions update
+  // Re-evaluate all finished 6/6 winning coupons (GanyanRadar & GanyanBot) whenever race results, payouts, locked templates, or bot predictions update
   const winningEvalSigRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     if (!data?.hippodromes?.length) return;
     const botKeyCount = Object.keys(ganyanBotCache).length;
+    const tplLockSig = Object.values(lockedAltiliTemplatesMap)
+      .map((r) => `${r.lockKey}:${r.lastScratchUpdatedAtMs || r.lockedAtMs}`)
+      .join('|');
     data.hippodromes.forEach((h) => {
       if (!h?.date || h.date < '20261204') return;
       const finishedCount = h.races.filter((r) => raceHasOfficialResults(r)).length;
       if (finishedCount < 6) return;
-      const sig = `${finishedCount}:${h.altiliPayouts?.first?.amountTl ?? 0}:${h.altiliPayouts?.second?.amountTl ?? 0}:${botKeyCount}`;
+      const sig = `${finishedCount}:${h.altiliPayouts?.first?.amountTl ?? 0}:${h.altiliPayouts?.second?.amountTl ?? 0}:${botKeyCount}:${tplLockSig}`;
       const mapKey = `${h.date}_${h.key}`;
       if (winningEvalSigRef.current.get(mapKey) === sig) return;
       winningEvalSigRef.current.set(mapKey, sig);
@@ -1931,7 +2085,8 @@ const App: React.FC = () => {
         h,
         settingsRef.current.altiliUnitPrice ?? 1.25,
         firebaseUserRef.current?.uid,
-        ganyanBotCache
+        ganyanBotCache,
+        lockedAltiliTemplatesMap
       ).then((savedCoupons) => {
         if (savedCoupons.length > 0) {
           const hasNewWinner = savedCoupons.some((c) => !knownWinningIdsRef.current.has(c.couponId));
@@ -1941,7 +2096,7 @@ const App: React.FC = () => {
         }
       });
     });
-  }, [data, ganyanBotCache]);
+  }, [data, ganyanBotCache, lockedAltiliTemplatesMap]);
 
   // Subscribe to public winning coupons feed (IndexedDB + Firestore /winningCoupons)
   useEffect(() => {
@@ -1962,6 +2117,84 @@ const App: React.FC = () => {
       });
     });
   }, []);
+
+  // Per-city 4-hour pre-Altılı template freeze & scratch-only replacement monitor
+  useEffect(() => {
+    if (!publishedCalibSynced || !data?.hippodromes?.length) return;
+
+    const evaluateTemplateLocks = () => {
+      const hippos = dataRef.current?.hippodromes || [];
+      const nowMs = Date.now();
+      for (const hippo of hippos) {
+        if (!hippo?.races || hippo.races.length < 6) continue;
+        const windows: Array<'first' | 'second'> =
+          hippo.races.length >= 7 ? ['first', 'second'] : ['first'];
+
+        for (const win of windows) {
+          const timing = computeAltiliWindowTiming(hippo, win, nowMs);
+          if (!timing || !timing.isWithinFourHours) continue;
+          if (!hasHippodromeWindowScoredHorses(hippo, win)) continue;
+
+          const lockKey = buildAltiliTemplateLockKey(hippo.date, hippo.key, win);
+          const existing = lockedAltiliTemplatesRef.current[lockKey];
+
+          if (!existing) {
+            if (inFlightTemplateLocksRef.current.has(`create:${lockKey}`)) continue;
+            const created = buildLockedAltiliRecordFromHippodrome(hippo, win, nowMs);
+            if (!created) continue;
+            inFlightTemplateLocksRef.current.add(`create:${lockKey}`);
+
+            const nextMap = { ...lockedAltiliTemplatesRef.current, [lockKey]: created };
+            lockedAltiliTemplatesRef.current = nextMap;
+            persistLocalLockedAltiliTemplates(nextMap);
+            setLockedAltiliTemplatesMap(nextMap);
+
+            void publishLockedAltiliTemplateToServer(created, 'create')
+              .then((canonical) => {
+                setLockedAltiliTemplatesMap((prev) => {
+                  const merged = mergeLockedAltiliTemplatesMap({ [lockKey]: canonical }, prev);
+                  lockedAltiliTemplatesRef.current = merged;
+                  persistLocalLockedAltiliTemplates(merged);
+                  return merged;
+                });
+              })
+              .finally(() => {
+                inFlightTemplateLocksRef.current.delete(`create:${lockKey}`);
+              });
+          } else {
+            const swapRes = applyScratchOnlyReplacements(existing, hippo);
+            if (swapRes.changed) {
+              const sig = `swap:${lockKey}:${swapRes.record.lastScratchUpdatedAtMs}`;
+              if (inFlightTemplateLocksRef.current.has(sig)) continue;
+              inFlightTemplateLocksRef.current.add(sig);
+
+              const nextMap = { ...lockedAltiliTemplatesRef.current, [lockKey]: swapRes.record };
+              lockedAltiliTemplatesRef.current = nextMap;
+              persistLocalLockedAltiliTemplates(nextMap);
+              setLockedAltiliTemplatesMap(nextMap);
+
+              void publishLockedAltiliTemplateToServer(swapRes.record, 'scratch_update')
+                .then((canonical) => {
+                  setLockedAltiliTemplatesMap((prev) => {
+                    const merged = mergeLockedAltiliTemplatesMap({ [lockKey]: canonical }, prev);
+                    lockedAltiliTemplatesRef.current = merged;
+                    persistLocalLockedAltiliTemplates(merged);
+                    return merged;
+                  });
+                })
+                .finally(() => {
+                  inFlightTemplateLocksRef.current.delete(sig);
+                });
+            }
+          }
+        }
+      }
+    };
+
+    evaluateTemplateLocks();
+    const timer = window.setInterval(evaluateTemplateLocks, 60_000);
+    return () => window.clearInterval(timer);
+  }, [data, publishedCalibSynced]);
 
   // Persist same-day bulletin in IndexedDB so finished races/predictions stay intact until Turkey midnight
   useEffect(() => {
@@ -2093,6 +2326,153 @@ const App: React.FC = () => {
     if (!hasAnyFinishedMatch) return;
     runBotLearningCheck(data.hippodromes, ganyanBotCache, false);
   }, [botLedgerReady, data, ganyanBotCache, runBotLearningCheck]);
+
+  // Automatic end-of-day results saving & self-learning calibration pass when cities complete
+  useEffect(() => {
+    if (!hasLoadedBulletin || !data?.hippodromes?.length) return;
+
+    const completedHippos = data.hippodromes.filter(
+      (h) => h.races.length > 0 && h.races.every((r) => raceHasOfficialResults(r))
+    );
+    if (completedHippos.length === 0) return;
+
+    const unsavedCompleted = completedHippos.filter(
+      (h) => !eodSavedHippoKeysRef.current.has(`${h.date}_${h.key}`)
+    );
+
+    if (unsavedCompleted.length > 0) {
+      unsavedCompleted.forEach((h) => {
+        eodSavedHippoKeysRef.current.add(`${h.date}_${h.key}`);
+        void archiveLiveHippodromeBulletin(
+          h,
+          settingsRef.current,
+          firebaseUserRef.current?.uid
+        )
+          .then((mergedRows) => {
+            if (mergedRows?.length) setRaceArchives(mergedRows);
+          })
+          .catch(() => {});
+
+        const modelVer = intelOverridesRef.current.modelVersion || 'e2_v4';
+        h.races.forEach((raceItem) => {
+          if (raceItem.hasOfficialResults) {
+            void freezeOrLoadRaceSnapshot({
+              race: raceItem,
+              hippoKey: h.key,
+              raceDate: h.date,
+              modelVersion: modelVer,
+            });
+          }
+        });
+
+        void evaluateAndSaveWinningCouponsForHippodrome(
+          h,
+          settingsRef.current.altiliUnitPrice ?? 1.25,
+          firebaseUserRef.current?.uid,
+          ganyanBotCacheRef.current,
+          lockedAltiliTemplatesRef.current
+        ).then((savedCoupons) => {
+          if (savedCoupons.length > 0) {
+            savedCoupons.forEach((c) => knownWinningIdsRef.current.add(c.couponId));
+            setWinningCoupons((prev) => mergeWinningCouponLists(savedCoupons, prev));
+          }
+        });
+      });
+
+      if (Object.keys(ganyanBotCacheRef.current).length > 0) {
+        runBotLearningCheck(data.hippodromes, ganyanBotCacheRef.current, false);
+      }
+    }
+
+    const learningSig = `${data.dateStr}_${completedHippos.map((h) => h.key).sort().join(',')}`;
+    let alreadyLearnedSig = '';
+    try {
+      alreadyLearnedSig = localStorage.getItem('ganyanradar_eod_selflearn_sig_v1') || '';
+    } catch {
+      alreadyLearnedSig = '';
+    }
+    if (alreadyLearnedSig === learningSig || eodSelfLearnInFlightRef.current) return;
+
+    eodSelfLearnInFlightRef.current = true;
+    const runEodSelfLearn = async () => {
+      try {
+        // 1) Refresh empirical jockey/trainer/sire priors from latest 365-day archives
+        const archiveRows = raceArchivesRef.current;
+        if (archiveRows.length > 0) {
+          const freshArchivePriors = deriveArchiveEmpiricalPriors(archiveRows);
+          const mergedPriors = mergeEmpiricalEntityPriors(
+            intelOverridesRef.current.empiricalPriors,
+            freshArchivePriors
+          );
+          if (mergedPriors) {
+            setActiveEmpiricalPriors(mergedPriors);
+            intelOverridesRef.current = {
+              ...intelOverridesRef.current,
+              empiricalPriors: mergedPriors,
+            };
+          }
+        }
+
+        // 2) If admin calibration is NOT locked, execute background self-learning weight/conditional refinement
+        if (!calibrationLockedRef.current) {
+          const report = await runMultiDayCalibration(
+            settingsRef.current,
+            10,
+            undefined,
+            data.hippodromes,
+            undefined,
+            { useAiSync: false }
+          ).catch(() => null);
+
+          if (report) {
+            setCalibrationReport(report);
+            saveLastCalibrationReport(report).catch(() => {});
+            const nextPriors = mergeEmpiricalEntityPriors(
+              report.empiricalPriors,
+              intelOverridesRef.current.empiricalPriors
+            );
+            const nextSegs = report.selfCalSummary?.segmentTemperatures;
+            const nextCond = report.conditionalLogitWeights as
+              | Partial<ConditionalLogitWeights>
+              | undefined;
+            const nextIntel = {
+              empiricalPriors: nextPriors,
+              segmentTemperatures: nextSegs,
+              conditionalLogitWeights: nextCond,
+              calibrationStatus: 'calibrated' as const,
+              modelVersion: report.modelRegistryVersion || 'e2_eod',
+            };
+            intelOverridesRef.current = nextIntel;
+            setActiveEmpiricalPriors(nextPriors);
+            setActiveSegmentTemperatures(nextSegs);
+            setActiveConditionalLogitWeights(nextCond);
+            handleSettingsChange({
+              ...report.calibratedSettings,
+              simulationLuckPct: settingsRef.current.simulationLuckPct,
+              altiliUnitPrice:
+                settingsRef.current.altiliUnitPrice ?? DEFAULT_ALGORITHM_SETTINGS.altiliUnitPrice,
+            });
+          }
+        }
+
+        try {
+          localStorage.setItem('ganyanradar_eod_selflearn_sig_v1', learningSig);
+        } catch {
+          // Ignore storage quota errors
+        }
+        setArchiveStatusMsg(
+          `Gün sonu: ${completedHippos.length} hipodrom resmi sonuçları arşivlendi ve model öz-öğrenimi güncellendi.`
+        );
+      } finally {
+        eodSelfLearnInFlightRef.current = false;
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      void runEodSelfLearn();
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [hasLoadedBulletin, data, handleSettingsChange, runBotLearningCheck]);
 
   // Fetch official TJK race results and reveal the table's "Sonuç" column when clicked
   const handleFetchOfficialResults = useCallback(
@@ -2285,12 +2665,15 @@ const App: React.FC = () => {
           modelVersion: nextVer,
         };
         intelOverridesRef.current = nextIntel;
-        handleSettingsChange(calibratedSettings);
+        handleSettingsChange(calibratedSettings, { bypassLock: true });
         loadModelVersions().then(setModelVersions).catch(() => {});
 
         const nowTs = Date.now();
         lastCalibTsRef.current = nowTs;
         persistLastCalibTs(nowTs);
+        calibrationLockedRef.current = true;
+        setCalibrationLocked(true);
+        setCalibrationLockedAt(nowTs);
         const todayKey = dataRef.current?.dateStr || getDateString(0);
         calibratedDateRef.current = todayKey;
         persistCalibratedDateStr(todayKey);
@@ -2322,11 +2705,13 @@ const App: React.FC = () => {
           conditionalLogitWeights: nextCond as Record<string, number> | undefined,
           empiricalPriors: nextPriors,
           summaryReport: report,
+          calibrationLocked: true,
+          lockedAtMs: nowTs,
         });
 
         setLastDashCalibratedAt(nowTs);
         setDashCalibMsg(
-          `${daysTarget} günlük global kalibrasyon tamamlandı — tüm bültenler sabitlendi.`
+          `${daysTarget} günlük global kalibrasyon tamamlandı — kalibrasyon ve tüm bültenler kilitlendi.`
         );
         setCalibProgressDetail({
           phase: 'done',
@@ -2335,7 +2720,7 @@ const App: React.FC = () => {
           daysTarget,
           racesCollected: report.totalRacesAnalyzed,
           stepLabel: 'Tüm Bültenler Kilitlendi',
-          message: `${report.daysAnalyzed} gün · ${report.totalRacesAnalyzed} koşu analizi tüm bültenlere uygulandı.`,
+          message: `${report.daysAnalyzed} gün · ${report.totalRacesAnalyzed} koşu analizi tüm bültenlere uygulandı ve kilitlendi.`,
         });
       } catch (e: any) {
         const msg = e?.message || 'Kalibrasyon sırasında bir hata oluştu.';
@@ -2370,12 +2755,15 @@ const App: React.FC = () => {
       const nowTs = Date.now();
       lastCalibTsRef.current = nowTs;
       persistLastCalibTs(nowTs);
+      calibrationLockedRef.current = true;
+      setCalibrationLocked(true);
+      setCalibrationLockedAt(nowTs);
       const nextSettings: AlgorithmSettings = {
         ...target.calibratedSettings,
         softmaxTemperature: target.softmaxTemperature,
         simulationLuckPct: settingsRef.current.simulationLuckPct,
       };
-      handleSettingsChange(nextSettings);
+      handleSettingsChange(nextSettings, { bypassLock: true });
       await publishCalibrationSnapshot({
         settings: nextSettings,
         modelVersionId: target.versionId,
@@ -2384,6 +2772,8 @@ const App: React.FC = () => {
         conditionalLogitWeights: nextCond as Record<string, number> | undefined,
         empiricalPriors: target.empiricalPriors,
         summaryReport: calibrationReport,
+        calibrationLocked: true,
+        lockedAtMs: nowTs,
       });
     },
     [calibrationReport, handleSettingsChange, publishCalibrationSnapshot]
@@ -2632,12 +3022,16 @@ const App: React.FC = () => {
           modelVersion: nextVer,
         };
         intelOverridesRef.current = nextIntel;
-        handleSettingsChange(calibratedSettings);
+        handleSettingsChange(calibratedSettings, { bypassLock: true });
 
         // Enrich target hippodrome races BEFORE locking so locked scores use full pastRaces & gallops
         await enrichHippodromeAllRaces(hippoIdx, dataRef.current, calibratedSettings);
 
         const nowTs = Date.now();
+        calibrationLockedRef.current = true;
+        setCalibrationLocked(true);
+        setCalibrationLockedAt(nowTs);
+
         await lockAllHippodromesGlobally(
           calibratedSettings,
           20,
@@ -2655,6 +3049,8 @@ const App: React.FC = () => {
           conditionalLogitWeights: nextCond as Record<string, number> | undefined,
           empiricalPriors: nextPriors,
           summaryReport: report,
+          calibrationLocked: true,
+          lockedAtMs: nowTs,
         });
 
         calibratedDateRef.current = targetHippo.date;
@@ -3165,7 +3561,8 @@ const App: React.FC = () => {
             latestHippo,
             settingsRef.current.altiliUnitPrice ?? 1.25,
             firebaseUserRef.current?.uid,
-            singleCache
+            singleCache,
+            lockedAltiliTemplatesRef.current
           ).then((savedCoupons) => {
             if (savedCoupons.length > 0) {
               setWinningCoupons((prev) => mergeWinningCouponLists(savedCoupons, prev));
@@ -3620,6 +4017,7 @@ const App: React.FC = () => {
                 const isHippoLocked = Boolean(lockedHipposMap[`${h.date}_${h.key}`]);
                 const hippoWeatherVis = h.weather ? resolveWeatherVisual(h.weather) : null;
                 const mobDisplayName = h.name.replace(/\s+Hipodromu$/i, '').trim() || h.name;
+                const firstRaceTime = String(h.races?.[0]?.time || '').trim();
                 return (
                   <button
                     key={`mob-${h.key}-${idx}`}
@@ -3636,6 +4034,15 @@ const App: React.FC = () => {
                       strokeWidth={2.2}
                     />
                     <span>{mobDisplayName}</span>
+                    {firstRaceTime && (
+                      <span
+                        className={`font-mono text-[9.5px] tabular-nums ${
+                          activeHippo ? 'text-slate-200' : 'text-slate-500'
+                        }`}
+                      >
+                        {firstRaceTime}
+                      </span>
+                    )}
                     {isHippoLocked && (
                       <Lock
                         className={`w-2.5 h-2.5 shrink-0 ${
@@ -3673,12 +4080,13 @@ const App: React.FC = () => {
                 const isHippoLocked = Boolean(lockedHipposMap[`${h.date}_${h.key}`]);
                 const hippoWeatherVis = h.weather ? resolveWeatherVisual(h.weather) : null;
                 const displayName = h.name.replace(/\s+Hipodromu$/i, '').trim() || h.name;
+                const firstRaceTime = String(h.races?.[0]?.time || '').trim();
                 return (
                   <button
                     key={`desk-${h.key}-${idx}`}
                     type="button"
                     onClick={() => handleSelectHippodromeEntry(idx, false)}
-                    title={h.name}
+                    title={firstRaceTime ? `${h.name} · İlk Koşu ${firstRaceTime}` : h.name}
                     className={`w-full min-h-[34px] px-2.5 py-1 rounded-xl text-xs font-bold transition-all flex items-center justify-between gap-1.5 min-w-0 ${
                       activeHippo ? 'neu-btn-active' : 'neu-btn text-slate-700 hover:text-slate-900'
                     }`}
@@ -3697,6 +4105,15 @@ const App: React.FC = () => {
                       <span className="truncate">{displayName}</span>
                     </span>
                     <span className="flex items-center gap-1 shrink-0">
+                      {firstRaceTime && (
+                        <span
+                          className={`font-mono text-[10px] font-semibold tabular-nums ${
+                            activeHippo ? 'text-slate-200' : 'text-slate-500'
+                          }`}
+                        >
+                          {firstRaceTime}
+                        </span>
+                      )}
                       {isHippoLocked && (
                         <Lock
                           className={`w-3 h-3 shrink-0 ${
@@ -3798,6 +4215,7 @@ const App: React.FC = () => {
                 const isHippoLocked = Boolean(lockedHipposMap[`${h.date}_${h.key}`]);
                 const hippoWeatherVis = h.weather ? resolveWeatherVisual(h.weather) : null;
                 const shortCity = h.name.replace(/\s+Hipodromu$/i, '').trim() || h.name;
+                const firstRaceTime = String(h.races?.[0]?.time || '').trim();
                 return (
                   <button
                     key={`sticky-city-${h.key}-${idx}`}
@@ -3810,7 +4228,7 @@ const App: React.FC = () => {
                     className={`h-[26px] px-2 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 ${
                       isActiveCity ? 'neu-btn-active' : 'neu-btn text-slate-700 hover:text-slate-900'
                     }`}
-                    title={h.name}
+                    title={firstRaceTime ? `${h.name} · İlk Koşu ${firstRaceTime}` : h.name}
                   >
                     <MapPin
                       className={`w-2.5 h-2.5 shrink-0 ${
@@ -3823,6 +4241,15 @@ const App: React.FC = () => {
                       strokeWidth={2.2}
                     />
                     <span>{shortCity}</span>
+                    {firstRaceTime && (
+                      <span
+                        className={`font-mono text-[9.5px] tabular-nums ${
+                          isActiveCity ? 'text-slate-200' : 'text-slate-500'
+                        }`}
+                      >
+                        {firstRaceTime}
+                      </span>
+                    )}
                     {isHippoLocked && (
                       <Lock
                         className={`w-2.5 h-2.5 shrink-0 ${
@@ -4034,6 +4461,7 @@ const App: React.FC = () => {
                 ? lockedHipposMap[`${currentHippodrome.date}_${currentHippodrome.key}`] || null
                 : null
             }
+            lockedAltiliTemplatesMap={lockedAltiliTemplatesMap}
             onSelectHippodromeEntry={handleSelectHippodromeEntry}
             onOpenHippodromePicker={() => {
               setHasChosenHippodrome(false);
@@ -4159,6 +4587,7 @@ const App: React.FC = () => {
               userGeminiApiKey={userGeminiApiKey}
               onUserGeminiApiKeyChange={handleUserGeminiApiKeyChange}
               isAdmin={Boolean(adminToken)}
+              raceArchives={raceArchives}
             />
           </motion.div>
         ) : activeTab === 'game' ? (
@@ -4231,6 +4660,9 @@ const App: React.FC = () => {
             publishedCalibAt={publishedCalibAt}
             publishStatusMsg={publishStatusMsg}
             onPublishGlobalCalibration={handlePublishGlobalCalibration}
+            calibrationLocked={calibrationLocked}
+            calibrationLockedAt={calibrationLockedAt}
+            onToggleCalibrationLock={handleToggleCalibrationLock}
           />
           </motion.div>
         ) : activeTab === 'results' ? (

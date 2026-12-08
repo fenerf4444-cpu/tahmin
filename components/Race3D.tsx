@@ -38,7 +38,13 @@ import {
   stepRacePhysics,
   TRACK_FINISH_S,
 } from '../services/racePhysics';
-import { createHorseRig, HorseRig, updateHorseGallop } from '../services/horseModel3D';
+import { buildHorseRig, HorseRig, updateHorseRigAnimation } from '../engine/HorseMeshBuilder';
+import {
+  HorseAnimState,
+  HorseProfile,
+  HorseVisuals,
+  JockeyProfile,
+} from '../types/game';
 import {
   applyLightingPreset,
   buildHippodromeScene,
@@ -275,6 +281,145 @@ function createHorseTagSprite(
   return { sprite, texture, material };
 }
 
+const COAT_PALETTES: Record<
+  HorseVisuals['coat'],
+  { coatHex: string; secondaryCoatHex: string; maneHex: string; muzzleHex: string }
+> = {
+  doru: { coatHex: '#6b3b23', secondaryCoatHex: '#4c2614', maneHex: '#1c1614', muzzleHex: '#2b1e19' },
+  al: { coatHex: '#9f4b23', secondaryCoatHex: '#7c3515', maneHex: '#682b12', muzzleHex: '#63301c' },
+  kir: { coatHex: '#d6dae0', secondaryCoatHex: '#9aa2ad', maneHex: '#8a929e', muzzleHex: '#575e69' },
+  yagiz: { coatHex: '#23252a', secondaryCoatHex: '#131519', maneHex: '#0c0d10', muzzleHex: '#16181d' },
+  kula: { coatHex: '#b8945e', secondaryCoatHex: '#8d6c3c', maneHex: '#1a1511', muzzleHex: '#3c2e21' },
+  siyah: { coatHex: '#1a1b1f', secondaryCoatHex: '#101114', maneHex: '#09090b', muzzleHex: '#141519' },
+  boz: { coatHex: '#938c84', secondaryCoatHex: '#6e6760', maneHex: '#504b46', muzzleHex: '#4b453f' },
+};
+
+const SILK_PATTERNS_MAP: JockeyProfile['silkPattern'][] = [
+  'sash',
+  'stripes',
+  'diamond',
+  'stars',
+  'halves',
+];
+
+function hashStringDeterministic(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function buildEngineProfilesForRunner(
+  st: SimHorseState,
+  idx: number
+): { horseProfile: HorseProfile; jockeyProfile: JockeyProfile; saddleNum: number } {
+  const h = hashStringDeterministic(`${st.horse.id || st.horse.name}_${idx}`);
+  const isArabian = st.horse.breed === 'Arap';
+
+  let coat: HorseVisuals['coat'] = 'doru';
+  const rawCoat = (st.horse.coatColor || '').toLowerCase();
+  if (rawCoat === 'al') coat = 'al';
+  else if (rawCoat === 'kır' || rawCoat === 'kir') coat = 'kir';
+  else if (rawCoat === 'yağız' || rawCoat === 'yagiz') coat = 'yagiz';
+  else if (rawCoat === 'yağız-doru') coat = 'doru';
+  else coat = (['doru', 'al', 'kir', 'yagiz'] as const)[h % 4];
+
+  const palette = COAT_PALETTES[coat];
+  const horseProfile: HorseProfile = {
+    id: st.horse.id || `sim_${idx}`,
+    name: st.horse.name,
+    title: st.horse.age || 'Safkan',
+    style:
+      st.runningStyle === 'Kaçak'
+        ? 'front_runner'
+        : st.runningStyle === 'Takipçi'
+          ? 'stalker'
+          : st.runningStyle === 'Sprinter'
+            ? 'closer'
+            : 'balanced',
+    idealRankRange: [1, 4],
+    preferredDistances: [1200, 2200],
+    preferredSurfaces: ['turf', 'dirt'],
+    strengths: [],
+    weaknesses: [],
+    bio: '',
+    careerHighlights: [],
+    stats: {
+      speed: 78,
+      stamina: 78,
+      sprint: 78,
+      acceleration: 78,
+      cornering: 78,
+      wetTrack: 76,
+    },
+    traits: {
+      startReaction: 75,
+      rhythmSkill: 75,
+      jockeySync: 75,
+      competitiveness: 78,
+      crowdComposure: 75,
+      finalStretch: 78,
+      sprintRecovery: 75,
+      speedRetention: 76,
+    },
+    morphology: {
+      breed: isArabian ? 'arap' : 'ingiliz',
+      bodyLength: isArabian ? 0.96 : 1.03,
+      neckLength: isArabian ? 0.96 : 1.03,
+      muscleBulk: 0.96 + ((h % 7) * 0.015),
+      legLength: isArabian ? 0.95 : 1.03,
+      strideFrequencyBias: 1.0,
+    },
+    visuals: {
+      coat,
+      coatHex: palette.coatHex,
+      secondaryCoatHex: palette.secondaryCoatHex,
+      maneHex: palette.maneHex,
+      muzzleHex: palette.muzzleHex,
+      hasBlaze: h % 3 === 0,
+      socks: [
+        (h & 1) === 1,
+        ((h >> 1) & 1) === 1,
+        ((h >> 2) & 1) === 1,
+        ((h >> 3) & 1) === 1,
+      ],
+      dappleIntensity: coat === 'kir' ? 0.45 : (h % 5) * 0.06,
+    },
+  };
+
+  const jockeyProfile: JockeyProfile = {
+    id: st.horse.jockeyCode || `sim_j_${idx}`,
+    name: st.horse.jockey || 'Jokey',
+    nickname: st.horse.jockey || 'Jokey',
+    silkPrimary: st.color,
+    silkSecondary: st.secondaryColor,
+    silkPattern: SILK_PATTERNS_MAP[Math.abs(st.silkPattern) % SILK_PATTERNS_MAP.length],
+    sleeveColor: st.secondaryColor,
+    helmetColor: st.color,
+    specialtyLabel: '',
+    description: '',
+    experience: 80,
+    specialty: {
+      energyManagement: 80,
+      startTiming: 80,
+      paceControl: 80,
+      finalAttack: 80,
+      railStrategy: 80,
+      cornerControl: 80,
+      contactAvoidance: 80,
+      sprintEfficiency: 80,
+      horseHarmony: 80,
+    },
+  };
+
+  const parsedNo = parseInt(String(st.horse.startNumber || ''), 10);
+  const saddleNum = Number.isFinite(parsedNo) && parsedNo > 0 ? parsedNo : st.startGate || idx + 1;
+
+  return { horseProfile, jockeyProfile, saddleNum };
+}
+
 export const Race3D: React.FC<Race3DProps> = ({
   horses,
   distance,
@@ -402,8 +547,10 @@ export const Race3D: React.FC<Race3DProps> = ({
     rigs: Array<{
       state: SimHorseState;
       rig: HorseRig;
+      horseProfile: HorseProfile;
+      focusRing: THREE.Mesh;
       tagSprite: THREE.Sprite;
-      tagDisposables: Array<{ dispose: () => void }>;
+      disposables: Array<{ dispose: () => void }>;
     }>;
     trackWidth: number;
     anisotropy: number;
@@ -552,8 +699,8 @@ export const Race3D: React.FC<Race3DProps> = ({
     // Dispose previous horse rigs cleanly
     refs.rigs.forEach((entry) => {
       refs.scene.remove(entry.rig.root);
-      entry.rig.disposables.forEach((d) => d.dispose());
-      entry.tagDisposables.forEach((d) => d.dispose());
+      entry.rig.dispose();
+      entry.disposables.forEach((d) => d.dispose());
     });
 
     const newStates = initializeSimHorses(horsesRef.current, refs.trackWidth, luckPctRef.current, {
@@ -564,33 +711,50 @@ export const Race3D: React.FC<Race3DProps> = ({
     });
     runNonceRef.current += 1;
     const nextRigs = newStates.map((st, idx) => {
-      const rig = createHorseRig(
-        st.horse,
-        st.color,
-        st.secondaryColor,
-        st.silkPattern,
-        refs.anisotropy
-      );
+      const { horseProfile, jockeyProfile, saddleNum } = buildEngineProfilesForRunner(st, idx);
+      const rig = buildHorseRig(horseProfile, jockeyProfile, saddleNum, refs.anisotropy);
+
+      const ringGeo = new THREE.RingGeometry(0.95, 1.15, 28);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: '#fbbf24',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const focusRing = new THREE.Mesh(ringGeo, ringMat);
+      focusRing.position.y = 0.03;
+      focusRing.visible = false;
+      rig.root.add(focusRing);
+
       const tag = createHorseTagSprite(
         st.horse.startNumber,
         st.horse.name,
         st.color,
         refs.anisotropy
       );
-      tag.sprite.position.set(0, 2.46 + (st.startGate % 2) * 0.36, 0.12);
+      tag.sprite.position.set(0, 2.55 + (st.startGate % 2) * 0.34, 0);
       rig.root.add(tag.sprite);
+
+      rig.root.userData.horseId = st.horse.id;
+      rig.root.traverse((obj) => {
+        obj.userData.horseId = st.horse.id;
+      });
 
       const frame = getTrackFrame(st.s, st.lateral);
       rig.root.position.set(frame.x, 0, frame.z);
-      rig.root.rotation.y = Math.atan2(frame.tx, frame.tz);
+      // HorseMeshBuilder faces +X; align local +X along forward tangent (tx, tz)
+      rig.root.rotation.y = Math.atan2(-frame.tz, frame.tx);
       tag.sprite.visible = idx === 0 || starredSetRef.current.has(st.horse.id);
       refs.scene.add(rig.root);
 
       return {
         state: st,
         rig,
+        horseProfile,
+        focusRing,
         tagSprite: tag.sprite,
-        tagDisposables: [tag.texture, tag.material],
+        disposables: [ringGeo, ringMat, tag.texture, tag.material],
       };
     });
 
@@ -785,8 +949,21 @@ export const Race3D: React.FC<Race3DProps> = ({
       'countdown',
       0.016
     );
-    sceneRefs.current.rigs.forEach(({ state: st, rig }) => {
-      updateHorseGallop(rig, st.gallopPhase, 0, st.leanAngle, false, camera.position);
+    sceneRefs.current.rigs.forEach(({ state: st, rig, horseProfile }) => {
+      updateHorseRigAnimation(rig, {
+        animState: 'gate_wait',
+        stridePhase: st.gallopPhase,
+        speedKmh: 0,
+        curvature: 0,
+        jockeyLean: 0.15,
+        jockeyLookYaw: 0,
+        jockeyCelebrate: 0,
+        isWet: false,
+        legLength: horseProfile.morphology.legLength,
+        bodyLength: horseProfile.morphology.bodyLength,
+        elapsedSec: 0,
+      });
+      rig.updateLod?.(camera);
     });
     renderer.render(scene, camera);
 
@@ -1203,28 +1380,55 @@ export const Race3D: React.FC<Race3DProps> = ({
         camLbl = tvOut.angleLabel;
       }
 
-      // Sync 3D Horse Transforms + Realistic Animated Sprite Gallop + Dust Particles
+      // Sync 3D Horse Transforms + Realistic Anatomical Gallop + Dust Particles
       const activeHorseParticles: Array<{ x: number; z: number; tx: number; tz: number; speed: number }> = [];
       for (let i = 0; i < rigs.length; i++) {
-        const { state: st, rig, tagSprite } = rigs[i];
+        const { state: st, rig, horseProfile, focusRing, tagSprite } = rigs[i];
         const frame = getTrackFrame(st.s, st.lateral);
         rig.root.position.set(frame.x, 0, frame.z);
-        rig.root.rotation.y = Math.atan2(frame.tx, frame.tz);
+        // HorseMeshBuilder faces +X; align local +X along forward tangent (tx, tz)
+        rig.root.rotation.y = Math.atan2(-frame.tz, frame.tx);
 
-        const speedNorm = st.speed / 19.5;
+        const isWaitingGate = statusRef.current === 'countdown' || statusRef.current === 'idle';
         const inStretchAttack = !st.finished && leaderProgress > 0.65 && st.speed > 18.6;
-        updateHorseGallop(
-          rig,
-          st.gallopPhase,
-          speedNorm,
-          st.leanAngle,
-          inStretchAttack,
-          camera.position
-        );
+        const speedKmh = isWaitingGate ? 0 : Math.min(76, st.speed * 3.15);
+
+        let animState: HorseAnimState = 'cruise';
+        if (isWaitingGate) {
+          animState = 'gate_wait';
+        } else if (st.s < 14) {
+          animState = 'gate_break';
+        } else if (st.finished) {
+          animState = 'cruise';
+        } else if (inStretchAttack) {
+          animState = 'finish_drive';
+        } else if (Math.abs(frame.curvature) > 0.005) {
+          animState = 'corner';
+        } else if (Math.abs(st.targetLateral - st.lateral) > 0.35) {
+          animState = 'lane_shift';
+        } else {
+          animState = 'rhythm';
+        }
+
+        updateHorseRigAnimation(rig, {
+          animState,
+          stridePhase: st.gallopPhase,
+          speedKmh,
+          curvature: frame.curvature,
+          jockeyLean: isWaitingGate ? 0.15 : Math.min(1, st.speed / 19.5),
+          jockeyLookYaw: 0,
+          jockeyCelebrate: st.finished && st.rank === 1 ? 1 : 0,
+          isWet: false,
+          legLength: horseProfile.morphology.legLength,
+          bodyLength: horseProfile.morphology.bodyLength,
+          elapsedSec: meta.elapsedRaceSec,
+          whipSide: i % 2 === 0 ? 'right' : 'left',
+        });
+        rig.updateLod?.(camera);
 
         const isFocused = targetHorseIdRef.current === st.horse.id;
         const isStarred = starredSetRef.current.has(st.horse.id);
-        rig.focusRing.visible = isFocused || isStarred;
+        focusRing.visible = isFocused || isStarred;
         tagSprite.visible =
           isFocused ||
           isStarred ||
@@ -1340,8 +1544,8 @@ export const Race3D: React.FC<Race3DProps> = ({
 
       if (sceneRefs.current) {
         sceneRefs.current.rigs.forEach((entry) => {
-          entry.rig.disposables.forEach((d) => d.dispose());
-          entry.tagDisposables.forEach((d) => d.dispose());
+          entry.rig.dispose();
+          entry.disposables.forEach((d) => d.dispose());
         });
         sceneRefs.current.hippo.disposables.forEach((d) => d.dispose());
       }

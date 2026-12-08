@@ -1894,3 +1894,155 @@ export function computeFormTrajectoryProfile(
     baselineAvgPos: null,
   };
 }
+
+export interface RaceCalendarProfile {
+  daysSinceLast: number;
+  recentGaps: number[];
+  startsLast30d: number;
+  startsLast60d: number;
+  consistencyMatchesOptimalGap: boolean;
+  optimalGapWindowDays: [number, number] | null;
+  overworkedRisk: boolean;
+  cadenceTag:
+    | 'Taze Dinlenmiş'
+    | 'İdeal Döngü'
+    | 'Hedef Yarış (2./3. Koşu)'
+    | 'Dinçlik Penceresi'
+    | 'Sık Yarış Riski'
+    | 'Uzun Ara Dönüşü'
+    | 'İlk Start / Veri Az';
+  readinessScore: number; // 0..100 pure fundamental calendar readiness
+  summary: string;
+}
+
+/**
+ * Purely fundamental racing calendar analyzer (zero AGF/Ganyan):
+ * Evaluates exact race spacing cadence, 30d/60d workload density, winning-gap repeatability,
+ * and post-layoff prep step timing.
+ */
+export function evaluateRaceCalendarProfile(
+  horse: Horse,
+  targetDateYmdOrDot?: string,
+  excludeRaceCode?: string
+): RaceCalendarProfile {
+  const past = filterPastRacesBeforeRace(horse.pastRaces || [], targetDateYmdOrDot, excludeRaceCode);
+  const { daysToTargetRace, gapsBeforeEachStart } = computePastRaceGaps(past, targetDateYmdOrDot);
+  const daysSinceLast =
+    daysToTargetRace !== null && daysToTargetRace >= 0
+      ? daysToTargetRace
+      : Math.max(0, horse.daysSinceLastRace || 0);
+
+  const recentGaps = gapsBeforeEachStart
+    .slice(0, 5)
+    .filter((g): g is number => typeof g === 'number' && g >= 0);
+
+  let startsLast30d = 0;
+  let startsLast60d = 0;
+  if (targetDateYmdOrDot && past.length > 0) {
+    for (const pr of past) {
+      const d = calendarDaysBetween(targetDateYmdOrDot, pr.date || pr.dateTimestamp);
+      if (d === null) continue;
+      if (d <= 30) startsLast30d++;
+      if (d <= 60) startsLast60d++;
+    }
+  } else if (past.length > 0 && daysSinceLast > 0) {
+    let acc = daysSinceLast;
+    if (acc <= 30) startsLast30d++;
+    if (acc <= 60) startsLast60d++;
+    for (const g of gapsBeforeEachStart) {
+      if (g === null) break;
+      acc += g;
+      if (acc <= 30) startsLast30d++;
+      if (acc <= 60) startsLast60d++;
+    }
+  }
+
+  // Find historical gaps preceding Top-2 finishes
+  const winningGaps: number[] = [];
+  for (let i = 0; i < past.length; i++) {
+    const gap = gapsBeforeEachStart[i];
+    if (gap !== null && gap >= 4 && gap <= 90 && past[i].position >= 1 && past[i].position <= 2) {
+      winningGaps.push(gap);
+    }
+  }
+  let optimalGapWindowDays: [number, number] | null = null;
+  let consistencyMatchesOptimalGap = false;
+  if (winningGaps.length > 0 && daysSinceLast > 0) {
+    const minW = Math.min(...winningGaps);
+    const maxW = Math.max(...winningGaps);
+    const avgW = Math.round(winningGaps.reduce((a, b) => a + b, 0) / winningGaps.length);
+    optimalGapWindowDays = [Math.max(5, Math.min(minW, avgW - 4)), Math.max(maxW, avgW + 4)];
+    consistencyMatchesOptimalGap = winningGaps.some((wg) => Math.abs(wg - daysSinceLast) <= 6);
+  }
+
+  const overworkedRisk =
+    startsLast30d >= 4 ||
+    (daysSinceLast > 0 && daysSinceLast <= 5 && (recentGaps[0] ?? 99) <= 10) ||
+    (startsLast60d >= 6 && daysSinceLast > 0 && daysSinceLast <= 8);
+
+  const postMonth = evaluatePostMonthLayoffState(horse, targetDateYmdOrDot, excludeRaceCode);
+
+  let cadenceTag: RaceCalendarProfile['cadenceTag'] = 'İdeal Döngü';
+  let readinessScore = 62;
+
+  if (past.length === 0 && daysSinceLast === 0) {
+    cadenceTag = 'İlk Start / Veri Az';
+    readinessScore = 54;
+  } else if (postMonth.isDinclikSpecialist) {
+    cadenceTag = 'Dinçlik Penceresi';
+    readinessScore = 88;
+  } else if (
+    postMonth.stepIndexAfterMonthBreak >= 1 &&
+    daysSinceLast >= 5 &&
+    daysSinceLast <= 38
+  ) {
+    cadenceTag = 'Hedef Yarış (2./3. Koşu)';
+    readinessScore = postMonth.wonAfterMonthBreak ? 90 : postMonth.hadTop5OrCloseAfterBreak ? 85 : 79;
+  } else if (overworkedRisk) {
+    cadenceTag = 'Sık Yarış Riski';
+    readinessScore = 38;
+  } else if (daysSinceLast >= 45) {
+    cadenceTag = 'Uzun Ara Dönüşü';
+    readinessScore = (horse.gallops || []).length > 0 ? 64 : 46;
+  } else if (daysSinceLast >= 18 && daysSinceLast <= 42) {
+    cadenceTag = 'Taze Dinlenmiş';
+    readinessScore = 80;
+  } else if (daysSinceLast >= 10 && daysSinceLast <= 17) {
+    cadenceTag = 'İdeal Döngü';
+    readinessScore = 76;
+  } else if (daysSinceLast > 0 && daysSinceLast <= 9) {
+    cadenceTag = startsLast30d <= 2 ? 'İdeal Döngü' : 'Sık Yarış Riski';
+    readinessScore = startsLast30d <= 2 ? 68 : 49;
+  }
+
+  if (consistencyMatchesOptimalGap && !overworkedRisk) {
+    readinessScore = clamp(readinessScore + 8, 25, 96);
+  }
+
+  const gapChain = recentGaps.slice(0, 3).map((g) => `${g}g`).join(' → ');
+  const parts: string[] = [];
+  parts.push(daysSinceLast > 0 ? `${daysSinceLast}g ara` : 'İlk/veri sınırlı');
+  if (startsLast60d > 0) parts.push(`60g'de ${startsLast60d} start`);
+  if (gapChain) parts.push(`ritim: ${gapChain}`);
+  if (consistencyMatchesOptimalGap && optimalGapWindowDays) {
+    parts.push(`başarılı ${optimalGapWindowDays[0]}–${optimalGapWindowDays[1]}g aralığında`);
+  } else if (overworkedRisk) {
+    parts.push('yoğun takvim yorgunluk riski');
+  } else if (cadenceTag === 'Hedef Yarış (2./3. Koşu)') {
+    parts.push(postMonth.label);
+  }
+
+  return {
+    daysSinceLast,
+    recentGaps,
+    startsLast30d,
+    startsLast60d,
+    consistencyMatchesOptimalGap,
+    optimalGapWindowDays,
+    overworkedRisk,
+    cadenceTag,
+    readinessScore: Math.round(clamp(readinessScore, 20, 98)),
+    summary: parts.join(' · '),
+  };
+}
+

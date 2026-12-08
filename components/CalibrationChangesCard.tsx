@@ -13,6 +13,8 @@ import { AlgorithmWeightKey, CalibrationReport } from '../types';
 interface CalibrationChangesCardProps {
   report: CalibrationReport;
   isGloballyLocked?: boolean;
+  calibrationLocked?: boolean;
+  lockedAtMs?: number | null;
   compact?: boolean;
 }
 
@@ -50,6 +52,8 @@ const ADV_KNOB_LABELS: Array<{
 export const CalibrationChangesCard: React.FC<CalibrationChangesCardProps> = ({
   report,
   isGloballyLocked = false,
+  calibrationLocked = false,
+  lockedAtMs = null,
   compact = false,
 }) => {
   const prev = report.previousSettings;
@@ -97,8 +101,22 @@ export const CalibrationChangesCard: React.FC<CalibrationChangesCardProps> = ({
                 <span>Walk-Forward Kalibrasyon Özeti</span>
               </span>
             )}
+            {calibrationLocked && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-700 text-white text-[10.5px] font-bold">
+                <Lock className="w-3 h-3" strokeWidth={2.3} />
+                <span>
+                  Kalibrasyon Kilitli · Yeni Kalibrasyona Kadar Sabit
+                  {lockedAtMs
+                    ? ` (${new Date(lockedAtMs).toLocaleTimeString('tr-TR', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })})`
+                    : ''}
+                </span>
+              </span>
+            )}
             {isGloballyLocked && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-900 text-white text-[10.5px] font-bold">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-slate-900 text-white text-[10.5px] font-bold">
                 <Lock className="w-3 h-3" strokeWidth={2.3} />
                 <span>Tüm Bültenlere Kilitli &amp; Sabit</span>
               </span>
@@ -160,6 +178,23 @@ export const CalibrationChangesCard: React.FC<CalibrationChangesCardProps> = ({
           )}
         </div>
       </div>
+
+      {ai?.humanIntuitionNotes && ai.humanIntuitionNotes.length > 0 && (
+        <div className="neu-inset rounded-xl p-3.5 space-y-2 border border-amber-500/25">
+          <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
+            <Compass className="w-4 h-4 text-amber-700 shrink-0" strokeWidth={2.2} />
+            <span>Usta Yarışçı Sezgisi &amp; İnsani Okuma</span>
+          </div>
+          <ul className="grid grid-cols-1 md:grid-cols-2 gap-1.5 text-[11.5px] text-slate-700">
+            {ai.humanIntuitionNotes.map((note, idx) => (
+              <li key={`intuition-${idx}`} className="flex items-start gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-600 mt-1.5 shrink-0" />
+                <span>{note}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Before -> After Diff Grids */}
       <div className={`grid grid-cols-1 ${compact ? 'md:grid-cols-2' : 'lg:grid-cols-2'} gap-3`}>

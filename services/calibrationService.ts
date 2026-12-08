@@ -1137,6 +1137,7 @@ export interface SanitizedAiCalibrationProposal {
   knobs: Required<AdvancedCalibrationKnobs>;
   strategySummary: string;
   emphasisDirections: string[];
+  humanIntuitionNotes: string[];
   knobChangesSummary: string;
   riskNote: string;
 }
@@ -1185,6 +1186,13 @@ export function sanitizeAndNormalizeAiCalibrationPatch(
         .slice(0, 5)
     : [];
 
+  const humanIntuitionNotes = Array.isArray(rawResult?.humanIntuitionNotes)
+    ? rawResult.humanIntuitionNotes
+        .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x: string) => x.trim())
+        .slice(0, 5)
+    : [];
+
   return {
     weights,
     temperature,
@@ -1194,6 +1202,7 @@ export function sanitizeAndNormalizeAiCalibrationPatch(
         ? rawResult.strategySummary.trim()
         : 'GanyanBot tarihsel kazanan DNA ve sapma raporuna göre kriter ağırlıklarını güncelledi.',
     emphasisDirections,
+    humanIntuitionNotes,
     knobChangesSummary:
       typeof rawResult?.knobChangesSummary === 'string' && rawResult.knobChangesSummary.trim()
         ? rawResult.knobChangesSummary.trim()
@@ -2314,6 +2323,73 @@ export async function runMultiDayCalibration(
       return `${h.name}: ${h.races.length} koşu (${surfaces.join('/')})`;
     });
 
+    // Build rich historical hippo/surface/layoff/bot learning context for human-intuition calibration
+    const deepContextLines: string[] = [];
+    const surfBuckets = new Map<string, { races: number; upsets: number; fav1Wins: number }>();
+    const hippoBuckets = new Map<string, { races: number; upsets: number; fav1Wins: number }>();
+    let layoffWins = 0;
+    let layoffStarters = 0;
+
+    dataset.forEach((d) => {
+      const surfName = (d.race.surfaceLabel || d.race.surface || 'Kum').trim();
+      const sEntry = surfBuckets.get(surfName) || { races: 0, upsets: 0, fav1Wins: 0 };
+      const hEntry = hippoBuckets.get(d.hippodromeName) || { races: 0, upsets: 0, fav1Wins: 0 };
+      sEntry.races++;
+      hEntry.races++;
+      const winner = d.race.horses.find((h) => getOfficialResult(d.officialMap, h)?.rank === 1);
+      const winOff = winner ? getOfficialResult(d.officialMap, winner) : undefined;
+      const winAgfRank = winOff?.agfRank || winner?.agfRank || 0;
+      const winGny = winOff?.ganyan || winner?.ganyan || 0;
+      if ((winAgfRank >= 4 && winGny >= 5.0) || winGny >= 7.5) {
+        sEntry.upsets++;
+        hEntry.upsets++;
+      }
+      if (winAgfRank === 1) {
+        sEntry.fav1Wins++;
+        hEntry.fav1Wins++;
+      }
+      d.race.horses
+        .filter((h) => !h.scratched)
+        .forEach((h) => {
+          const pm = evaluatePostMonthLayoffState(h, d.race.raceDate);
+          if (pm.stepIndexAfterMonthBreak >= 1) {
+            layoffStarters++;
+            if (getOfficialResult(d.officialMap, h)?.rank === 1) layoffWins++;
+          }
+        });
+      surfBuckets.set(surfName, sEntry);
+      hippoBuckets.set(d.hippodromeName, hEntry);
+    });
+
+    Array.from(surfBuckets.entries())
+      .sort((a, b) => b[1].races - a[1].races)
+      .slice(0, 4)
+      .forEach(([surf, st]) => {
+        deepContextLines.push(
+          `Pist Karakteri (${surf}, ${st.races} koşu): AGF-1 Kazanma %${((st.fav1Wins / Math.max(1, st.races)) * 100).toFixed(1)}, Sürpriz %${((st.upsets / Math.max(1, st.races)) * 100).toFixed(1)}`
+        );
+      });
+
+    Array.from(hippoBuckets.entries())
+      .sort((a, b) => b[1].races - a[1].races)
+      .slice(0, 5)
+      .forEach(([hn, st]) => {
+        deepContextLines.push(
+          `Hipodrom Eğilimi (${hn}, ${st.races} koşu): AGF-1 %${((st.fav1Wins / Math.max(1, st.races)) * 100).toFixed(1)} · Sürpriz %${((st.upsets / Math.max(1, st.races)) * 100).toFixed(1)}`
+        );
+      });
+
+    if (layoffStarters > 0) {
+      deepContextLines.push(
+        `1+ Ay Ara Sonrası Koşu Görenler: ${layoffStarters} startta ${layoffWins} birincilik (%${((layoffWins / layoffStarters) * 100).toFixed(1)})`
+      );
+    }
+    if (botHasVerifiedWins && botLedger) {
+      deepContextLines.push(
+        `GanyanBot Doğrulanmış Tecrübe: ${botLedger.goodCount}/${botLedger.totalEvaluated} başarılı analiz (Ana Modeli Geçme ${botLedger.beatMainAlgoCount}, AI Banko ${botLedger.bankoWins}/${botLedger.bankoTotal}, Sürpriz İlk-3 ${botLedger.surpriseHits}/${botLedger.surpriseTotal})`
+      );
+    }
+
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 22_000);
     try {
@@ -2362,6 +2438,7 @@ export async function runMultiDayCalibration(
             count: r.count,
           })),
           activeBulletinSummary,
+          deepContextLines,
         }),
       });
       const syncJson = await syncResp.json().catch(() => null);
@@ -2393,6 +2470,7 @@ export async function runMultiDayCalibration(
         generatedAt: syncJson.generatedAt || Date.now(),
         strategySummary: patched.strategySummary,
         emphasisDirections: patched.emphasisDirections,
+        humanIntuitionNotes: patched.humanIntuitionNotes,
         knobChangesSummary: patched.knobChangesSummary,
         riskNote: merged.appliedVsQuantitative
           ? patched.riskNote
@@ -2551,6 +2629,8 @@ export async function runMultiDayCalibration(
     afterLogLoss: afterEval.metrics.logLoss,
     afterBrier: afterEval.metrics.brierScore,
     empiricalPriors: finalEmpiricalPriors,
+    calibrationLocked: true,
+    lockedAtMs: Date.now(),
   }).catch(() => {});
 
   const {

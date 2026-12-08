@@ -93,6 +93,10 @@ function getSurpriseValueScore(h: Horse): number {
             ? -6
             : 0
       : 0;
+  const calReadiness = h.scoreBreakdown?.calendarProfile?.readinessScore ?? 60;
+  const calBonus = calReadiness >= 84 ? 8 : calReadiness <= 42 ? -7 : 0;
+  const fieldSpeedBonus =
+    (h.scoreBreakdown?.fieldEdgeSummary?.speedEdgeSecPer100 ?? 0) >= 0.06 ? 7 : 0;
   return (
     h.predictionScore * 0.52 +
     sIdx * 0.36 +
@@ -102,7 +106,9 @@ function getSurpriseValueScore(h: Horse): number {
     agfTrendBonus +
     tagBonus +
     cycleBonus +
-    stdBonus
+    stdBonus +
+    calBonus +
+    fieldSpeedBonus
   );
 }
 
@@ -161,12 +167,19 @@ function buildHumanReason(
   const stdDelta = horse.scoreBreakdown?.standardDeltaPer100m;
   const hasAboveStandard = typeof stdDelta === 'number' && stdDelta >= 0.04;
 
+  const fieldEdge = horse.scoreBreakdown?.fieldEdgeSummary;
+  const calProfile = horse.scoreBreakdown?.calendarProfile;
+
   if (mode === 'banko') {
     const winP = horse.scoreBreakdown?.winProbPct;
     if (typeof winP === 'number' && typeof probGap === 'number' && probGap >= 5) {
       parts.push(`%${winP.toFixed(1)} kazanma olasılığı ve en yakın rakibine +%${probGap.toFixed(1)} net farkla öne çıkıyor.`);
+    } else if (fieldEdge && fieldEdge.safGucGapVsNext >= 4) {
+      parts.push(`${fieldEdge.summary} ile rakiplerinin belirgin önünde.`);
     }
-    if (hasAboveStandard && typeof stdDelta === 'number') {
+    if (calProfile && calProfile.readinessScore >= 82 && parts.length < 2) {
+      parts.push(`Koşu takviminde ${calProfile.cadenceTag.toLocaleLowerCase('tr-TR')} (${calProfile.summary}) penceresinde.`);
+    } else if (hasAboveStandard && typeof stdDelta === 'number') {
       parts.push(`${race.surfaceLabel} pist/mesafe standardının +${stdDelta.toFixed(2)} sn/100m üzerinde dereceye sahip.`);
     } else if (isPost45Cycle && postMonthLabel) {
       parts.push(`${postMonthLabel} döngüsüyle hedef koşusuna zirvede çıkıyor.`);
@@ -324,15 +337,26 @@ function analyzeLeg(race: Race, raceIndex: number): LegAnalysis {
   if (top1H2H && top1H2H.wins > top1H2H.losses) {
     bankoScore += Math.min(4.0, (top1H2H.wins - top1H2H.losses) * 2.0);
   }
+  const top1FieldEdge = top1?.scoreBreakdown?.fieldEdgeSummary;
+  if (top1FieldEdge && top1FieldEdge.safGucGapVsNext >= 4) {
+    bankoScore += Math.min(6.5, top1FieldEdge.safGucGapVsNext * 0.9);
+  }
+  const top1Cal = top1?.scoreBreakdown?.calendarProfile;
+  if (top1Cal) {
+    if (top1Cal.readinessScore >= 82) bankoScore += 3.5;
+    else if (top1Cal.cadenceTag === 'Sık Yarış Riski') bankoScore -= 7.5;
+  }
 
   const isSafeBanko = Boolean(
     top1 &&
       !isOverhypedTop &&
       !hasChalkWarning &&
+      top1Cal?.cadenceTag !== 'Sık Yarış Riski' &&
       uncertainty !== 'Yüksek' &&
       dqGrade !== 'E' &&
       (probGap >= 4.0 ||
         topGap >= 3.6 ||
+        (top1FieldEdge?.safGucGapVsNext ?? 0) >= 6 ||
         (top1IsPost45Peak && (probGap >= 2.5 || topGap >= 2.5)) ||
         ((top1HasPostLayoffTop5 || top1HasWorkJockey) && top1SharpGallop && (probGap >= 2.8 || topGap >= 2.8))) &&
       (winProb1 >= 20 || top1.predictionScore >= 72 || (top1IsPost45Peak && top1.predictionScore >= 69 && winProb1 >= 18))
