@@ -844,3 +844,81 @@ test('SelfCal Test 14: 1+ month post-layoff progressive scoring increases across
   assert.ok(pipeRes.recommendedSettings);
 });
 
+// --- TEST 15: Margin-Aware Pace Normalization & Cross-Distance bestTimeDesc Scaling ---
+test('SelfCal Test 15: tight-finish 6th outperforms wide-beaten 6th and bestTimeDesc scales safely across distances', () => {
+  const tightSixth = makeTjkHorse(1, {
+    name: 'TIGHT_SIXTH',
+    agfPercentage: 5,
+    ganyan: 18.0,
+    bestTime: '1.10.20',
+    bestTimeDesc: '1200m Çim (10.10.2026)',
+    pastRaces: [
+      makePast({
+        distance: 2000,
+        surface: 'Çim',
+        surfaceType: 'ÇİM',
+        position: 6,
+        winnerTimeSeconds: 123.0,
+        secondsBehindWinner: 0.65,
+        speedPer100m: undefined as unknown as number,
+      }),
+    ],
+  });
+  const farSixth = makeTjkHorse(2, {
+    name: 'FAR_SIXTH',
+    agfPercentage: 40,
+    ganyan: 1.9,
+    bestTime: '',
+    pastRaces: [
+      makePast({
+        distance: 2000,
+        surface: 'Çim',
+        surfaceType: 'ÇİM',
+        position: 6,
+        winnerTimeSeconds: 123.0,
+        secondsBehindWinner: 6.2,
+        speedPer100m: undefined as unknown as number,
+      }),
+    ],
+  });
+  const peers = [3, 4, 5, 6].map((i) => makeTjkHorse(i, { agfPercentage: 14, ganyan: 6.5 }));
+  const race = {
+    ...makeTjkRace([tightSixth, farSixth, ...peers]),
+    distance: '2000m',
+    distanceMeters: 2000,
+    surface: 'Çim',
+    surfaceLabel: 'Çim',
+  };
+
+  const scoredA = scoreRaceHorses(race, 'İstanbul', DEFAULT_ALGORITHM_SETTINGS, {
+    monteCarloIterations: 0,
+  });
+  const sTight = scoredA.horses.find((h) => h.id === tightSixth.id)!;
+  const sFar = scoredA.horses.find((h) => h.id === farSixth.id)!;
+
+  assert.ok(
+    (sTight.scoreBreakdown?.fundamentalWinProbPct ?? 0) > (sFar.scoreBreakdown?.fundamentalWinProbPct ?? 0),
+    'Close 0.65s 6th with 1200m->2000m bestTime must beat 6.2s beaten 6th'
+  );
+
+  const swapped = {
+    ...makeTjkRace([
+      { ...tightSixth, agfPercentage: 45, ganyan: 1.6 },
+      { ...farSixth, agfPercentage: 4, ganyan: 19.0 },
+      ...peers,
+    ]),
+    distance: '2000m',
+    distanceMeters: 2000,
+    surface: 'Çim',
+    surfaceLabel: 'Çim',
+  };
+  const scoredB = scoreRaceHorses(swapped, 'İstanbul', DEFAULT_ALGORITHM_SETTINGS, {
+    monteCarloIterations: 0,
+  });
+  assert.equal(
+    scoredB.horses.find((h) => h.id === tightSixth.id)?.scoreBreakdown?.fundamentalWinProbPct,
+    sTight.scoreBreakdown?.fundamentalWinProbPct
+  );
+});
+
+

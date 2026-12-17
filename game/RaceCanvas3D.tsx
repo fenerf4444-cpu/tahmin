@@ -1,10 +1,22 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { HIPPODROMES, HORSES, JOCKEYS } from '../data/roster';
-import { SpatialAudioEngine, unlockSharedAudioContext } from '../engine/AudioEngine';
+import {
+  AiCommentaryPack,
+  SpatialAudioEngine,
+  unlockSharedAudioContext,
+} from '../engine/AudioEngine';
+import { getInMemoryGeminiApiKey } from '../services/sessionSecrets';
 import { CameraDirector } from '../engine/CameraDirector';
+import {
+  cloneDerbiHorseModel,
+  loadDerbiHorseTemplate,
+  LoadedDerbiHorseTemplate,
+} from '../engine/DerbiAssetLoader';
+import { DerbiHorseController, HorseControlState } from '../engine/DerbiHorseController';
+import { GlbRecolorController, setupRecolor } from '../engine/GlbHorseRecolor';
 import { RaceController } from '../engine/RaceController';
-import { buildHippodromeScene } from '../engine/HippodromeSceneBuilder';
+import { buildHippodromeScene, HippodromeSceneBundle } from '../engine/HippodromeSceneBuilder';
 import {
   buildHorseRig,
   HorseRig,
@@ -50,6 +62,14 @@ export interface HudSnapshot {
   sprintCharges: number;
   sprintRegenFrac: number;
   isSprinting: boolean;
+  isPushing?: boolean;
+  balanceLevel: number;
+  balanceGreenMin: number;
+  balanceGreenMax: number;
+  inBalanceGreen: boolean;
+  cornerPoise: number;
+  postCornerRushReady: boolean;
+  postCornerRushActive: boolean;
   whipSide: 'left' | 'right';
   sameSideWhipWarn: boolean;
   tiredDriftDir: number;
@@ -59,6 +79,7 @@ export interface HudSnapshot {
   curvature: number;
   laneAdvice?: 'inside_open' | 'outside_open' | null;
   cameraMode: CameraMode;
+  tvAngleLabel?: string;
   minimapOutline: { x: number; z: number }[];
   runners: {
     id: string;
@@ -73,7 +94,7 @@ export interface HudSnapshot {
   isSlowMoReplay: boolean;
   replayPaused: boolean;
   replaySpeed: number;
-  replayScope: 'last100m' | 'full';
+  replayScope: 'last200m' | 'full';
   replayFocus: 'player' | 'leader';
   weatherEventType?: DynamicWeatherEventType | null;
   weatherEventLabel?: string | null;
@@ -89,21 +110,24 @@ export interface HudSnapshot {
 export interface RaceControllerHandle {
   setCameraMode: (m: CameraMode) => void;
   cycleCamera: () => void;
+  cycleTvAngle: () => void;
   setJoystickSteer: (steer: number) => void;
   triggerRhythm: () => void;
   triggerRein: () => void;
   triggerStartGate: () => void;
   triggerSprint: (side?: 'left' | 'right') => void;
   setEasePace: (held: boolean) => void;
+  setPushHeld: (held: boolean) => void;
+  setBalanceHeld: (held: boolean) => void;
   setLookYaw: (yaw: number) => void;
   setPaused: (paused: boolean) => void;
   skipPostFinishCooldown: () => void;
-  startReplay: (scope?: 'last100m' | 'full') => void;
+  startReplay: (scope?: 'last200m' | 'full') => void;
   stopReplay: () => void;
   toggleReplayPause: () => boolean;
   setReplaySpeed: (speed: number) => void;
   seekReplayFrac: (frac: number) => void;
-  setReplayScope: (scope: 'last100m' | 'full') => void;
+  setReplayScope: (scope: 'last200m' | 'full') => void;
   setReplayFocus: (focus: 'player' | 'leader') => void;
   restartReplay: () => void;
   stepReplayFrame: (delta: -1 | 1) => void;
@@ -126,10 +150,194 @@ interface RaceCanvas3DProps {
   ) => void;
   onPauseToggle: () => void;
   tutorialHook?: (snap: HudSnapshot) => void;
+  customCoatHex?: string | null;
+  customSilkHex?: string | null;
 }
 
 const CAMERA_CYCLE: CameraMode[] = ['follow', 'drone', 'jockey', 'tv', 'orbit360'];
 const _focusVec = new THREE.Vector3();
+
+interface HorseNameplateHandle {
+  sprite: THREE.Sprite;
+  dispose: () => void;
+}
+
+function createHorseNameplateSprite(
+  saddleNumber: number,
+  horseName: string,
+  silkHex: string,
+  isPlayer: boolean,
+  maxAniso: number
+): HorseNameplateHandle {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 256, 64);
+    const cleanName = horseName.trim().toUpperCase().slice(0, 14);
+    const label = `#${saddleNumber} ${cleanName}`;
+
+    // Rounded dark translucent stadium broadcast tag above horse (keeps horse unobstructed)
+    const rx = 10;
+    const ry = 12;
+    const rw = 236;
+    const rh = 40;
+    const rad = 14;
+    ctx.beginPath();
+    ctx.moveTo(rx + rad, ry);
+    ctx.lineTo(rx + rw - rad, ry);
+    ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + rad);
+    ctx.lineTo(rx + rw, ry + rh - rad);
+    ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - rad, ry + rh);
+    ctx.lineTo(rx + rad, ry + rh);
+    ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - rad);
+    ctx.lineTo(rx, ry + rad);
+    ctx.quadraticCurveTo(rx, ry, rx + rad, ry);
+    ctx.closePath();
+
+    ctx.fillStyle = isPlayer ? 'rgba(15, 23, 42, 0.86)' : 'rgba(15, 23, 42, 0.72)';
+    ctx.fill();
+    ctx.lineWidth = isPlayer ? 3.5 : 2.0;
+    ctx.strokeStyle = isPlayer ? '#fbbf24' : 'rgba(226, 232, 240, 0.55)';
+    ctx.stroke();
+
+    // Silk color dot inside left edge of tag
+    ctx.beginPath();
+    ctx.arc(30, 32, 7.5, 0, Math.PI * 2);
+    ctx.fillStyle = silkHex || (isPlayer ? '#fbbf24' : '#38bdf8');
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.stroke();
+
+    ctx.font = '800 20px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = isPlayer ? '#fde68a' : '#f8fafc';
+    ctx.fillText(label, 46, 33, 188);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.max(1, Math.min(4, maxAniso));
+  tex.needsUpdate = true;
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    opacity: isPlayer ? 0.96 : 0.84,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.65, 0.42, 1);
+  sprite.renderOrder = 10;
+
+  return {
+    sprite,
+    dispose: () => {
+      sprite.parent?.remove(sprite);
+      mat.dispose();
+      tex.dispose();
+    },
+  };
+}
+
+function updateHorseNameplateSprite(
+  sprite: THREE.Sprite,
+  worldX: number,
+  worldY: number,
+  worldZ: number,
+  camera: THREE.PerspectiveCamera,
+  visible: boolean
+) {
+  sprite.visible = visible;
+  if (!visible) return;
+  sprite.position.set(worldX, worldY + 2.82, worldZ);
+  const dx = worldX - camera.position.x;
+  const dy = worldY + 2.82 - camera.position.y;
+  const dz = worldZ - camera.position.z;
+  const dist = Math.hypot(dx, dy, dz);
+  const k = Math.max(0.86, Math.min(1.6, dist / 24));
+  sprite.scale.set(1.62 * k, 0.41 * k, 1);
+}
+
+interface GlbRaceRunner {
+  model: THREE.Group;
+  controller: DerbiHorseController;
+  recolor: GlbRecolorController;
+  shadowMeshes: THREE.Mesh[];
+  shadowEnabled: boolean;
+  footfallState: { x: number; z: number; heading: number; v: number; wet: boolean };
+  unsubscribeFootfall: () => void;
+  dispose: () => void;
+}
+
+function createGlbRaceRunner(params: {
+  template: LoadedDerbiHorseTemplate;
+  sceneBundle: HippodromeSceneBundle;
+  coatHex: string | null;
+  silkHex: string | null;
+  surface: string;
+  initialX: number;
+  initialY: number;
+  initialZ: number;
+  initialHeading: number;
+  initialWet: boolean;
+}): GlbRaceRunner {
+  const model = cloneDerbiHorseModel(params.template);
+  const controller = new DerbiHorseController(model, params.template.animations, params.template.meta);
+  const recolor = setupRecolor(
+    model,
+    '/models/color_mask.png',
+    params.coatHex,
+    params.silkHex
+  );
+  const shadowMeshes: THREE.Mesh[] = [];
+  model.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh && obj.castShadow) {
+      shadowMeshes.push(obj as THREE.Mesh);
+    }
+  });
+  model.position.set(params.initialX, params.initialY, params.initialZ);
+  model.rotation.y = -params.initialHeading + Math.PI / 2;
+  const footfallState = {
+    x: params.initialX,
+    z: params.initialZ,
+    heading: params.initialHeading,
+    v: 0,
+    wet: params.initialWet,
+  };
+  const unsubscribeFootfall = controller.onFootfall(() => {
+    if (footfallState.v < 0.8) return;
+    params.sceneBundle.emitHoofDust(
+      footfallState.x,
+      footfallState.z,
+      footfallState.heading,
+      footfallState.v,
+      params.surface,
+      footfallState.wet,
+      footfallState.v > 16.2 ? 2 : 1
+    );
+  });
+  params.sceneBundle.scene.add(model);
+  return {
+    model,
+    controller,
+    recolor,
+    shadowMeshes,
+    shadowEnabled: true,
+    footfallState,
+    unsubscribeFootfall,
+    dispose: () => {
+      unsubscribeFootfall();
+      controller.dispose();
+      recolor.dispose();
+      model.parent?.remove(model);
+    },
+  };
+}
 
 export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
   raceConfig,
@@ -141,6 +349,8 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
   onRaceFinished,
   onPauseToggle,
   tutorialHook,
+  customCoatHex,
+  customSilkHex,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const callbacksRef = useRef({
@@ -160,6 +370,25 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const playerRigRef = useRef<HorseRig | null>(null);
+  const playerGlbRef = useRef<GlbRaceRunner | null>(null);
+  const customColorsRef = useRef({
+    coat: customCoatHex ?? raceConfig?.playerCustomCoatHex ?? null,
+    silk: customSilkHex ?? raceConfig?.playerCustomSilkHex ?? null,
+  });
+  customColorsRef.current = {
+    coat: customCoatHex ?? raceConfig?.playerCustomCoatHex ?? null,
+    silk: customSilkHex ?? raceConfig?.playerCustomSilkHex ?? null,
+  };
+
+  useEffect(() => {
+    const coatHex = customCoatHex ?? raceConfig?.playerCustomCoatHex ?? null;
+    const silkHex = customSilkHex ?? raceConfig?.playerCustomSilkHex ?? null;
+    playerRigRef.current?.setHorseColor(coatHex);
+    playerRigRef.current?.setSilkColor(silkHex);
+    playerGlbRef.current?.recolor.setHorseColor(coatHex);
+    playerGlbRef.current?.recolor.setSilkColor(silkHex);
+  }, [customCoatHex, customSilkHex, raceConfig?.playerCustomCoatHex, raceConfig?.playerCustomSilkHex]);
 
   // Mutable input & state refs (no React re-render during loop)
   const pausedRef = useRef(false);
@@ -169,7 +398,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
   const replayCursorRef = useRef(0);
   const replayPausedRef = useRef(false);
   const replaySpeedRef = useRef(0.65);
-  const replayScopeRef = useRef<'last100m' | 'full'>('last100m');
+  const replayScopeRef = useRef<'last200m' | 'full'>('last200m');
   const replayFocusRef = useRef<'player' | 'leader'>('player');
   const simPhaseRef = useRef<'countdown' | 'racing' | 'cooldown' | 'finished'>('countdown');
   const pendingRhythmRef = useRef(false);
@@ -183,6 +412,8 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
     typeof window !== 'undefined' ? window.innerWidth > window.innerHeight : false
   );
   const easePaceTouchRef = useRef(false);
+  const pushHeldRef = useRef(false);
+  const balanceHeldRef = useRef(false);
   const lookYawTouchRef = useRef(0);
 
   // Orbit drag, pinch state & double-tap camera switch tracking
@@ -253,7 +484,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
               trackWidth: baseHippo.trackWidth + (runnerCount - baseHippo.laneCount) * 2.15,
             }
           : baseHippo;
-      const track = new TrackGeometryEngine(hippo, savedReplay.distanceMeters);
+      const track = new TrackGeometryEngine(hippo, savedReplay.distanceMeters, savedReplay.surface);
       const sceneBundle = buildHippodromeScene({
         renderer,
         track,
@@ -276,6 +507,8 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
 
       const maxAniso = renderer.capabilities.getMaxAnisotropy();
       const rigMap = new Map<string, HorseRig>();
+      const glbMap = new Map<string, GlbRaceRunner>();
+      const nameplateMap = new Map<string, HorseNameplateHandle>();
       const metaMap = new Map<
         string,
         {
@@ -288,15 +521,25 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
       for (const meta of savedReplay.horsesMeta) {
         const profile = HORSES.find((hs) => hs.id === meta.id) ?? HORSES[0];
         const jockey = JOCKEYS.find((jk) => jk.id === meta.jockeyId) ?? JOCKEYS[0];
+        const saddleNo = meta.saddleNumber ?? meta.gateNumber + 1;
         const rig = buildHorseRig(
           profile,
           jockey,
-          meta.saddleNumber ?? meta.gateNumber + 1,
+          saddleNo,
           maxAniso,
           meta.isPlayer ? meta.equippedGear : undefined
         );
         sceneBundle.scene.add(rig.root);
         rigMap.set(meta.id, rig);
+        const nameplate = createHorseNameplateSprite(
+          saddleNo,
+          profile.name,
+          jockey.silkPrimary,
+          meta.isPlayer,
+          maxAniso
+        );
+        sceneBundle.scene.add(nameplate.sprite);
+        nameplateMap.set(meta.id, nameplate);
         metaMap.set(meta.id, { profile, jockey, isPlayer: meta.isPlayer, gateNumber: meta.gateNumber });
       }
 
@@ -331,12 +574,18 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
           camDirector.mode = CAMERA_CYCLE[(idx + 1) % CAMERA_CYCLE.length];
           if (camDirector.mode !== 'orbit360') camDirector.autoOrbitSpeed = 0;
         },
+        cycleTvAngle: () => {
+          camDirector.cycleTvAngle();
+          camDirector.autoOrbitSpeed = 0;
+        },
         setJoystickSteer: () => {},
         triggerRhythm: () => {},
         triggerRein: () => {},
         triggerStartGate: () => {},
         triggerSprint: () => {},
         setEasePace: () => {},
+        setPushHeld: () => {},
+        setBalanceHeld: () => {},
         setLookYaw: () => {},
         setPaused: (p) => {
           pausedRef.current = p;
@@ -388,6 +637,42 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
       let elapsedTotal = 0;
       let lastHudEmit = 0;
 
+      loadDerbiHorseTemplate()
+        .then((template) => {
+          if (disposed || isContextLost) return;
+          for (const hsMeta of savedReplay.horsesMeta) {
+            const meta = metaMap.get(hsMeta.id);
+            const rig = rigMap.get(hsMeta.id);
+            if (!meta) continue;
+            const snap0 =
+              savedReplay.frames[0]?.horses.find((x) => x.id === hsMeta.id) ??
+              savedReplay.frames[0]?.horses[0];
+            const glb = createGlbRaceRunner({
+              template,
+              sceneBundle,
+              coatHex:
+                meta.isPlayer && customColorsRef.current.coat
+                  ? customColorsRef.current.coat
+                  : meta.profile.visuals.coatHex,
+              silkHex:
+                meta.isPlayer && customColorsRef.current.silk
+                  ? customColorsRef.current.silk
+                  : meta.jockey.silkPrimary,
+              surface: savedReplay.surface,
+              initialX: snap0?.worldX ?? 0,
+              initialY: snap0?.worldY ?? 0,
+              initialZ: snap0?.worldZ ?? 0,
+              initialHeading: snap0?.headingRad ?? 0,
+              initialWet: isWet,
+            });
+            glbMap.set(hsMeta.id, glb);
+            if (rig) rig.root.visible = false;
+          }
+        })
+        .catch(() => {
+          // Keep procedural HorseRig fallback
+        });
+
       const onSavedContextLost = (e: Event) => {
         e.preventDefault();
         isContextLost = true;
@@ -431,29 +716,48 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
           const proxyHorses: HorseSimState[] = [];
           for (const hs of frame.horses) {
             const rig = rigMap.get(hs.id);
+            const glb = glbMap.get(hs.id);
             const meta = metaMap.get(hs.id);
-            if (!rig || !meta) continue;
-            rig.root.position.set(hs.worldX, hs.worldY, hs.worldZ);
-            rig.root.rotation.y = -hs.headingRad;
-            updateHorseRigAnimation(rig, {
-              animState: hs.animState,
-              stridePhase: hs.stridePhase,
-              speedKmh: hs.speedKmh,
-              curvature: hs.curvature,
-              jockeyLean: hs.jockeyLean,
-              jockeyLookYaw: 0,
-              jockeyCelebrate: hs.rank === 1 && frame.leaderRemainingMeters <= 1 ? 0.9 : 0,
-              isWet,
-              legLength: meta.profile.morphology.legLength,
-              elapsedSec: elapsedTotal,
-              stamina: hs.stamina,
-              isCheckingRein: hs.isCheckingRein,
-              accelerationMs2: hs.accelerationMs2,
-              wetnessLevel: isWet ? 0.85 : 0,
-              bodyLength: meta.profile.morphology.bodyLength,
-              sprintRemaining: hs.isSprinting ? 1.15 : 0,
-              whipSide: hs.whipSide ?? 'right',
-            });
+            if (!meta || (!rig && !glb)) continue;
+
+            if (glb) {
+              const vMps = hs.speedKmh / 3.6;
+              glb.model.position.set(hs.worldX, hs.worldY, hs.worldZ);
+              glb.model.rotation.y = -hs.headingRad + Math.PI / 2;
+              glb.footfallState.x = hs.worldX;
+              glb.footfallState.z = hs.worldZ;
+              glb.footfallState.heading = hs.headingRad;
+              glb.footfallState.v = vMps;
+              glb.footfallState.wet = isWet;
+              glb.controller.update(dt * speedScale, vMps, {
+                rein: hs.isCheckingRein,
+                push: Boolean(hs.isPushing),
+                sprint: hs.isSprinting,
+                tired: hs.stamina < 14,
+              });
+            } else if (rig) {
+              rig.root.position.set(hs.worldX, hs.worldY, hs.worldZ);
+              rig.root.rotation.y = -hs.headingRad;
+              updateHorseRigAnimation(rig, {
+                animState: hs.animState,
+                stridePhase: hs.stridePhase,
+                speedKmh: hs.speedKmh,
+                curvature: hs.curvature,
+                jockeyLean: hs.jockeyLean,
+                jockeyLookYaw: 0,
+                jockeyCelebrate: hs.rank === 1 && frame.leaderRemainingMeters <= 1 ? 0.9 : 0,
+                isWet,
+                legLength: meta.profile.morphology.legLength,
+                elapsedSec: elapsedTotal,
+                stamina: hs.stamina,
+                isCheckingRein: hs.isCheckingRein,
+                accelerationMs2: hs.accelerationMs2,
+                wetnessLevel: isWet ? 0.85 : 0,
+                bodyLength: meta.profile.morphology.bodyLength,
+                sprintRemaining: hs.isSprinting ? 1.15 : 0,
+                whipSide: hs.whipSide ?? 'right',
+              });
+            }
             proxyHorses.push({
               id: hs.id,
               index: meta.gateNumber,
@@ -490,6 +794,16 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
                 totalAttempts: 0,
                 perfectCount: 0,
                 goodCount: 0,
+              },
+              balance: {
+                level: 54,
+                greenMin: 42,
+                greenMax: 68,
+                inGreen: true,
+                greenTimeSec: 0,
+                cornerPoise: 0.5,
+                postCornerRushReady: false,
+                postCornerRushActive: false,
               },
               sprint: {
                 charges: 0,
@@ -540,6 +854,19 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
           rigMap.forEach((rig, id) => {
             rig.jockeyHead.visible = id !== hideHeadId;
           });
+          for (const hp of proxyHorses) {
+            const np = nameplateMap.get(hp.id);
+            if (np) {
+              updateHorseNameplateSprite(
+                np.sprite,
+                hp.worldX,
+                hp.worldY,
+                hp.worldZ,
+                camera,
+                hp.id !== hideHeadId
+              );
+            }
+          }
 
           if (focusProxy) {
             _focusVec.set(focusProxy.worldX, focusProxy.worldY, focusProxy.worldZ);
@@ -549,7 +876,8 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
               _focusVec,
               true,
               undefined,
-              true
+              true,
+              container.clientHeight || window.innerHeight
             );
             camDirector.update({
               camera,
@@ -569,11 +897,14 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
             isContextLost = true;
             return;
           }
-          rigMap.forEach((rig) => rig.updateLod?.(camera));
+          rigMap.forEach((rig) => {
+            if (rig.root.visible) rig.updateLod?.(camera);
+          });
           renderer.render(sceneBundle.scene, camera);
 
           if (now - lastHudEmit > 45 && playerProxy) {
             lastHudEmit = now;
+            const playerSample = frame.horses.find((x) => x.id === playerProxy.id);
             callbacksRef.current.onHudUpdate({
               phase: 'replay',
               countdownSec: 0,
@@ -594,6 +925,14 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
               sprintCharges: 0,
               sprintRegenFrac: 0,
               isSprinting: playerProxy.sprint.activeBoostRemaining > 0,
+              isPushing: Boolean(playerSample?.isPushing),
+              balanceLevel: 54,
+              balanceGreenMin: 42,
+              balanceGreenMax: 68,
+              inBalanceGreen: true,
+              cornerPoise: 0.5,
+              postCornerRushReady: false,
+              postCornerRushActive: false,
               whipSide: 'right',
               sameSideWhipWarn: false,
               tiredDriftDir: 0,
@@ -603,6 +942,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
               curvature: playerProxy.curvature,
               laneAdvice: null,
               cameraMode: camDirector.mode,
+              tvAngleLabel: camDirector.mode === 'tv' ? camDirector.getTvAngleLabel() : undefined,
               minimapOutline,
               runners: proxyHorses.map((p) => ({
                 id: p.id,
@@ -668,6 +1008,8 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
         window.removeEventListener('resize', onResizeSaved);
         window.removeEventListener('orientationchange', onResizeSaved);
         rigMap.forEach((r) => r.dispose());
+        glbMap.forEach((g) => g.dispose());
+        nameplateMap.forEach((np) => np.dispose());
         sceneBundle.dispose();
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
@@ -719,19 +1061,74 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
     });
     raceController.syncSettings(settingsRef.current, mutedRef.current);
 
-    // Build 3D Horse & Jockey Rigs + cache shadow-casting meshes for LOD culling
+    const commentaryAbort = new AbortController();
+    void (async () => {
+      try {
+        const userKey = getInMemoryGeminiApiKey();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (userKey) headers['X-Gemini-Api-Key'] = userKey;
+        const surfMap: Record<string, string> = { dirt: 'Kum', turf: 'Çim', synthetic: 'Sentetik' };
+        const wMap: Record<string, string> = {
+          clear: 'Açık',
+          sunny: 'Güneşli',
+          overcast: 'Bulutlu',
+          light_rain: 'Hafif Yağmur',
+          heavy_rain: 'Sağanak',
+          night: 'Gece',
+        };
+        const res = await fetch('/api/race/ai-commentary', {
+          method: 'POST',
+          headers,
+          signal: commentaryAbort.signal,
+          body: JSON.stringify({
+            raceName: raceConfig.raceName,
+            hippodromeName: raceConfig.hippodrome.name,
+            surfaceLabel: surfMap[raceConfig.surface] ?? raceConfig.surface,
+            distanceMeters: raceConfig.distanceMeters,
+            weatherLabel: wMap[raceConfig.weather] ?? raceConfig.weather,
+            runners: sim.horses.map((hSim) => ({
+              number: hSim.saddleNumber ?? hSim.gateNumber + 1,
+              name: hSim.profile.name,
+              jockey: hSim.jockey.name,
+              style: hSim.aiPlan.archetype,
+              role: hSim.isPlayer ? 'OYUNCU' : 'RAKİP',
+              isPlayer: hSim.isPlayer,
+            })),
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { success?: boolean; script?: AiCommentaryPack };
+        if (data?.success && data?.script) {
+          raceController.setAiCommentaryPack(data.script);
+        }
+      } catch {
+        // Fallback templates already contain real horse & jockey names
+      }
+    })();
+
+    // Build 3D Horse & Jockey Rigs (instant synchronous fallback) + upgrade to Derbi Arena GLB models
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const rigMap = new Map<string, HorseRig>();
     const rigShadowMeshesMap = new Map<string, THREE.Mesh[]>();
     const rigShadowEnabledMap = new Map<string, boolean>();
+    const glbMap = new Map<string, GlbRaceRunner>();
+    const nameplateMap = new Map<string, HorseNameplateHandle>();
+    const prevSprintRemainMap = new Map<string, number>();
+
     for (const hSim of sim.horses) {
+      const saddleNo = hSim.saddleNumber ?? hSim.gateNumber + 1;
       const rig = buildHorseRig(
         hSim.profile,
         hSim.jockey,
-        hSim.saddleNumber ?? hSim.gateNumber + 1,
+        saddleNo,
         maxAniso,
-        hSim.isPlayer ? raceConfig.playerEquippedGear : undefined
+        hSim.equippedGear ?? (hSim.isPlayer ? raceConfig.playerEquippedGear : undefined)
       );
+      if (hSim.isPlayer) {
+        rig.setHorseColor(customColorsRef.current.coat);
+        rig.setSilkColor(customColorsRef.current.silk);
+        playerRigRef.current = rig;
+      }
       rig.root.position.set(hSim.worldX, hSim.worldY, hSim.worldZ);
       rig.root.rotation.y = -hSim.headingRad;
       const castMeshes: THREE.Mesh[] = [];
@@ -744,6 +1141,17 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
       rigShadowEnabledMap.set(hSim.id, true);
       sceneBundle.scene.add(rig.root);
       rigMap.set(hSim.id, rig);
+
+      const np = createHorseNameplateSprite(
+        saddleNo,
+        hSim.profile.name,
+        hSim.jockey.silkPrimary,
+        hSim.isPlayer,
+        maxAniso
+      );
+      sceneBundle.scene.add(np.sprite);
+      nameplateMap.set(hSim.id, np);
+      prevSprintRemainMap.set(hSim.id, hSim.sprint.activeBoostRemaining);
     }
 
     const playerInit = sim.getPlayerHorse();
@@ -754,6 +1162,40 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
 
     const minimapOutline = sim.track.getMinimapOutline(88);
     const isWet = raceConfig.weather === 'light_rain' || raceConfig.weather === 'heavy_rain';
+
+    loadDerbiHorseTemplate()
+      .then((template) => {
+        if (disposed || isContextLost) return;
+        for (const hSim of sim.horses) {
+          const glb = createGlbRaceRunner({
+            template,
+            sceneBundle,
+            coatHex:
+              hSim.isPlayer && customColorsRef.current.coat
+                ? customColorsRef.current.coat
+                : hSim.profile.visuals.coatHex,
+            silkHex:
+              hSim.isPlayer && customColorsRef.current.silk
+                ? customColorsRef.current.silk
+                : hSim.jockey.silkPrimary,
+            surface: raceConfig.surface,
+            initialX: hSim.worldX,
+            initialY: hSim.worldY,
+            initialZ: hSim.worldZ,
+            initialHeading: hSim.headingRad,
+            initialWet: isWet,
+          });
+          if (hSim.isPlayer) {
+            playerGlbRef.current = glb;
+          }
+          glbMap.set(hSim.id, glb);
+          const rig = rigMap.get(hSim.id);
+          if (rig) rig.root.visible = false;
+        }
+      })
+      .catch(() => {
+        // Keep procedural HorseRig fallback
+      });
 
     // Keyboard state (supports custom user-remappable keyBindings + ergonomic arrow fallbacks)
     const keys = new Set<string>();
@@ -778,7 +1220,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
         if (e.code === reinCode || e.code === 'KeyF' || e.code === easeCode || e.code === 'ArrowDown') {
           pendingReinRef.current = true;
         }
-        if (e.code === sprintCode || e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyW' || e.code === 'ArrowUp') {
+        if (e.code === sprintCode || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
           pendingSprintSideRef.current = undefined;
           pendingSprintRef.current = true;
         }
@@ -801,11 +1243,17 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
     const onBlur = () => {
       keys.clear();
       touchSlideSteerRef.current = 0;
+      pushHeldRef.current = false;
+      easePaceTouchRef.current = false;
+      balanceHeldRef.current = false;
     };
     const onVisibilityChange = () => {
       if (document.hidden) {
         keys.clear();
         touchSlideSteerRef.current = 0;
+        pushHeldRef.current = false;
+        easePaceTouchRef.current = false;
+        balanceHeldRef.current = false;
         audio.stopAll();
       } else if (!pausedRef.current && !mutedRef.current) {
         audio.ensureStarted();
@@ -825,12 +1273,12 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
     window.addEventListener('touchend', unlockAudio, { capture: true, passive: true });
     window.addEventListener('click', unlockAudio, { capture: true, passive: true });
 
-    const computeReplayStartIndex = (scope: 'last100m' | 'full') => {
+    const computeReplayStartIndex = (scope: 'last200m' | 'full') => {
       const frames = sim.replayFrames;
       if (frames.length === 0 || scope === 'full') return 0;
-      const idx100 = frames.findIndex((f) => f.leaderRemainingMeters <= 104);
-      if (idx100 >= 0) return idx100;
-      return Math.max(0, frames.length - 360);
+      const idx200 = frames.findIndex((f) => f.leaderRemainingMeters <= 206);
+      if (idx200 >= 0) return idx200;
+      return Math.max(0, frames.length - 640);
     };
 
     // Expose controller handle to HUD
@@ -855,6 +1303,14 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
         if (camDirector.mode !== 'orbit360') {
           camDirector.autoOrbitSpeed = 0;
         }
+      },
+      cycleTvAngle: () => {
+        audio.ensureStarted();
+        camDirector.cycleTvAngle();
+        if (sim.phase === 'cooldown') {
+          postFinishOrbitSwitched = true;
+        }
+        camDirector.autoOrbitSpeed = 0;
       },
       setJoystickSteer: (s) => {
         if (Math.abs(s) > 0.01) audio.ensureStarted();
@@ -885,6 +1341,14 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
       setEasePace: (held) => {
         easePaceTouchRef.current = held;
       },
+      setPushHeld: (held) => {
+        if (held) audio.ensureStarted();
+        pushHeldRef.current = held;
+      },
+      setBalanceHeld: (held) => {
+        if (held) audio.ensureStarted();
+        balanceHeldRef.current = held;
+      },
       setLookYaw: (yaw) => {
         lookYawTouchRef.current = yaw;
       },
@@ -896,14 +1360,14 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
       skipPostFinishCooldown: () => {
         sim.completeCooldownNow();
       },
-      startReplay: (scope = 'last100m') => {
+      startReplay: (scope = 'last200m') => {
         if (sim.replayFrames.length > 0) {
           replayScopeRef.current = scope;
           replayStartIdxRef.current = computeReplayStartIndex(scope);
           replayCursorRef.current = replayStartIdxRef.current;
           replayModeRef.current = true;
           replayPausedRef.current = false;
-          replaySpeedRef.current = scope === 'last100m' ? 0.55 : 0.75;
+          replaySpeedRef.current = scope === 'last200m' ? 0.62 : 0.78;
           replayFocusRef.current = 'player';
           pausedRef.current = false;
           camDirector.mode = 'orbit360';
@@ -1093,36 +1557,61 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
           const frame = sim.replayFrames[frameIdx];
           for (const hs of frame.horses) {
             const rig = rigMap.get(hs.id);
+            const glb = glbMap.get(hs.id);
             const simH = sim.horses.find((x) => x.id === hs.id);
-            if (!rig || !simH) continue;
-            if (rigShadowEnabledMap.get(hs.id) === false) {
-              const meshes = rigShadowMeshesMap.get(hs.id);
-              if (meshes) {
-                for (let m = 0; m < meshes.length; m++) meshes[m].castShadow = true;
+            if (!simH || (!rig && !glb)) continue;
+
+            if (glb) {
+              if (!glb.shadowEnabled) {
+                for (let m = 0; m < glb.shadowMeshes.length; m++) {
+                  glb.shadowMeshes[m]!.castShadow = true;
+                }
+                glb.shadowEnabled = true;
               }
-              rigShadowEnabledMap.set(hs.id, true);
+              const vMps = hs.speedKmh / 3.6;
+              glb.model.position.set(hs.worldX, hs.worldY, hs.worldZ);
+              glb.model.rotation.y = -hs.headingRad + Math.PI / 2;
+              glb.footfallState.x = hs.worldX;
+              glb.footfallState.z = hs.worldZ;
+              glb.footfallState.heading = hs.headingRad;
+              glb.footfallState.v = vMps;
+              glb.footfallState.wet = isWet || sim.dynamicWeather.trackWetness > 0.25;
+              glb.controller.update(dt * speedScale, vMps, {
+                rein: hs.isCheckingRein,
+                push: Boolean(hs.isPushing),
+                sprint: hs.isSprinting,
+                tired: hs.stamina < 14,
+              });
+            } else if (rig) {
+              if (rigShadowEnabledMap.get(hs.id) === false) {
+                const meshes = rigShadowMeshesMap.get(hs.id);
+                if (meshes) {
+                  for (let m = 0; m < meshes.length; m++) meshes[m].castShadow = true;
+                }
+                rigShadowEnabledMap.set(hs.id, true);
+              }
+              rig.root.position.set(hs.worldX, hs.worldY, hs.worldZ);
+              rig.root.rotation.y = -hs.headingRad;
+              updateHorseRigAnimation(rig, {
+                animState: hs.animState,
+                stridePhase: hs.stridePhase,
+                speedKmh: hs.speedKmh,
+                curvature: hs.curvature,
+                jockeyLean: hs.jockeyLean,
+                jockeyLookYaw: 0,
+                jockeyCelebrate: hs.rank === 1 && frame.leaderRemainingMeters <= 1 ? 0.9 : 0,
+                isWet,
+                legLength: simH.profile.morphology.legLength,
+                elapsedSec: elapsedTotal,
+                stamina: hs.stamina,
+                isCheckingRein: hs.isCheckingRein,
+                accelerationMs2: hs.accelerationMs2,
+                wetnessLevel: sim.dynamicWeather.trackWetness,
+                bodyLength: simH.profile.morphology.bodyLength,
+                sprintRemaining: hs.isSprinting ? 1.15 : 0,
+                whipSide: hs.whipSide ?? 'right',
+              });
             }
-            rig.root.position.set(hs.worldX, hs.worldY, hs.worldZ);
-            rig.root.rotation.y = -hs.headingRad;
-            updateHorseRigAnimation(rig, {
-              animState: hs.animState,
-              stridePhase: hs.stridePhase,
-              speedKmh: hs.speedKmh,
-              curvature: hs.curvature,
-              jockeyLean: hs.jockeyLean,
-              jockeyLookYaw: 0,
-              jockeyCelebrate: hs.rank === 1 && frame.leaderRemainingMeters <= 1 ? 0.9 : 0,
-              isWet,
-              legLength: simH.profile.morphology.legLength,
-              elapsedSec: elapsedTotal,
-              stamina: hs.stamina,
-              isCheckingRein: hs.isCheckingRein,
-              accelerationMs2: hs.accelerationMs2,
-              wetnessLevel: sim.dynamicWeather.trackWetness,
-              bodyLength: simH.profile.morphology.bodyLength,
-              sprintRemaining: hs.isSprinting ? 1.15 : 0,
-              whipSide: hs.whipSide ?? 'right',
-            });
           }
 
           const playerSnap = frame.horses.find((x) => x.id === sim.getPlayerHorse().id) ?? frame.horses[0];
@@ -1145,7 +1634,8 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
             _focusVec,
             true,
             sim.dynamicWeather,
-            true
+            true,
+            container.clientHeight || window.innerHeight
           );
           camDirector.update({
             camera,
@@ -1159,6 +1649,19 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
             raceDistance: raceConfig.distanceMeters,
             isReplay: true,
           });
+          for (const hs of frame.horses) {
+            const np = nameplateMap.get(hs.id);
+            if (np) {
+              updateHorseNameplateSprite(
+                np.sprite,
+                hs.worldX,
+                hs.worldY,
+                hs.worldZ,
+                camera,
+                hs.id !== hideReplayHeadId
+              );
+            }
+          }
         } else {
           // Live Race Fixed-Timestep Simulation
           accumulator += dt;
@@ -1169,6 +1672,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
             const leftCode = kb?.steerLeft ?? 'KeyA';
             const rightCode = kb?.steerRight ?? 'KeyD';
             const easeCode = kb?.ease ?? 'KeyS';
+            const rhythmCode = kb?.rhythm ?? 'Space';
 
             let steer = joystickSteerRef.current + touchSlideSteerRef.current;
             if (keys.has(leftCode) || keys.has('KeyA') || keys.has('ArrowLeft')) steer -= 1;
@@ -1191,6 +1695,8 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
                 keys.has('KeyS') ||
                 keys.has('ArrowDown') ||
                 keys.has('KeyF'),
+              pushHeld: pushHeldRef.current || keys.has('KeyW') || keys.has('ArrowUp'),
+              balanceHeld: balanceHeldRef.current || keys.has(rhythmCode) || keys.has('Space'),
               lookYaw,
             };
             readGamepad(input);
@@ -1215,60 +1721,93 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
             }
           }
 
-          // Update 3D Rigs with distance-based LOD (shadow culling > 46m, far-pack animation throttle > 78m)
+          // Update 3D Rigs / Derbi GLB Models with distance-based LOD
           frameTick++;
           const camX = camera.position.x;
           const camZ = camera.position.z;
           const isCooldownOrGate = sim.phase === 'cooldown' || sim.phase === 'countdown';
           const isJockeyPov = camDirector.mode === 'jockey';
-          const wantNear = isJockeyPov ? 0.08 : 0.15;
+          const wantNear = isJockeyPov ? 0.12 : 0.25;
           if (Math.abs(camera.near - wantNear) > 0.01) {
             camera.near = wantNear;
             camera.updateProjectionMatrix();
           }
+          const isTrackWetNow = isWet || sim.dynamicWeather.trackWetness > 0.25;
           for (const hSim of sim.horses) {
             const rig = rigMap.get(hSim.id);
-            if (!rig) continue;
-            rig.jockeyHead.visible = !(isJockeyPov && hSim.isPlayer);
-            rig.root.position.set(hSim.worldX, hSim.worldY, hSim.worldZ);
-            rig.root.rotation.y = -hSim.headingRad;
-
+            const glb = glbMap.get(hSim.id);
             const dx = hSim.worldX - camX;
             const dz = hSim.worldZ - camZ;
             const distSq = dx * dx + dz * dz;
             const wantShadow = isCooldownOrGate || hSim.isPlayer || distSq <= 46 * 46;
-            if (rigShadowEnabledMap.get(hSim.id) !== wantShadow) {
-              const meshes = rigShadowMeshesMap.get(hSim.id);
-              if (meshes) {
-                for (let m = 0; m < meshes.length; m++) meshes[m].castShadow = wantShadow;
+
+            const prevSprintRem = prevSprintRemainMap.get(hSim.id) ?? 0;
+            const justWhipped = hSim.sprint.activeBoostRemaining > 0.9 && prevSprintRem <= 0.1;
+            prevSprintRemainMap.set(hSim.id, hSim.sprint.activeBoostRemaining);
+
+            if (glb) {
+              glb.model.position.set(hSim.worldX, hSim.worldY, hSim.worldZ);
+              glb.model.rotation.y = -hSim.headingRad + Math.PI / 2;
+              if (glb.shadowEnabled !== wantShadow) {
+                for (let m = 0; m < glb.shadowMeshes.length; m++) {
+                  glb.shadowMeshes[m]!.castShadow = wantShadow;
+                }
+                glb.shadowEnabled = wantShadow;
               }
-              rigShadowEnabledMap.set(hSim.id, wantShadow);
-            }
+              const vMps = sim.phase === 'countdown' ? 0 : hSim.speedMs;
+              glb.footfallState.x = hSim.worldX;
+              glb.footfallState.z = hSim.worldZ;
+              glb.footfallState.heading = hSim.headingRad;
+              glb.footfallState.v = vMps;
+              glb.footfallState.wet = isTrackWetNow;
+              if (justWhipped) {
+                glb.controller.whip();
+              }
+              const ctrlState: HorseControlState = {
+                rein: hSim.isCheckingRein,
+                push: Boolean(hSim.isPushing),
+                sprint: hSim.sprint.activeBoostRemaining > 0,
+                tired: sim.phase === 'cooldown' || hSim.stamina < 14,
+              };
+              glb.controller.update(dt, vMps, ctrlState);
+            } else if (rig) {
+              rig.jockeyHead.visible = !(isJockeyPov && hSim.isPlayer);
+              rig.root.position.set(hSim.worldX, hSim.worldY, hSim.worldZ);
+              rig.root.rotation.y = -hSim.headingRad;
 
-            const isFarLod = !isCooldownOrGate && !hSim.isPlayer && distSq > 78 * 78;
-            if (isFarLod && (frameTick + hSim.gateNumber) % 2 !== 0) {
-              continue;
-            }
+              if (rigShadowEnabledMap.get(hSim.id) !== wantShadow) {
+                const meshes = rigShadowMeshesMap.get(hSim.id);
+                if (meshes) {
+                  for (let m = 0; m < meshes.length; m++) meshes[m].castShadow = wantShadow;
+                }
+                rigShadowEnabledMap.set(hSim.id, wantShadow);
+              }
 
-            updateHorseRigAnimation(rig, {
-              animState: hSim.animState,
-              stridePhase: hSim.stridePhase,
-              speedKmh: hSim.speedKmh,
-              curvature: hSim.curvature,
-              jockeyLean: hSim.jockeyLean,
-              jockeyLookYaw: hSim.jockeyLookYaw,
-              jockeyCelebrate: hSim.jockeyCelebrate,
-              isWet,
-              legLength: hSim.profile.morphology.legLength,
-              elapsedSec: elapsedTotal,
-              stamina: hSim.stamina,
-              isCheckingRein: hSim.isCheckingRein,
-              accelerationMs2: hSim.accelerationMs2,
-              wetnessLevel: sim.dynamicWeather.trackWetness,
-              bodyLength: hSim.profile.morphology.bodyLength,
-              sprintRemaining: hSim.sprint.activeBoostRemaining,
-              whipSide: hSim.whipSide ?? 'right',
-            });
+              const isFarLod = !isCooldownOrGate && !hSim.isPlayer && distSq > 78 * 78;
+              if (isFarLod && (frameTick + hSim.gateNumber) % 2 !== 0) {
+                continue;
+              }
+
+              updateHorseRigAnimation(rig, {
+                animState: hSim.animState,
+                stridePhase: hSim.stridePhase,
+                speedKmh: hSim.speedKmh,
+                curvature: hSim.curvature,
+                jockeyLean: hSim.jockeyLean,
+                jockeyLookYaw: hSim.jockeyLookYaw,
+                jockeyCelebrate: hSim.jockeyCelebrate,
+                isWet,
+                legLength: hSim.profile.morphology.legLength,
+                elapsedSec: elapsedTotal,
+                stamina: hSim.stamina,
+                isCheckingRein: hSim.isCheckingRein,
+                accelerationMs2: hSim.accelerationMs2,
+                wetnessLevel: sim.dynamicWeather.trackWetness,
+                bodyLength: hSim.profile.morphology.bodyLength,
+                sprintRemaining: hSim.sprint.activeBoostRemaining,
+                whipSide: hSim.whipSide ?? 'right',
+              });
+            }
           }
 
           const player = sim.getPlayerHorse();
@@ -1281,7 +1820,8 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
             _focusVec,
             sim.events.gateOpened,
             sim.dynamicWeather,
-            false
+            false,
+            container.clientHeight || window.innerHeight
           );
 
           const captureCanvasResized = (maxW = 900, maxH = 506, quality = 0.86): string | undefined => {
@@ -1404,6 +1944,21 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
             isPostFinish: sim.phase === 'cooldown',
           });
 
+          const showLiveNames = sim.phase !== 'countdown';
+          for (const hSim of sim.horses) {
+            const np = nameplateMap.get(hSim.id);
+            if (np) {
+              updateHorseNameplateSprite(
+                np.sprite,
+                hSim.worldX,
+                hSim.worldY,
+                hSim.worldZ,
+                camera,
+                showLiveNames && !(isJockeyPov && hSim.isPlayer)
+              );
+            }
+          }
+
           raceController.updateFrameAtmosphereAndCommentary(camDirector, camera.position);
 
           // Record and finalize standings seamlessly once cooldown finishes, WITHOUT cutting away from live 3D track!
@@ -1432,7 +1987,9 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
         isContextLost = true;
         return;
       }
-      rigMap.forEach((rig) => rig.updateLod?.(camera));
+      rigMap.forEach((rig) => {
+        if (rig.root.visible) rig.updateLod?.(camera);
+      });
       renderer.render(sceneBundle.scene, camera);
 
       // Emit HUD snapshot at ~22 Hz
@@ -1472,7 +2029,9 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
         let scenarioCue: HudSnapshot['scenarioCue'] = null;
         if (sim.phase === 'racing' && !replayModeRef.current) {
           const remM = raceConfig.distanceMeters - player.distance;
+          const progressFrac = player.distance / Math.max(1, raceConfig.distanceMeters);
           const slingshotRem = sim.getPlayerSlingshotRemaining();
+          const scen = raceConfig.scenarioSummary;
           const closeDuel =
             player.distance > 180 &&
             player.rank <= 3 &&
@@ -1485,8 +2044,32 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
             scenarioCue = { label: 'SON DÜZLÜK · FİNAL KAMÇI HAZIR', tone: 'rose' };
           } else if (closeDuel) {
             scenarioCue = { label: 'OMUZ OMUZA ZİRVE DÜELLOSU', tone: 'gold' };
-          } else if (remM <= 350 && remM > 75 && player.rank >= 2 && player.rank <= 4 && gapSec < 0.72) {
-            scenarioCue = { label: 'ATAK MESAFESİ · ZİRVE YAKIN', tone: 'emerald' };
+          } else if (player.draftingActive && progressFrac < 0.72) {
+            scenarioCue = { label: 'HAVA KORİDORUNDA · ENERJİ KORUNUYOR', tone: 'sky' };
+          } else if (remM <= 350 && remM > 75 && player.rank >= 2 && player.rank <= 4 && gapSec < 0.78) {
+            scenarioCue = {
+              label:
+                scen && (scen.playerRole === 'SÜRPRİZ' || scen.playerRole === 'BOMBA')
+                  ? 'SÜRPRİZ ATAĞI · KUPA FIRSATI!'
+                  : 'ATAK MESAFESİ · ZİRVE YAKIN',
+              tone: 'emerald',
+            };
+          } else if (player.stamina < 24 && remM > 220) {
+            scenarioCue = { label: 'DÜŞÜK STAMİNA · DİZGİNLE TOPARLA', tone: 'gold' };
+          } else if (scen && progressFrac >= 0.12 && progressFrac <= 0.36) {
+            if (scen.expectedTempo === 'Hızlı' && scen.frontRunnerCount >= 2) {
+              scenarioCue = {
+                label: `${scen.frontRunnerCount} KAÇAK ÖNDE · TEMPO YÜKSEK`,
+                tone: 'gold',
+              };
+            } else if (scen.expectedTempo === 'Taktik') {
+              scenarioCue = {
+                label: 'TAKTİK TEMPO · VİRAJI İÇTEN AL',
+                tone: 'sky',
+              };
+            }
+          } else if (scen && remM <= 500 && remM > 260 && (scen.playerRole === 'BANKO' || scen.playerRole === 'FAVORİ') && player.rank > 3) {
+            scenarioCue = { label: `${scen.playerRole} HAMLE ZAMANI · DIŞA AÇIL`, tone: 'emerald' };
           }
         }
 
@@ -1512,6 +2095,14 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
           sprintCharges: player.sprint.charges,
           sprintRegenFrac: player.sprint.regenTimer / 5.0,
           isSprinting: player.sprint.activeBoostRemaining > 0,
+          isPushing: Boolean(player.isPushing),
+          balanceLevel: Math.round(player.balance.level),
+          balanceGreenMin: player.balance.greenMin,
+          balanceGreenMax: player.balance.greenMax,
+          inBalanceGreen: player.balance.inGreen,
+          cornerPoise: Math.round(player.balance.cornerPoise * 100) / 100,
+          postCornerRushReady: player.balance.postCornerRushReady,
+          postCornerRushActive: player.balance.postCornerRushActive,
           whipSide: drivingStatus.whipSide,
           sameSideWhipWarn: drivingStatus.sameSideWhipWarn,
           tiredDriftDir: drivingStatus.tiredDriftDir,
@@ -1521,6 +2112,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
           curvature: player.curvature,
           laneAdvice,
           cameraMode: camDirector.mode,
+          tvAngleLabel: camDirector.mode === 'tv' ? camDirector.getTvAngleLabel() : undefined,
           minimapOutline,
           runners: sim.horses.map((h) => ({
             id: h.id,
@@ -1609,6 +2201,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
 
     return () => {
       disposed = true;
+      commentaryAbort.abort();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.clearTimeout(orientationTimerA);
@@ -1629,7 +2222,11 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       raceController.dispose();
+      playerRigRef.current = null;
+      playerGlbRef.current = null;
       rigMap.forEach((r) => r.dispose());
+      glbMap.forEach((g) => g.dispose());
+      nameplateMap.forEach((np) => np.dispose());
       sceneBundle.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {

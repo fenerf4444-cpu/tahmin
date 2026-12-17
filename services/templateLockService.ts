@@ -199,6 +199,142 @@ function matchLiveHorse(race: Race | undefined, pick: LockedAltiliTemplateHorseP
   );
 }
 
+function normalizeTemplateRole(raw: unknown): LockedAltiliTemplateHorsePick['role'] {
+  if (raw === 'Tek' || raw === 'Favori' || raw === 'Rakip' || raw === 'Sürpriz') return raw;
+  return 'Rakip';
+}
+
+export function normalizeLockedAltiliTemplateRecord(
+  raw: unknown
+): LockedAltiliTemplateRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const lockKey = typeof obj.lockKey === 'string' ? obj.lockKey.trim() : '';
+  const dateStr = typeof obj.dateStr === 'string' ? obj.dateStr.trim() : '';
+  const win = obj.window === 'second' ? 'second' : obj.window === 'first' ? 'first' : null;
+  if (!lockKey || !dateStr || !win || !Array.isArray(obj.templates)) return null;
+
+  const normalizedTemplates: LockedAltiliTemplateItem[] = obj.templates
+    .map((rawTpl): LockedAltiliTemplateItem | null => {
+      if (!rawTpl || typeof rawTpl !== 'object') return null;
+      const t = rawTpl as Record<string, unknown>;
+      const id =
+        t.id === 'ekonomik' || t.id === 'genis' || t.id === 'riskli' ? t.id : null;
+      if (!id) return null;
+      const rawLegs = Array.isArray(t.legs) ? t.legs : [];
+      if (rawLegs.length === 0) return null;
+
+      const legs: LockedAltiliTemplateLegSnapshot[] = rawLegs.map((rawLeg, legIdx) => {
+        const l = (rawLeg && typeof rawLeg === 'object' ? rawLeg : {}) as Record<string, unknown>;
+        const rawHorses = Array.isArray(l.horses)
+          ? l.horses
+          : Array.isArray(l.picks)
+            ? l.picks
+            : [];
+        const horses: LockedAltiliTemplateHorsePick[] = rawHorses.map((rawPick) => {
+          const pk = (rawPick && typeof rawPick === 'object' ? rawPick : {}) as Record<string, unknown>;
+          return {
+            horseId: String(pk.horseId ?? ''),
+            startNumber: String(pk.startNumber ?? ''),
+            name: String(pk.name ?? pk.horseName ?? '-'),
+            role: normalizeTemplateRole(pk.role),
+            predictionScore: Number(pk.predictionScore ?? pk.score ?? 0) || 0,
+            winProbPct: typeof pk.winProbPct === 'number' ? pk.winProbPct : undefined,
+            agfPct: typeof pk.agfPct === 'number' ? pk.agfPct : undefined,
+          };
+        });
+
+        const raceNumber = Number(l.raceNumber ?? legIdx + 1) || legIdx + 1;
+        return {
+          raceIndex: typeof l.raceIndex === 'number' ? l.raceIndex : Math.max(0, raceNumber - 1),
+          raceNumber,
+          raceTime: String(l.raceTime ?? '00:00'),
+          distance: String(
+            l.distance ?? (typeof l.distanceMeters === 'number' ? `${l.distanceMeters}m` : '-')
+          ),
+          surfaceLabel: String(l.surfaceLabel ?? '-'),
+          isBanko: Boolean(l.isBanko || horses.length === 1),
+          legNote: String(l.legNote ?? ''),
+          guidanceTag: l.guidanceTag as LockedAltiliTemplateLegSnapshot['guidanceTag'],
+          coveragePct: typeof l.coveragePct === 'number' ? l.coveragePct : undefined,
+          legDifficulty: l.legDifficulty as LockedAltiliTemplateLegSnapshot['legDifficulty'],
+          horses,
+        };
+      });
+
+      const combinationCount = Math.max(
+        1,
+        Number(t.combinationCount) ||
+          legs.reduce((acc, lg) => acc * Math.max(1, lg.horses.length), 1)
+      );
+
+      return {
+        id,
+        title: String(t.title ?? id),
+        subtitle: String(t.subtitle ?? t.description ?? ''),
+        styleTag: String(t.styleTag ?? id),
+        combinationCount,
+        estimatedHitPct: typeof t.estimatedHitPct === 'number' ? t.estimatedHitPct : undefined,
+        avgCoveragePct: typeof t.avgCoveragePct === 'number' ? t.avgCoveragePct : undefined,
+        bankoCount:
+          typeof t.bankoCount === 'number'
+            ? t.bankoCount
+            : legs.filter((lg) => lg.isBanko || lg.horses.length === 1).length,
+        summaryNote: String(t.summaryNote ?? t.riskNote ?? ''),
+        legs,
+      };
+    })
+    .filter((x): x is LockedAltiliTemplateItem => x !== null);
+
+  if (normalizedTemplates.length === 0) return null;
+
+  const scratchSwaps: LockedAltiliScratchSwapEntry[] = Array.isArray(obj.scratchSwaps)
+    ? obj.scratchSwaps.map((rawSw) => {
+        const s = (rawSw && typeof rawSw === 'object' ? rawSw : {}) as Record<string, unknown>;
+        const tplId =
+          s.templateId === 'ekonomik' || s.templateId === 'genis' || s.templateId === 'riskli'
+            ? s.templateId
+            : 'ekonomik';
+        return {
+          templateId: tplId,
+          raceNumber: Number(s.raceNumber ?? 1) || 1,
+          removedHorseId: String(s.removedHorseId ?? ''),
+          removedStartNumber: String(s.removedStartNumber ?? ''),
+          removedHorseName: String(s.removedHorseName ?? ''),
+          replacementHorseId: String(s.replacementHorseId ?? s.addedHorseId ?? ''),
+          replacementStartNumber: String(s.replacementStartNumber ?? s.addedStartNumber ?? ''),
+          replacementHorseName: String(s.replacementHorseName ?? s.addedHorseName ?? ''),
+          swappedAtMs: Number(s.swappedAtMs ?? 0) || Date.now(),
+        };
+      })
+    : [];
+
+  return {
+    lockKey,
+    dateStr,
+    hippoKey: String(obj.hippoKey ?? ''),
+    hippodromeName: String(obj.hippodromeName ?? ''),
+    window: win,
+    windowLabel: String(obj.windowLabel ?? 'Altılı Ganyan'),
+    firstRaceNumber:
+      typeof obj.firstRaceNumber === 'number'
+        ? obj.firstRaceNumber
+        : normalizedTemplates[0]?.legs[0]?.raceNumber || 1,
+    firstRaceTime: String(obj.firstRaceTime ?? '00:00'),
+    firstRaceUtcMs: Number(obj.firstRaceUtcMs ?? 0) || 0,
+    lockTriggerUtcMs: Number(obj.lockTriggerUtcMs ?? 0) || 0,
+    lockedAtMs: Number(obj.lockedAtMs ?? 0) || Date.now(),
+    lastScratchUpdatedAtMs:
+      typeof obj.lastScratchUpdatedAtMs === 'number'
+        ? obj.lastScratchUpdatedAtMs
+        : typeof obj.lastScratchUpdateAtMs === 'number'
+          ? obj.lastScratchUpdateAtMs
+          : undefined,
+    scratchSwaps,
+    templates: normalizedTemplates,
+  };
+}
+
 /**
  * Checks a locked template record against live hippodrome runners.
  * Strictly NEVER modifies the locked template UNLESS a horse already inside a locked leg
@@ -206,7 +342,7 @@ function matchLiveHorse(race: Race | undefined, pick: LockedAltiliTemplateHorseP
  * with the single highest-scored active non-picked runner in that race.
  */
 export function applyScratchOnlyReplacements(
-  record: LockedAltiliTemplateRecord,
+  rawRecord: LockedAltiliTemplateRecord,
   hippo: Hippodrome,
   nowMs = Date.now()
 ): {
@@ -214,8 +350,9 @@ export function applyScratchOnlyReplacements(
   changed: boolean;
   swaps: LockedAltiliScratchSwapEntry[];
 } {
+  const record = normalizeLockedAltiliTemplateRecord(rawRecord);
   if (!record || !hippo || !Array.isArray(record.templates)) {
-    return { record, changed: false, swaps: [] };
+    return { record: rawRecord, changed: false, swaps: [] };
   }
 
   let changed = false;
@@ -223,19 +360,26 @@ export function applyScratchOnlyReplacements(
 
   const nextTemplates: LockedAltiliTemplateItem[] = record.templates.map((tpl) => {
     let tplChanged = false;
-    const nextLegs: LockedAltiliTemplateLegSnapshot[] = tpl.legs.map((leg) => {
+    const safeLegs = Array.isArray(tpl.legs) ? tpl.legs : [];
+    const nextLegs: LockedAltiliTemplateLegSnapshot[] = safeLegs.map((leg) => {
+      const legHorses = Array.isArray(leg?.horses) ? leg.horses : [];
       const liveRace = findLiveRaceForLeg(hippo, leg);
-      if (!liveRace || !Array.isArray(liveRace.horses) || liveRace.horses.length === 0) {
-        return leg;
+      if (
+        !liveRace ||
+        !Array.isArray(liveRace.horses) ||
+        liveRace.horses.length === 0 ||
+        legHorses.length === 0
+      ) {
+        return { ...leg, horses: legHorses };
       }
 
-      const scratchedInLeg = leg.horses.filter((pick) => {
+      const scratchedInLeg = legHorses.filter((pick) => {
         const live = matchLiveHorse(liveRace, pick);
         return Boolean(live?.scratched);
       });
 
       if (scratchedInLeg.length === 0) {
-        return leg;
+        return { ...leg, horses: legHorses };
       }
 
       // Remove scratched horse(s) from the locked leg
@@ -244,7 +388,7 @@ export function applyScratchOnlyReplacements(
         scratchedInLeg.map((s) => normalizeStartToken(s.startNumber))
       );
 
-      const survivingPicks = leg.horses.filter(
+      const survivingPicks = legHorses.filter(
         (p) =>
           !scratchedIds.has(p.horseId) &&
           !scratchedTokens.has(normalizeStartToken(p.startNumber))
@@ -405,15 +549,21 @@ function buildFallbackHorseStub(pick: LockedAltiliTemplateHorsePick): Horse {
 
 export function hydrateLockedTemplatesForHippodrome(
   hippo: Hippodrome,
-  record: LockedAltiliTemplateRecord
+  rawRecord: LockedAltiliTemplateRecord
 ): AltiliTemplate[] {
-  return record.templates.map((tpl): AltiliTemplate => {
-    const legs: AltiliLegPick[] = tpl.legs.map((leg): AltiliLegPick => {
-      const liveRaceIdx = hippo.races.findIndex((r) => r.number === leg.raceNumber);
-      const safeRaceIdx = liveRaceIdx >= 0 ? liveRaceIdx : leg.raceIndex;
-      const liveRace = hippo.races[safeRaceIdx];
+  const record = normalizeLockedAltiliTemplateRecord(rawRecord);
+  if (!record) return [];
+  const races = Array.isArray(hippo?.races) ? hippo.races : [];
 
-      const hydratedHorses: AltiliLegHorse[] = leg.horses.map((pick) => {
+  return record.templates.map((tpl): AltiliTemplate => {
+    const safeLegs = Array.isArray(tpl.legs) ? tpl.legs : [];
+    const legs: AltiliLegPick[] = safeLegs.map((leg): AltiliLegPick => {
+      const liveRaceIdx = races.findIndex((r) => r.number === leg.raceNumber);
+      const safeRaceIdx = liveRaceIdx >= 0 ? liveRaceIdx : leg.raceIndex;
+      const liveRace = races[safeRaceIdx];
+      const legHorses = Array.isArray(leg.horses) ? leg.horses : [];
+
+      const hydratedHorses: AltiliLegHorse[] = legHorses.map((pick) => {
         const liveHorse = matchLiveHorse(liveRace, pick);
         const resolvedHorse = liveHorse
           ? liveHorse
@@ -466,12 +616,13 @@ export function loadLocalLockedAltiliTemplates(): Record<string, LockedAltiliTem
   if (typeof localStorage !== 'undefined') {
     try {
       const raw = localStorage.getItem(LS_LOCKED_TEMPLATES_KEY);
-      const parsed = raw ? (JSON.parse(raw) as Record<string, LockedAltiliTemplateRecord>) : {};
+      const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
       if (parsed && typeof parsed === 'object') {
         Object.entries(parsed).forEach(([k, v]) => {
-          if (v && v.lockKey && Array.isArray(v.templates) && v.templates.length > 0) {
-            out[k] = v;
-            memLockedTemplates.set(k, v);
+          const norm = normalizeLockedAltiliTemplateRecord(v);
+          if (norm) {
+            out[k] = norm;
+            memLockedTemplates.set(k, norm);
           }
         });
       }
@@ -480,7 +631,8 @@ export function loadLocalLockedAltiliTemplates(): Record<string, LockedAltiliTem
     }
   }
   memLockedTemplates.forEach((v, k) => {
-    out[k] = v;
+    const norm = normalizeLockedAltiliTemplateRecord(v);
+    if (norm) out[k] = norm;
   });
   return out;
 }
@@ -489,11 +641,14 @@ export function persistLocalLockedAltiliTemplates(
   recordsMap: Record<string, LockedAltiliTemplateRecord>
 ): void {
   Object.entries(recordsMap).forEach(([k, v]) => {
-    if (v && v.lockKey) memLockedTemplates.set(k, v);
+    const norm = normalizeLockedAltiliTemplateRecord(v);
+    if (norm) memLockedTemplates.set(k, norm);
   });
   if (typeof localStorage === 'undefined') return;
   try {
     const recent = Object.values(recordsMap)
+      .map((r) => normalizeLockedAltiliTemplateRecord(r))
+      .filter((r): r is LockedAltiliTemplateRecord => r !== null)
       .sort((a, b) => (b.lockedAtMs || 0) - (a.lockedAtMs || 0))
       .slice(0, 60);
     const trimmed: Record<string, LockedAltiliTemplateRecord> = {};
@@ -510,9 +665,14 @@ export function mergeLockedAltiliTemplatesMap(
   primary: Record<string, LockedAltiliTemplateRecord>,
   secondary: Record<string, LockedAltiliTemplateRecord>
 ): Record<string, LockedAltiliTemplateRecord> {
-  const merged: Record<string, LockedAltiliTemplateRecord> = { ...secondary };
-  Object.entries(primary).forEach(([k, inc]) => {
-    if (!inc || !inc.lockKey || !Array.isArray(inc.templates) || inc.templates.length === 0) return;
+  const merged: Record<string, LockedAltiliTemplateRecord> = {};
+  Object.entries(secondary || {}).forEach(([k, v]) => {
+    const norm = normalizeLockedAltiliTemplateRecord(v);
+    if (norm) merged[k] = norm;
+  });
+  Object.entries(primary || {}).forEach(([k, rawInc]) => {
+    const inc = normalizeLockedAltiliTemplateRecord(rawInc);
+    if (!inc) return;
     const prev = merged[k];
     if (!prev) {
       merged[k] = inc;
@@ -543,11 +703,16 @@ export async function fetchServerLockedAltiliTemplates(
     });
     if (!res.ok) return {};
     const json = (await res.json().catch(() => null)) as {
-      records?: Record<string, LockedAltiliTemplateRecord>;
+      records?: Record<string, unknown>;
     } | null;
     if (!json?.records || typeof json.records !== 'object') return {};
-    persistLocalLockedAltiliTemplates(json.records);
-    return json.records;
+    const normalizedMap: Record<string, LockedAltiliTemplateRecord> = {};
+    Object.entries(json.records).forEach(([k, raw]) => {
+      const norm = normalizeLockedAltiliTemplateRecord(raw);
+      if (norm) normalizedMap[k] = norm;
+    });
+    persistLocalLockedAltiliTemplates(normalizedMap);
+    return normalizedMap;
   } catch {
     return {};
   }
@@ -566,11 +731,12 @@ export async function publishLockedAltiliTemplateToServer(
     });
     if (!res.ok) return record;
     const json = (await res.json().catch(() => null)) as {
-      record?: LockedAltiliTemplateRecord;
+      record?: unknown;
     } | null;
-    if (json?.record?.lockKey) {
-      persistLocalLockedAltiliTemplates({ [json.record.lockKey]: json.record });
-      return json.record;
+    const norm = json?.record ? normalizeLockedAltiliTemplateRecord(json.record) : null;
+    if (norm?.lockKey) {
+      persistLocalLockedAltiliTemplates({ [norm.lockKey]: norm });
+      return norm;
     }
   } catch {
     // Offline fallback stays in localStorage

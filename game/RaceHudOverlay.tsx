@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  CalendarDays,
   Camera,
   ChevronLeft,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
   Eye,
   EyeOff,
   FastForward,
+  Flame,
   Home,
   LogOut,
   Pause,
@@ -18,6 +20,7 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
+import GanyanRadarLogo from '../components/GanyanRadarLogo';
 import { CameraMode, CommentaryEvent, GameSettings } from '../types/game';
 import { formatRaceTime } from '../utils/timeFormat';
 import { HudSnapshot, RaceControllerHandle } from './RaceCanvas3D';
@@ -31,6 +34,8 @@ interface RaceHudOverlayProps {
   onExitReplay?: () => void;
   onOpenResults?: () => void;
   onMainMenu?: () => void;
+  onReturnToBulletin?: () => void;
+  onGoHome?: () => void;
   tutorialStep?: string | null;
 }
 
@@ -51,6 +56,8 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
   onExitReplay,
   onOpenResults,
   onMainMenu,
+  onReturnToBulletin,
+  onGoHome,
   tutorialStep,
 }) => {
   const [muted, setMuted] = useState(false);
@@ -100,6 +107,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
 
   const isLandscape = viewport.w > viewport.h;
   const isCompactLandscape = isLandscape && viewport.h < 520;
+  const isNarrowPortrait = !isLandscape && viewport.w < 410;
   const joyRadius = isCompactLandscape ? 16 : 19;
   // Screen horizontal swipe steers kulvar in all live cameras except orbit360 (where drag orbits camera)
   const showSteeringJoystick = hud.cameraMode === 'orbit360';
@@ -120,6 +128,32 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
     controllerRef.current?.silenceCommentaryAndSfx();
     onMainMenu?.();
   }, [controllerRef, onMainMenu]);
+
+  const handleConfirmBulletin = useCallback(() => {
+    setExitConfirmOpen(false);
+    controllerRef.current?.setPaused(false);
+    controllerRef.current?.silenceCommentaryAndSfx();
+    onReturnToBulletin?.();
+  }, [controllerRef, onReturnToBulletin]);
+
+  const handleConfirmGoHome = useCallback(() => {
+    setExitConfirmOpen(false);
+    controllerRef.current?.setPaused(false);
+    controllerRef.current?.silenceCommentaryAndSfx();
+    onGoHome?.();
+  }, [controllerRef, onGoHome]);
+
+  useEffect(() => {
+    if (!exitConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.stopPropagation();
+        handleCancelExit();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [exitConfirmOpen, handleCancelExit]);
 
   const triggerHaptic = useCallback(
     (pattern: number | number[]) => {
@@ -288,6 +322,9 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
     CAMERA_OPTIONS.find((c) => c.id === hud.cameraMode) ?? CAMERA_OPTIONS[0];
 
   const [reinActive, setReinActive] = useState(false);
+  const [pushActive, setPushActive] = useState(false);
+  const [pushPopSeq, setPushPopSeq] = useState(0);
+  const [balanceActive, setBalanceActive] = useState(false);
 
   const absCurve = Math.abs(hud.curvature ?? 0);
   const isCornering = hud.phase === 'racing' && absCurve > 0.0038;
@@ -360,10 +397,8 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
     </div>
   );
 
-  // Circular animated Rhythm button (Left side, or Right when leftHandedMobile)
+  // Left Denge Barı (Balance Bar) + Hold Control + Stamina Preservation
   const rhythmProgressClamped = Math.max(0, Math.min(100, hud.rhythmProgress));
-  const rhythmRingCirc = 2 * Math.PI * 41; // 257.61
-  const rhythmDashOffset = rhythmRingCirc * (1 - rhythmProgressClamped / 100);
   const rhythmStrokeColor =
     rhythmProgressClamped >= 82
       ? '#fbbf24'
@@ -374,6 +409,11 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
           : '#94a3b8';
   const sprintRingCirc = 2 * Math.PI * 43; // 270.18
   const sprintSegArc = 44;
+
+  const balanceLevelClamped = Math.max(0, Math.min(100, hud.balanceLevel ?? 54));
+  const greenMinPct = Math.max(0, Math.min(90, hud.balanceGreenMin ?? 42));
+  const greenMaxPct = Math.max(greenMinPct + 8, Math.min(100, hud.balanceGreenMax ?? 68));
+  const inBalanceGreen = Boolean(hud.inBalanceGreen);
 
   const leftRhythmControl = (
     <div
@@ -420,377 +460,357 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
         </div>
       )}
 
-      <button
-        type="button"
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          const hint: 'perfect' | 'good' | 'early' | 'tap' =
-            rhythmProgressClamped >= 82
-              ? 'perfect'
-              : rhythmProgressClamped >= 64
-                ? 'good'
-                : rhythmProgressClamped < 34
-                  ? 'early'
-                  : 'tap';
-          fireRhythmPop(hint, true);
-          controllerRef.current?.triggerRhythm();
-        }}
-        aria-label="Ritim Zamanlama"
-        className={`relative overflow-visible rounded-full flex items-center justify-center transition-transform active:scale-90 select-none drop-shadow-[0_10px_18px_rgba(12,24,48,0.48)] ${
-          isCompactLandscape ? 'w-[72px] h-[72px]' : 'w-[84px] h-[84px]'
-        }`}
-      >
-        {/* Clay Bubble-Pop Burst Feedback on Every Rhythm Tap */}
-        {rhythmPopSeq > 0 && (
+      {/* Vertical Denge Barı with Highlighted Green Stamina-Save Sweet Spot */}
+      <div className="flex items-end gap-2">
+        <div className="flex flex-col items-center gap-1">
           <span
-            key={rhythmPopSeq}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-visible"
+            className={`px-1.5 py-0.5 rounded-full text-[8px] font-black tracking-wide whitespace-nowrap border ${
+              hud.postCornerRushReady
+                ? 'bg-amber-400 text-amber-950 border-white/80'
+                : inBalanceGreen
+                  ? 'bg-emerald-500/90 text-emerald-950 border-emerald-200/80'
+                  : 'bg-slate-900/85 text-sky-100 border-white/20'
+            }`}
           >
-            <span
-              className={`anim-clay-pop-ring absolute inset-[-4px] rounded-full border-[3.5px] ${
-                rhythmPopPalette === 'perfect'
-                  ? 'border-amber-300 shadow-[0_0_20px_rgba(251,191,36,0.9)]'
-                  : rhythmPopPalette === 'good'
-                    ? 'border-emerald-300 shadow-[0_0_16px_rgba(52,211,153,0.85)]'
-                    : rhythmPopPalette === 'early'
-                      ? 'border-rose-400 shadow-[0_0_14px_rgba(251,113,133,0.8)]'
-                      : 'border-sky-300 shadow-[0_0_14px_rgba(56,189,248,0.8)]'
-              }`}
-            />
-            <span
-              className={`anim-clay-pop-ring absolute inset-1 rounded-full border-2 opacity-80 ${
-                rhythmPopPalette === 'perfect'
-                  ? 'border-yellow-100'
-                  : rhythmPopPalette === 'good'
-                    ? 'border-emerald-100'
-                    : 'border-white'
-              }`}
-            />
-            {[
-              { dx: '0px', dy: '-52px', sz: 'w-3 h-3' },
-              { dx: '37px', dy: '-37px', sz: 'w-2.5 h-2.5' },
-              { dx: '52px', dy: '0px', sz: 'w-3 h-3' },
-              { dx: '37px', dy: '37px', sz: 'w-2.5 h-2.5' },
-              { dx: '0px', dy: '52px', sz: 'w-2.5 h-2.5' },
-              { dx: '-37px', dy: '37px', sz: 'w-2.5 h-2.5' },
-              { dx: '-52px', dy: '0px', sz: 'w-3 h-3' },
-              { dx: '-37px', dy: '-37px', sz: 'w-2.5 h-2.5' },
-            ].map((b, i) => (
-              <span
-                key={i}
-                style={{ '--dx': b.dx, '--dy': b.dy } as React.CSSProperties}
-                className={`anim-clay-pop-drop absolute ${b.sz} rounded-full border border-white/80 shadow-sm ${
-                  rhythmPopPalette === 'perfect'
-                    ? i % 2 === 0
-                      ? 'bg-amber-300'
-                      : 'bg-yellow-200'
-                    : rhythmPopPalette === 'good'
-                      ? i % 2 === 0
-                        ? 'bg-emerald-300'
-                        : 'bg-teal-200'
-                      : rhythmPopPalette === 'early'
-                        ? 'bg-rose-300'
-                        : 'bg-sky-300'
-                }`}
-              />
-            ))}
-            <span
-              className={`anim-clay-pop-label absolute -top-5 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wide whitespace-nowrap border border-white/80 shadow-md ${
-                rhythmPopPalette === 'perfect'
-                  ? 'bg-amber-400 text-amber-950'
-                  : rhythmPopPalette === 'good'
-                    ? 'bg-emerald-400 text-emerald-950'
-                    : rhythmPopPalette === 'early'
-                      ? 'bg-rose-500 text-white'
-                      : 'bg-sky-400 text-sky-950'
-              }`}
-            >
-              {rhythmPopPalette === 'perfect'
-                ? 'MÜKEMMEL!'
-                : rhythmPopPalette === 'good'
-                  ? 'İYİ!'
-                  : rhythmPopPalette === 'early'
-                    ? 'ERKEN'
-                    : 'PİT!'}
-            </span>
+            {hud.postCornerRushReady
+              ? 'KAMÇI HAZIR'
+              : inBalanceGreen
+                ? 'YEŞİL DENGE'
+                : balanceLevelClamped < greenMinPct
+                  ? 'BASILI TUT ▲'
+                  : 'BIRAK ▼'}
           </span>
-        )}
-        {/* Outer rotating orbital ring & animated perimeter gauge */}
-        <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full pointer-events-none">
-          {/* Continuously orbiting outer halo ring */}
-          <g
-            className={
-              rhythmProgressClamped >= 82
-                ? 'origin-center animate-[spin_2.2s_linear_infinite]'
-                : 'origin-center animate-[spin_5.2s_linear_infinite]'
-            }
+
+          <div
+            className={`relative rounded-full clay-inset-dark border border-white/25 overflow-hidden shadow-lg ${
+              isCompactLandscape || isNarrowPortrait ? 'w-6 h-[78px]' : 'w-7 h-[96px]'
+            }`}
+            role="meter"
+            aria-label="Denge Barı"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(balanceLevelClamped)}
           >
+            {/* Target Green Band */}
+            <div
+              className="absolute inset-x-0 bg-emerald-500/40 border-y-2 border-emerald-300/95"
+              style={{
+                bottom: `${greenMinPct}%`,
+                height: `${greenMaxPct - greenMinPct}%`,
+              }}
+            />
+            {/* Fill below needle */}
+            <div
+              className={`absolute inset-x-0 bottom-0 transition-none ${
+                inBalanceGreen
+                  ? 'bg-gradient-to-t from-emerald-500/85 to-emerald-300/90'
+                  : balanceLevelClamped > greenMaxPct
+                    ? 'bg-gradient-to-t from-amber-500/80 to-rose-400/90'
+                    : 'bg-gradient-to-t from-sky-600/80 to-sky-400/85'
+              }`}
+              style={{ height: `${balanceLevelClamped}%` }}
+            />
+            {/* Crisp horizontal needle */}
+            <div
+              className="absolute inset-x-0.5 h-1.5 -translate-y-1/2 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.95)]"
+              style={{ bottom: `${balanceLevelClamped}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Left Ergonomic Hold Button ("DENGE") */}
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (hud.phase === 'countdown' && !hud.startGate.locked) {
+              controllerRef.current?.triggerStartGate();
+              return;
+            }
+            setBalanceActive(true);
+            triggerHaptic([10]);
+            controllerRef.current?.setBalanceHeld(true);
+          }}
+          onPointerUp={(e) => {
+            e.stopPropagation();
+            setBalanceActive(false);
+            controllerRef.current?.setBalanceHeld(false);
+          }}
+          onPointerLeave={() => {
+            setBalanceActive(false);
+            controllerRef.current?.setBalanceHeld(false);
+          }}
+          onPointerCancel={() => {
+            setBalanceActive(false);
+            controllerRef.current?.setBalanceHeld(false);
+          }}
+          aria-label="Denge Kontrolü (Basılı Tut)"
+          title="Basılı Tut: Barı yeşil alanda tutarak stamina koru ve viraj çıkışında hız kazan (Space)"
+          className={`relative overflow-visible rounded-full flex items-center justify-center transition-transform active:scale-92 select-none drop-shadow-[0_10px_18px_rgba(12,24,48,0.52)] ${
+            isCompactLandscape || isNarrowPortrait ? 'w-[68px] h-[68px]' : 'w-[78px] h-[78px]'
+          }`}
+        >
+          <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full pointer-events-none">
             <circle
               cx="50"
               cy="50"
-              r="47.5"
+              r="45"
               fill="none"
-              stroke={rhythmProgressClamped >= 82 ? 'rgba(251,191,36,0.75)' : 'rgba(56,189,248,0.45)'}
-              strokeWidth="1.6"
-              strokeDasharray="34 26 14 26"
+              stroke={
+                inBalanceGreen
+                  ? 'rgba(52,211,153,0.9)'
+                  : balanceActive
+                    ? 'rgba(56,189,248,0.85)'
+                    : 'rgba(148,163,184,0.4)'
+              }
+              strokeWidth={inBalanceGreen || balanceActive ? '4.5' : '3'}
+              strokeDasharray="24 14"
               strokeLinecap="round"
             />
-            <circle
-              cx="50"
-              cy="2.5"
-              r="2.2"
-              fill={rhythmProgressClamped >= 82 ? '#fde68a' : '#7dd3fc'}
-            />
-          </g>
-
-          {/* Counter-rotating fine inner orbital ticks */}
-          <circle
-            cx="50"
-            cy="50"
-            r="44.2"
-            fill="none"
-            stroke="rgba(255,255,255,0.12)"
-            strokeWidth="1"
-            strokeDasharray="3 7"
-            className="origin-center animate-[spin_9s_linear_infinite_reverse]"
-          />
-
-          {/* Base gauge track */}
-          <circle
-            cx="50"
-            cy="50"
-            r="41"
-            fill="none"
-            stroke="rgba(15,23,42,0.85)"
-            strokeWidth="5.2"
-          />
-
-          {/* Good zone arc (64% - 82%) */}
-          <circle
-            cx="50"
-            cy="50"
-            r="41"
-            fill="none"
-            stroke="rgba(52,211,153,0.34)"
-            strokeWidth="5.2"
-            strokeDasharray={`${rhythmRingCirc * 0.18} ${rhythmRingCirc}`}
-            transform="rotate(140.4 50 50)"
-          />
-
-          {/* Perfect sweet-spot arc (82% - 100%) */}
-          <circle
-            cx="50"
-            cy="50"
-            r="41"
-            fill="none"
-            stroke="rgba(251,191,36,0.52)"
-            strokeWidth="5.6"
-            strokeDasharray={`${rhythmRingCirc * 0.18} ${rhythmRingCirc}`}
-            transform="rotate(205.2 50 50)"
-          />
-
-          {/* Live animated progress fill arc */}
-          <circle
-            cx="50"
-            cy="50"
-            r="41"
-            fill="none"
-            stroke={rhythmStrokeColor}
-            strokeWidth="5.4"
-            strokeDasharray={rhythmRingCirc}
-            strokeDashoffset={rhythmDashOffset}
-            strokeLinecap="round"
-            transform="rotate(-90 50 50)"
-          />
-
-          {/* Leading orbiting progress tip */}
-          <g transform={`rotate(${rhythmProgressClamped * 3.6} 50 50)`}>
-            <circle cx="50" cy="9" r="3.4" fill="#ffffff" stroke={rhythmStrokeColor} strokeWidth="1.6" />
-          </g>
-        </svg>
-
-        {/* Circular Soft-3D Clay Inner Face */}
-        <div
-          className={`relative z-10 w-[72%] h-[72%] rounded-full border-2 flex flex-col items-center justify-center text-center px-1 shadow-[inset_0_4px_7px_rgba(255,255,255,0.45),inset_0_-5px_8px_rgba(0,0,0,0.35)] ${
-            rhythmProgressClamped >= 82
-              ? 'bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 border-amber-100 text-amber-950'
-              : rhythmProgressClamped >= 64
-                ? 'bg-gradient-to-b from-emerald-400 to-emerald-600 border-emerald-100 text-emerald-950'
-                : 'bg-gradient-to-b from-[#2b3f70] to-[#172546] border-sky-200/45 text-white'
-          }`}
-        >
-          <span
-            className={`font-mono text-[8px] font-extrabold leading-none ${
-              rhythmProgressClamped >= 64 ? 'opacity-85' : 'text-emerald-300'
+          </svg>
+          <div
+            className={`relative z-10 w-[78%] h-[78%] rounded-full border-2 flex flex-col items-center justify-center text-center px-1 shadow-[inset_0_4px_7px_rgba(255,255,255,0.45),inset_0_-5px_8px_rgba(0,0,0,0.35)] ${
+              balanceActive || inBalanceGreen
+                ? inBalanceGreen
+                  ? 'bg-gradient-to-b from-emerald-300 via-emerald-400 to-emerald-600 border-white text-emerald-950'
+                  : 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 border-white text-sky-950'
+                : 'bg-gradient-to-b from-[#2b3f70] to-[#172546] border-sky-200/50 text-white'
             }`}
           >
-            %{hud.harmony}
-          </span>
-          <span className="text-[10px] font-black tracking-wider leading-tight mt-0.5">
-            RİTİM
-          </span>
-          {qualityBadge ? (
+            <span className="text-[10.5px] font-black tracking-wider leading-none">
+              {hud.phase === 'countdown' && !hud.startGate.locked ? 'ÇIKIŞ' : 'DENGE'}
+            </span>
             <span
-              className={`font-display-turf text-[8.5px] font-black leading-none mt-0.5 ${
-                rhythmProgressClamped >= 64 ? 'text-slate-950' : qualityBadge.cls
+              className={`font-mono text-[8.5px] font-extrabold tabular-nums leading-none mt-1 ${
+                balanceActive || inBalanceGreen ? 'text-slate-950/90' : 'text-emerald-300'
               }`}
             >
-              {qualityBadge.label}
-              {hud.rhythmStreak > 1 ? ` x${hud.rhythmStreak}` : ''}
+              %{Math.round(balanceLevelClamped)}
             </span>
-          ) : (
-            <span
-              className={`font-mono text-[9px] font-extrabold tabular-nums leading-none mt-0.5 ${
-                rhythmProgressClamped >= 64 ? 'opacity-90' : 'text-sky-100'
-              }`}
-            >
-              %{Math.round(hud.rhythmProgress)}
-            </span>
-          )}
-        </div>
-      </button>
+          </div>
+        </button>
+      </div>
     </div>
   );
 
-  // Stacked Circular Kamçı Vur (Top — Straightaway Burst) + Oversized Dizgin (Bottom — Rapid Tempo Tap)
+  // Tactical Right Thumb Cluster: [Kamçı + Sür] Row above Large Circular Dizgin
   const rightActionStack = (
     <div
       onPointerDown={(e) => e.stopPropagation()}
       className={`pointer-events-auto flex flex-col items-center ${
-        isCompactLandscape ? 'gap-1.5' : 'gap-2'
+        isCompactLandscape ? 'gap-1' : 'gap-1.5'
       } shrink-0 ${settings.leftHandedMobile ? 'order-1' : 'order-3'}`}
       style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
     >
-      {/* 1. Circular Kamçı Vur (TOP — Reserved for Final Straightaway Burst) */}
-      <button
-        type="button"
-        disabled={hud.sprintCharges < 1}
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          setWhipPopSeq((s) => s + 1);
-          controllerRef.current?.triggerSprint();
-        }}
-        aria-label="Kamçı Vur"
-        title="Kamçı Vur — Son Düzlükte Patlayıcı Sprint (Shift)"
-        className={`relative overflow-visible rounded-full flex items-center justify-center transition-transform active:scale-92 select-none drop-shadow-[0_6px_14px_rgba(0,0,0,0.6)] ${
-          isCompactLandscape ? 'w-[56px] h-[56px]' : 'w-[64px] h-[64px]'
-        } ${hud.sprintCharges < 1 ? 'cursor-not-allowed' : 'cursor-pointer'}`}
-      >
-        {hud.specialFinalAvailable && hud.sprintCharges > 0 && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-4 px-1.5 py-0.5 rounded-full bg-rose-500 border border-white/80 text-[8px] font-black tracking-wider text-white shadow-md whitespace-nowrap anim-clay-pulse"
-          >
-            DÜZLÜK!
-          </span>
-        )}
-        {whipPopSeq > 0 && (
-          <span
-            key={whipPopSeq}
-            aria-hidden="true"
-            className="anim-clay-pop-ring pointer-events-none absolute inset-[-4px] rounded-full border-[3px] border-amber-300 shadow-[0_0_16px_rgba(251,191,36,0.9)]"
-          />
-        )}
-        <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full pointer-events-none">
-          {(hud.isSprinting || hud.specialFinalAvailable) && (
-            <circle
-              cx="50"
-              cy="50"
-              r="48"
-              fill="none"
-              stroke={hud.specialFinalAvailable ? 'rgba(251,113,133,0.9)' : 'rgba(251,191,36,0.75)'}
-              strokeWidth="2.0"
-              strokeDasharray="20 18"
-              strokeLinecap="round"
-              className="origin-center animate-[spin_2.0s_linear_infinite]"
+      <div className="flex items-center gap-1.5">
+        {/* 1. Circular Kamçı Vur (Final Burst / Whip Charges) */}
+        <button
+          type="button"
+          disabled={hud.sprintCharges < 1}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            setWhipPopSeq((s) => s + 1);
+            controllerRef.current?.triggerSprint();
+          }}
+          aria-label="Kamçı Vur"
+          title="Kamçı Vur — Patlayıcı Sprint (Shift)"
+          className={`relative overflow-visible rounded-full flex items-center justify-center transition-transform active:scale-92 select-none drop-shadow-[0_6px_14px_rgba(0,0,0,0.6)] ${
+            isCompactLandscape || isNarrowPortrait ? 'w-[52px] h-[52px]' : 'w-[60px] h-[60px]'
+          } ${hud.sprintCharges < 1 ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+        >
+          {(hud.specialFinalAvailable || hud.postCornerRushReady) && hud.sprintCharges > 0 && (
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute -top-4 px-1.5 py-0.5 rounded-full border border-white/80 text-[8px] font-black tracking-wider text-white shadow-md whitespace-nowrap anim-clay-pulse ${
+                hud.postCornerRushReady ? 'bg-amber-500 text-amber-950' : 'bg-rose-500'
+              }`}
+            >
+              {hud.postCornerRushReady ? 'VİRAJ ÇIKIŞI!' : 'DÜZLÜK!'}
+            </span>
+          )}
+          {whipPopSeq > 0 && (
+            <span
+              key={whipPopSeq}
+              aria-hidden="true"
+              className="anim-clay-pop-ring pointer-events-none absolute inset-[-4px] rounded-full border-[3px] border-amber-300 shadow-[0_0_16px_rgba(251,191,36,0.9)]"
             />
           )}
+          <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full pointer-events-none">
+            {(hud.isSprinting || hud.specialFinalAvailable || hud.postCornerRushReady) && (
+              <circle
+                cx="50"
+                cy="50"
+                r="48"
+                fill="none"
+                stroke={
+                  hud.specialFinalAvailable
+                    ? 'rgba(251,113,133,0.9)'
+                    : 'rgba(251,191,36,0.88)'
+                }
+                strokeWidth="2.2"
+                strokeDasharray="20 18"
+                strokeLinecap="round"
+                className="origin-center animate-[spin_2.0s_linear_infinite]"
+              />
+            )}
 
-          {/* 5 curved whip charge segments around the Kamçı Vur circle */}
-          {[0, 1, 2, 3, 4].map((idx) => {
-            const rotDeg = -90 + idx * 72 + 4;
-            const filled = idx < hud.sprintCharges;
-            const charging = idx === hud.sprintCharges;
-            const activeStroke = hud.specialFinalAvailable ? '#fb7185' : '#fbbf24';
-            return (
-              <React.Fragment key={idx}>
-                <circle
-                  cx="50"
-                  cy="50"
-                  r="43"
-                  fill="none"
-                  stroke="rgba(15,23,42,0.86)"
-                  strokeWidth="5.4"
-                  strokeDasharray={`${sprintSegArc} ${sprintRingCirc}`}
-                  strokeLinecap="round"
-                  transform={`rotate(${rotDeg} 50 50)`}
-                />
-                {filled && (
+            {/* 5 curved whip charge segments around the Kamçı Vur circle */}
+            {[0, 1, 2, 3, 4].map((idx) => {
+              const rotDeg = -90 + idx * 72 + 4;
+              const filled = idx < hud.sprintCharges;
+              const charging = idx === hud.sprintCharges;
+              const activeStroke = hud.specialFinalAvailable ? '#fb7185' : '#fbbf24';
+              return (
+                <React.Fragment key={idx}>
                   <circle
                     cx="50"
                     cy="50"
                     r="43"
                     fill="none"
-                    stroke={activeStroke}
+                    stroke="rgba(15,23,42,0.86)"
                     strokeWidth="5.4"
                     strokeDasharray={`${sprintSegArc} ${sprintRingCirc}`}
                     strokeLinecap="round"
                     transform={`rotate(${rotDeg} 50 50)`}
                   />
-                )}
-                {charging && hud.sprintRegenFrac > 0.02 && (
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="43"
-                    fill="none"
-                    stroke="rgba(251,191,36,0.58)"
-                    strokeWidth="5.4"
-                    strokeDasharray={`${sprintSegArc * Math.min(1, hud.sprintRegenFrac)} ${sprintRingCirc}`}
-                    strokeLinecap="round"
-                    transform={`rotate(${rotDeg} 50 50)`}
-                  />
-                )}
-              </React.Fragment>
-            );
-          })}
-        </svg>
+                  {filled && (
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="43"
+                      fill="none"
+                      stroke={activeStroke}
+                      strokeWidth="5.4"
+                      strokeDasharray={`${sprintSegArc} ${sprintRingCirc}`}
+                      strokeLinecap="round"
+                      transform={`rotate(${rotDeg} 50 50)`}
+                    />
+                  )}
+                  {charging && hud.sprintRegenFrac > 0.02 && (
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="43"
+                      fill="none"
+                      stroke="rgba(251,191,36,0.58)"
+                      strokeWidth="5.4"
+                      strokeDasharray={`${sprintSegArc * Math.min(1, hud.sprintRegenFrac)} ${sprintRingCirc}`}
+                      strokeLinecap="round"
+                      transform={`rotate(${rotDeg} 50 50)`}
+                    />
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </svg>
 
-        <div
-          className={`relative z-10 w-[74%] h-[74%] rounded-full border-2 flex flex-col items-center justify-center text-center px-0.5 shadow-[inset_0_4px_7px_rgba(255,255,255,0.5),inset_0_-5px_8px_rgba(0,0,0,0.34)] ${
-            hud.sprintCharges < 1
-              ? 'bg-gradient-to-b from-slate-700 to-slate-800 border-white/20 text-slate-400'
-              : hud.specialFinalAvailable
-                ? 'bg-gradient-to-b from-rose-400 to-rose-600 border-rose-100 text-white'
-                : 'bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 border-amber-100 text-amber-950'
-          }`}
-        >
-          <Zap
-            className={`w-2.5 h-2.5 shrink-0 ${
+          <div
+            className={`relative z-10 w-[74%] h-[74%] rounded-full border-2 flex flex-col items-center justify-center text-center px-0.5 shadow-[inset_0_4px_7px_rgba(255,255,255,0.5),inset_0_-5px_8px_rgba(0,0,0,0.34)] ${
               hud.sprintCharges < 1
-                ? 'text-slate-400'
+                ? 'bg-gradient-to-b from-slate-700 to-slate-800 border-white/20 text-slate-400'
                 : hud.specialFinalAvailable
-                  ? 'text-white'
-                  : 'text-amber-900'
-            }`}
-          />
-          <span className="text-[7.5px] sm:text-[8px] font-black tracking-tight leading-none mt-0.5">
-            {hud.specialFinalAvailable ? 'FİNAL' : 'KAMÇI'}
-          </span>
-          <span
-            className={`font-mono text-[8px] font-extrabold tabular-nums leading-none mt-0.5 ${
-              hud.sprintCharges < 1
-                ? 'text-slate-400'
-                : hud.specialFinalAvailable
-                  ? 'text-rose-50'
-                  : 'text-amber-950'
+                  ? 'bg-gradient-to-b from-rose-400 to-rose-600 border-rose-100 text-white'
+                  : 'bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 border-amber-100 text-amber-950'
             }`}
           >
-            {hud.sprintCharges}/5
-          </span>
-        </div>
-      </button>
+            <Zap
+              className={`w-2.5 h-2.5 shrink-0 ${
+                hud.sprintCharges < 1
+                  ? 'text-slate-400'
+                  : hud.specialFinalAvailable
+                    ? 'text-white'
+                    : 'text-amber-900'
+              }`}
+            />
+            <span className="text-[7.5px] sm:text-[8px] font-black tracking-tight leading-none mt-0.5">
+              {hud.specialFinalAvailable ? 'FİNAL' : 'KAMÇI'}
+            </span>
+            <span
+              className={`font-mono text-[8px] font-extrabold tabular-nums leading-none mt-0.5 ${
+                hud.sprintCharges < 1
+                  ? 'text-slate-400'
+                  : hud.specialFinalAvailable
+                    ? 'text-rose-50'
+                    : 'text-amber-950'
+              }`}
+            >
+              {hud.sprintCharges}/5
+            </span>
+          </div>
+        </button>
+
+        {/* 1b. Hand-Push Urge ("SÜR") Hold Button — urges gallop without spending whip charges */}
+        <button
+          type="button"
+          disabled={hud.stamina <= 6}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            setPushActive(true);
+            setPushPopSeq((s) => s + 1);
+            triggerHaptic([12]);
+            controllerRef.current?.setPushHeld(true);
+          }}
+          onPointerUp={(e) => {
+            e.stopPropagation();
+            setPushActive(false);
+            controllerRef.current?.setPushHeld(false);
+          }}
+          onPointerLeave={() => {
+            setPushActive(false);
+            controllerRef.current?.setPushHeld(false);
+          }}
+          onPointerCancel={() => {
+            setPushActive(false);
+            controllerRef.current?.setPushHeld(false);
+          }}
+          aria-label="Atı Sür"
+          title="Basılı Tut: Kamçı harcamadan atı elle teşvik et (W / Yukarı Ok)"
+          className={`relative overflow-visible rounded-full flex items-center justify-center transition-transform active:scale-92 select-none drop-shadow-[0_6px_14px_rgba(0,0,0,0.6)] ${
+            isCompactLandscape || isNarrowPortrait ? 'w-[52px] h-[52px]' : 'w-[58px] h-[58px]'
+          } ${hud.stamina <= 6 ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+        >
+          {pushPopSeq > 0 && (
+            <span
+              key={pushPopSeq}
+              aria-hidden="true"
+              className="anim-clay-pop-ring pointer-events-none absolute inset-[-4px] rounded-full border-[3px] border-emerald-300 shadow-[0_0_16px_rgba(52,211,153,0.85)]"
+            />
+          )}
+          <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full pointer-events-none">
+            <circle
+              cx="50"
+              cy="50"
+              r="45"
+              fill="none"
+              stroke={pushActive || hud.isPushing ? 'rgba(52,211,153,0.95)' : 'rgba(16,185,129,0.45)'}
+              strokeWidth={pushActive || hud.isPushing ? '4.5' : '2.6'}
+              strokeDasharray="24 14"
+              strokeLinecap="round"
+              className={
+                pushActive || hud.isPushing
+                  ? 'origin-center animate-[spin_1.4s_linear_infinite]'
+                  : ''
+              }
+            />
+          </svg>
+          <div
+            className={`relative z-10 w-[76%] h-[76%] rounded-full border-2 flex flex-col items-center justify-center text-center shadow-[inset_0_4px_7px_rgba(255,255,255,0.5),inset_0_-5px_8px_rgba(0,0,0,0.34)] ${
+              pushActive || hud.isPushing
+                ? 'bg-gradient-to-b from-emerald-300 via-emerald-400 to-emerald-500 border-white text-emerald-950'
+                : 'bg-gradient-to-b from-[#1e4942] to-[#112e2a] border-emerald-300/75 text-white'
+            }`}
+          >
+            <Flame
+              className={`w-3 h-3 shrink-0 ${
+                pushActive || hud.isPushing ? 'text-emerald-950' : 'text-emerald-300'
+              }`}
+            />
+            <span className="text-[9.5px] font-black tracking-wide leading-none mt-0.5">
+              SÜR
+            </span>
+          </div>
+        </button>
+      </div>
 
       {/* 2. Large Circular Dizgin (BOTTOM — Primary Rapid-Tap Tempo Control) */}
       <button
@@ -819,7 +839,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
         aria-label="Dizgin Kontrolü"
         title="Hızlı Dokun veya Basılı Tut: Tempoyu Doldur ve Ritim Kur (F / S)"
         className={`relative overflow-visible rounded-full flex items-center justify-center transition-transform active:scale-90 select-none drop-shadow-[0_10px_18px_rgba(12,24,48,0.52)] ${
-          isCompactLandscape ? 'w-[70px] h-[70px]' : 'w-[82px] h-[82px]'
+          isCompactLandscape || isNarrowPortrait ? 'w-[70px] h-[70px]' : 'w-[82px] h-[82px]'
         }`}
       >
         {reinPopSeq > 0 && (
@@ -883,53 +903,51 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
         </div>
       </button>
 
-      {/* 3. Left / Right Dual Whip Hand Selector (Landscape/Desktop only — portrait uses clean touch drag + main whip button) */}
-      {isLandscape && (
-        <div
-          className={`grid grid-cols-2 gap-1 ${
-            isCompactLandscape ? 'w-[70px]' : 'w-[84px]'
+      {/* 3. Left / Right Dual Whip Hand Selector (Responsive across mobile portrait & desktop) */}
+      <div
+        className={`grid grid-cols-2 gap-1 ${
+          isCompactLandscape || isNarrowPortrait ? 'w-[76px]' : 'w-[88px]'
+        }`}
+      >
+        <button
+          type="button"
+          disabled={hud.sprintCharges < 1}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            controllerRef.current?.triggerSprint('left');
+          }}
+          aria-label="Sol Kamçı"
+          title="Sol Elde Kamçı (Z)"
+          className={`min-h-[32px] rounded-full text-[9px] font-black tracking-tight transition-transform active:scale-95 select-none ${
+            hud.sprintCharges < 1
+              ? 'bg-slate-800/80 border border-white/15 text-slate-400 cursor-not-allowed'
+              : hud.whipSide === 'left'
+                ? 'clay-btn-amber'
+                : 'clay-card-dark hover:brightness-110'
           }`}
         >
-          <button
-            type="button"
-            disabled={hud.sprintCharges < 1}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              controllerRef.current?.triggerSprint('left');
-            }}
-            aria-label="Sol Kamçı"
-            title="Sol Elde Kamçı (Z)"
-            className={`min-h-[24px] rounded-full text-[8.5px] font-black tracking-tight transition-transform active:scale-95 select-none ${
-              hud.sprintCharges < 1
-                ? 'bg-slate-800/80 border border-white/15 text-slate-400 cursor-not-allowed'
-                : hud.whipSide === 'left'
-                  ? 'clay-btn-amber'
-                  : 'clay-card-dark hover:brightness-110'
-            }`}
-          >
-            ◄ SOL
-          </button>
-          <button
-            type="button"
-            disabled={hud.sprintCharges < 1}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              controllerRef.current?.triggerSprint('right');
-            }}
-            aria-label="Sağ Kamçı"
-            title="Sağ Elde Kamçı (X)"
-            className={`min-h-[24px] rounded-full text-[8.5px] font-black tracking-tight transition-transform active:scale-95 select-none ${
-              hud.sprintCharges < 1
-                ? 'bg-slate-800/80 border border-white/15 text-slate-400 cursor-not-allowed'
-                : hud.whipSide === 'right'
-                  ? 'clay-btn-amber'
-                  : 'clay-card-dark hover:brightness-110'
-            }`}
-          >
-            SAĞ ►
-          </button>
-        </div>
-      )}
+          ◄ SOL
+        </button>
+        <button
+          type="button"
+          disabled={hud.sprintCharges < 1}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            controllerRef.current?.triggerSprint('right');
+          }}
+          aria-label="Sağ Kamçı"
+          title="Sağ Elde Kamçı (X)"
+          className={`min-h-[32px] rounded-full text-[9px] font-black tracking-tight transition-transform active:scale-95 select-none ${
+            hud.sprintCharges < 1
+              ? 'bg-slate-800/80 border border-white/15 text-slate-400 cursor-not-allowed'
+              : hud.whipSide === 'right'
+                ? 'clay-btn-amber'
+                : 'clay-card-dark hover:brightness-110'
+          }`}
+        >
+          SAĞ ►
+        </button>
+      </div>
     </div>
   );
 
@@ -1045,12 +1063,23 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
                 </span>
               </div>
 
-              <div className="h-3.5 w-px bg-white/20 shrink-0" />
-              <div className="flex items-baseline gap-0.5 shrink-0" title="Finişe Kalan Mesafe">
-                <span className="text-[8.5px] font-bold uppercase text-sky-200/75 hidden sm:inline">
+              <div className="h-4 w-px bg-white/25 shrink-0" />
+              <div
+                className="flex items-baseline gap-1 shrink-0 px-2 py-0.5 rounded-full bg-white/10 border border-white/15"
+                title="Finişe Kalan Mesafe"
+              >
+                <span className="text-[9px] font-black uppercase tracking-wider text-sky-200 hidden sm:inline">
                   Kalan
                 </span>
-                <span className="font-mono text-[10.5px] sm:text-xs font-extrabold tabular-nums text-emerald-300">
+                <span
+                  className={`font-display-turf text-sm sm:text-base font-black italic tabular-nums leading-none ${
+                    hud.remainingMeters <= 200
+                      ? 'text-rose-300'
+                      : hud.remainingMeters <= 450
+                        ? 'text-amber-300'
+                        : 'text-emerald-300'
+                  }`}
+                >
                   {hud.remainingMeters}m
                 </span>
               </div>
@@ -1105,12 +1134,23 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => controllerRef.current?.cycleCamera()}
-                className="lg:hidden min-h-[28px] flex items-center gap-0.5 px-2 py-0.5 rounded-full clay-btn-sky text-[9.5px] font-black whitespace-nowrap shrink-0"
+                className="lg:hidden min-h-[30px] flex items-center gap-0.5 px-2.5 py-0.5 rounded-full clay-btn-sky text-[9.5px] font-black whitespace-nowrap shrink-0"
                 title="Kamera Değiştir (C)"
               >
                 <Camera className="w-3 h-3 shrink-0" />
                 <span>{activeCamObj.short}</span>
               </button>
+
+              {hud.cameraMode === 'tv' && (
+                <button
+                  type="button"
+                  onClick={() => controllerRef.current?.cycleTvAngle()}
+                  className="min-h-[30px] flex items-center gap-1 px-2.5 py-0.5 rounded-full clay-btn-amber text-[9.5px] font-black whitespace-nowrap shrink-0"
+                  title="TV Yayın Açısını Değiştir"
+                >
+                  <span>TV Açı: {hud.tvAngleLabel ?? 'Dış Tele'}</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1193,6 +1233,39 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
             </div>
           </div>
 
+          {/* Prominent Decreasing Race Distance Ribbon during Live Race */}
+          {hud.phase === 'racing' && hud.distanceMeters > 0 && (
+            <div className="pointer-events-none flex items-center gap-2 px-2.5 py-1 rounded-full clay-card-dark w-full max-w-[360px]">
+              <div className="relative flex-1 h-2 rounded-full bg-slate-950/90 overflow-hidden border border-white/15">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-amber-300 to-rose-400 transition-all duration-100"
+                  style={{
+                    width: `${Math.max(
+                      2,
+                      Math.min(100, ((hud.distanceMeters - hud.remainingMeters) / hud.distanceMeters) * 100)
+                    )}%`,
+                  }}
+                />
+                {hud.distanceMeters > 260 && (
+                  <div
+                    className="absolute inset-y-0 w-0.5 bg-white/85"
+                    style={{
+                      left: `${((hud.distanceMeters - 200) / hud.distanceMeters) * 100}%`,
+                    }}
+                    title="Son 200m"
+                  />
+                )}
+              </div>
+              <span
+                className={`font-mono text-[10px] font-black tabular-nums whitespace-nowrap ${
+                  hud.remainingMeters <= 200 ? 'text-rose-300' : 'text-amber-300'
+                }`}
+              >
+                {hud.remainingMeters}m / {hud.distanceMeters}m
+              </span>
+            </div>
+          )}
+
           {/* Slim Rounded Order Ticker — LIVE RACING ONLY & hidden in Clean HUD */}
           {hud.phase === 'racing' && !cleanHud && compactStandings.length > 0 && (
             <div className="pointer-events-none inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1 rounded-full clay-card-dark w-fit max-w-full overflow-hidden">
@@ -1216,7 +1289,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
             </div>
           )}
 
-          {/* Unified Single-Line Priority Pill under Standings (keeps center horse & track 100% clear) */}
+          {/* Unified Single-Line Priority Cue + Persistent Live Commentary Banner */}
           {hud.phase === 'racing' && !cleanHud && (() => {
             if (hud.sameSideWhipWarn) {
               return (
@@ -1257,18 +1330,17 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
                 </div>
               );
             }
-            if (commentary) {
-              return (
-                <div className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full clay-card-dark text-[9.5px] text-white w-fit max-w-[min(360px,82vw)]">
-                  <span className="font-display-turf text-[9px] font-black tracking-wider text-amber-300 shrink-0">
-                    SPİKER
-                  </span>
-                  <span className="truncate font-medium">{commentary.text}</span>
-                </div>
-              );
-            }
             return null;
           })()}
+
+          {(hud.phase === 'racing' || hud.phase === 'cooldown') && !cleanHud && commentary && (
+            <div className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full clay-card-dark text-[9.5px] sm:text-[10px] text-white w-fit max-w-[min(440px,88vw)]">
+              <span className="font-display-turf text-[9px] font-black tracking-wider text-amber-300 shrink-0">
+                SPİKER
+              </span>
+              <span className="truncate font-semibold">{commentary.text}</span>
+            </div>
+          )}
         </div>
 
         {/* Compact Top-Right Real Track Minimap */}
@@ -1345,7 +1417,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
                   e.stopPropagation();
                   controllerRef.current?.triggerStartGate();
                 }}
-                className={`min-h-[34px] px-3.5 py-1 rounded-full text-[11px] font-black whitespace-nowrap shrink-0 transition-transform active:scale-95 ${
+                className={`min-h-[42px] px-4 py-1.5 rounded-full text-xs font-black whitespace-nowrap shrink-0 transition-transform active:scale-95 ${
                   hud.startGate.locked
                     ? hud.startGate.quality === 'perfect'
                       ? 'clay-btn-amber'
@@ -1369,12 +1441,12 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
               tabIndex={0}
               aria-label="Start Refleksi Zamanlama Çubuğu"
             >
-              <div className="absolute inset-y-0 left-[64%] w-[32%] bg-emerald-700/75 border-x border-emerald-400/50" />
-              <div className="absolute inset-y-0 left-[78%] w-[12%] bg-amber-400/95 border-x-2 border-white" />
+              <div className="absolute inset-y-0 left-[60%] w-[36%] bg-emerald-700/75 border-x border-emerald-400/50" />
+              <div className="absolute inset-y-0 left-[75%] w-[17%] bg-amber-400/95 border-x-2 border-white" />
               <div
                 className={`absolute inset-y-0 left-0 transition-none ${
-                  (hud.startGate.locked ? hud.startGate.lockedCursor : hud.startGate.cursor) >= 78 &&
-                  (hud.startGate.locked ? hud.startGate.lockedCursor : hud.startGate.cursor) <= 90
+                  (hud.startGate.locked ? hud.startGate.lockedCursor : hud.startGate.cursor) >= 75 &&
+                  (hud.startGate.locked ? hud.startGate.lockedCursor : hud.startGate.cursor) <= 92
                     ? 'bg-amber-300/85'
                     : 'bg-sky-400/80'
                 }`}
@@ -1418,9 +1490,9 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
           <div className="px-3 py-1 rounded-full clay-card-dark text-[10.5px] font-extrabold tracking-wide text-amber-300 whitespace-nowrap">
             {hud.isSavedReplay
               ? 'Kayıtlı 10sn 360° Tekrar'
-              : hud.replayScope === 'last100m'
-                ? 'Son 100m 360° Tekrar'
-                : 'Son 16sn Tekrar'}{' '}
+              : hud.replayScope === 'last200m'
+                ? 'Son 200m 360° Tekrar'
+                : 'Son 26sn Tekrar'}{' '}
             · {hud.replaySpeed.toFixed(2)}x
           </div>
         )}
@@ -1454,6 +1526,16 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
           >
             TV
           </button>
+          {hud.cameraMode === 'tv' && (
+            <button
+              type="button"
+              onClick={() => controllerRef.current?.cycleTvAngle()}
+              className="min-h-[32px] px-2.5 py-1 rounded-full clay-btn-sky text-[10.5px] font-extrabold whitespace-nowrap shrink-0"
+              title="TV Açısını Değiştir"
+            >
+              {hud.tvAngleLabel ?? 'Açı'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => controllerRef.current?.setCameraMode('drone')}
@@ -1479,11 +1561,11 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
           {hud.postFinishReady && (
             <button
               type="button"
-              onClick={() => controllerRef.current?.startReplay('last100m')}
+              onClick={() => controllerRef.current?.startReplay('last200m')}
               className="min-h-[32px] flex items-center gap-1 px-3 py-1 rounded-full clay-btn-coral text-[11px] font-black whitespace-nowrap shrink-0"
             >
               <Play className="w-3 h-3" />
-              <span>Son 100m</span>
+              <span>Son 200m</span>
             </button>
           )}
           <button
@@ -1503,11 +1585,27 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
           {onMainMenu && (
             <button
               type="button"
-              onClick={onMainMenu}
+              onClick={() => {
+                controllerRef.current?.silenceCommentaryAndSfx();
+                onMainMenu();
+              }}
               className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/14 hover:bg-white/24 text-white text-[11px] font-extrabold whitespace-nowrap shrink-0"
             >
               <Home className="w-3 h-3 text-amber-300" />
-              <span>Menü</span>
+              <span>Oyun Menüsü</span>
+            </button>
+          )}
+          {onReturnToBulletin && (
+            <button
+              type="button"
+              onClick={() => {
+                controllerRef.current?.silenceCommentaryAndSfx();
+                onReturnToBulletin();
+              }}
+              className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/14 hover:bg-white/24 text-white text-[11px] font-extrabold whitespace-nowrap shrink-0"
+            >
+              <CalendarDays className="w-3 h-3 text-emerald-300" />
+              <span>Bülten</span>
             </button>
           )}
         </div>
@@ -1519,7 +1617,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
         >
           <div className="flex items-center gap-2">
             <span className="font-mono text-[10px] font-extrabold text-amber-300 tabular-nums shrink-0">
-              {hud.isSavedReplay ? '10SN' : hud.replayScope === 'last100m' ? '100M' : '16SN'}
+              {hud.isSavedReplay ? '10SN' : hud.replayScope === 'last200m' ? '200M' : '26SN'}
             </span>
             <input
               type="range"
@@ -1600,14 +1698,14 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
                 <div className="flex items-center clay-inset-dark rounded-full p-0.5">
                   <button
                     type="button"
-                    onClick={() => controllerRef.current?.setReplayScope('last100m')}
+                    onClick={() => controllerRef.current?.setReplayScope('last200m')}
                     className={`min-h-[26px] px-2.5 rounded-full text-[10px] font-extrabold whitespace-nowrap ${
-                      hud.replayScope === 'last100m'
+                      hud.replayScope === 'last200m'
                         ? 'clay-btn-coral'
                         : 'text-sky-100 hover:text-white'
                     }`}
                   >
-                    100m
+                    200m
                   </button>
                   <button
                     type="button"
@@ -1618,7 +1716,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
                         : 'text-sky-100 hover:text-white'
                     }`}
                   >
-                    16sn
+                    26sn
                   </button>
                 </div>
               )}
@@ -1691,14 +1789,72 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
           <div className="flex items-end justify-between gap-1.5 sm:gap-2.5 w-full px-1 sm:px-2">
             {leftRhythmControl}
 
-            {/* Bottom-Center Soft-3D Clay Speed + Tempo & Stamina Pill */}
+            {/* Bottom-Center Lane Steer Quick Buttons + Soft-3D Clay Speed + Tempo & Stamina Pill */}
             <div
               className="order-2 flex-1 min-w-0 flex flex-col items-center justify-end gap-1"
               style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
             >
-              {showSteeringJoystick && (
+              {showSteeringJoystick ? (
                 <div className="flex items-center justify-center">{orbitJoystickCenter}</div>
-              )}
+              ) : hud.phase === 'racing' ? (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="pointer-events-auto lg:hidden flex items-center gap-2"
+                >
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      controllerRef.current?.setJoystickSteer(-0.92);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      controllerRef.current?.setJoystickSteer(0);
+                    }}
+                    onPointerLeave={() => controllerRef.current?.setJoystickSteer(0)}
+                    onPointerCancel={() => controllerRef.current?.setJoystickSteer(0)}
+                    aria-label="İç Kulvara Geç"
+                    className={`min-h-[40px] px-3.5 rounded-full text-[11px] font-black active:scale-95 select-none whitespace-nowrap flex items-center gap-1 transition-all ${
+                      hud.laneAdvice === 'inside_open'
+                        ? 'clay-card-dark border-2 border-emerald-400 text-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.55)]'
+                        : 'clay-card-dark text-sky-100'
+                    }`}
+                  >
+                    <ChevronLeft
+                      className={`w-3.5 h-3.5 ${
+                        hud.laneAdvice === 'inside_open' ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    />
+                    <span>İç</span>
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      controllerRef.current?.setJoystickSteer(0.92);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      controllerRef.current?.setJoystickSteer(0);
+                    }}
+                    onPointerLeave={() => controllerRef.current?.setJoystickSteer(0)}
+                    onPointerCancel={() => controllerRef.current?.setJoystickSteer(0)}
+                    aria-label="Dış Kulvara Geç"
+                    className={`min-h-[40px] px-3.5 rounded-full text-[11px] font-black active:scale-95 select-none whitespace-nowrap flex items-center gap-1 transition-all ${
+                      hud.laneAdvice === 'outside_open'
+                        ? 'clay-card-dark border-2 border-emerald-400 text-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.55)]'
+                        : 'clay-card-dark text-sky-100'
+                    }`}
+                  >
+                    <span>Dış</span>
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 ${
+                        hud.laneAdvice === 'outside_open' ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    />
+                  </button>
+                </div>
+              ) : null}
 
               <div
                 onPointerDown={(e) => e.stopPropagation()}
@@ -1786,6 +1942,22 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
                   </div>
                 </div>
               </div>
+
+              {hud.phase === 'racing' && (
+                <div className="hidden md:flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-slate-950/80 border border-white/10 text-[9px] font-bold text-slate-200 tracking-wide whitespace-nowrap">
+                  <span>A/D Kulvar</span>
+                  <span className="text-slate-500">·</span>
+                  <span>Space Basılı Denge</span>
+                  <span className="text-slate-500">·</span>
+                  <span>W Sür</span>
+                  <span className="text-slate-500">·</span>
+                  <span>F Dizgin</span>
+                  <span className="text-slate-500">·</span>
+                  <span>Shift Kamçı</span>
+                  <span className="text-slate-500">·</span>
+                  <span>C Kamera</span>
+                </div>
+              )}
             </div>
 
             {rightActionStack}
@@ -1796,32 +1968,74 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
       {exitConfirmOpen && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="pointer-events-auto absolute inset-0 z-40 bg-[#0d1c38]/75 flex items-center justify-center p-4"
+          className="pointer-events-auto absolute inset-0 z-40 bg-[#0d1c38]/78 flex items-center justify-center p-4"
         >
-          <div className="anim-modal-enter w-full max-w-xs clay-card p-5 flex flex-col gap-2.5 text-center">
-            <div className="mx-auto w-12 h-12 rounded-full clay-btn-coral flex items-center justify-center">
-              <LogOut className="w-5 h-5" />
+          <div className="anim-modal-enter w-full max-w-sm clay-card p-5 flex flex-col gap-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-full clay-btn-coral flex items-center justify-center shrink-0">
+                  <LogOut className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 text-left">
+                  <h3 className="font-display-turf text-xl font-black italic text-slate-900 leading-tight">
+                    Yarıştan Çıkış
+                  </h3>
+                  <p className="text-[11px] font-semibold text-slate-600 leading-snug">
+                    Nereye dönmek istersiniz?
+                  </p>
+                </div>
+              </div>
+              {onGoHome && (
+                <button
+                  type="button"
+                  onClick={handleConfirmGoHome}
+                  title="Ana Sayfaya Dön"
+                  aria-label="Ana Sayfaya Dön"
+                  className="min-h-[38px] px-2.5 clay-btn-cream clay-press flex items-center gap-1 shrink-0 text-[11px] font-extrabold text-slate-800"
+                >
+                  <GanyanRadarLogo size={20} className="w-5 h-5" />
+                  <span>Ana Sayfa</span>
+                </button>
+              )}
             </div>
-            <h3 className="font-display-turf text-2xl font-black italic text-slate-900">
-              Yarıştan Çıkılsın mı?
-            </h3>
-            <p className="text-xs font-semibold text-slate-600 leading-relaxed">
-              Aktif yarış sonlandırılacak ve ana menüye dönülecektir.
-            </p>
+
             <button
               type="button"
               onClick={handleCancelExit}
-              className="min-h-[46px] w-full py-2.5 clay-cushion-amber font-black text-xs flex items-center justify-center gap-1.5 mt-1 whitespace-nowrap"
+              className="min-h-[46px] w-full py-2.5 clay-btn-emerald clay-press font-black text-xs flex items-center justify-center gap-1.5 mt-1 whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5 fill-current" /> Yarışa Devam Et
             </button>
-            <button
-              type="button"
-              onClick={handleConfirmExit}
-              className="min-h-[44px] w-full py-2.5 clay-btn-coral clay-press font-extrabold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5" /> Evet, Yarıştan Çık
-            </button>
+
+            <div className="pt-1 border-t border-slate-200/80 flex flex-col gap-2">
+              {onMainMenu && (
+                <button
+                  type="button"
+                  onClick={handleConfirmExit}
+                  className="min-h-[44px] w-full py-2.5 clay-btn-sky clay-press font-extrabold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <Home className="w-3.5 h-3.5" /> Oyun Menüsüne Dön
+                </button>
+              )}
+              {onReturnToBulletin && (
+                <button
+                  type="button"
+                  onClick={handleConfirmBulletin}
+                  className="min-h-[44px] w-full py-2.5 clay-btn-cream clay-press font-extrabold text-xs text-emerald-700 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <CalendarDays className="w-3.5 h-3.5 text-emerald-600" /> Bültene Dön
+                </button>
+              )}
+              {onGoHome && (
+                <button
+                  type="button"
+                  onClick={handleConfirmGoHome}
+                  className="min-h-[44px] w-full py-2.5 clay-btn-cream clay-press font-extrabold text-xs text-rose-700 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <GanyanRadarLogo size={18} className="w-[18px] h-[18px]" /> Ana Sayfaya Dön
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

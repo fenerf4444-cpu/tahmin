@@ -2,6 +2,7 @@ import {
   BreedType,
   EmpiricalEntityPriors,
   Engine2FactorEvaluation,
+  EntityEmpiricalStat,
   GallopRecord,
   Horse,
   HourlyWeatherMetrics,
@@ -12,6 +13,7 @@ import {
 import {
   buildHippodromeSurfaceBenchmarks,
   computeHorseHippodromeBenchmarkSummary,
+  doesJockeyNameMatch,
   evaluatePostMonthLayoffState,
   evaluateWorkJockeyGallopSignal,
   normalizeHippodromeCityKey,
@@ -69,6 +71,40 @@ function normName(v?: string | null): string {
     .replace(/Ö/g, 'O')
     .replace(/Ç/g, 'C')
     .replace(/[^A-Z0-9]/g, '');
+}
+
+function normalizeEmpiricalKey(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .toLocaleLowerCase('tr-TR')
+    .replace(/\./g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function lookupPriorEntityStat(
+  map: Record<string, EntityEmpiricalStat> | undefined,
+  code?: string,
+  name?: string
+): EntityEmpiricalStat | null {
+  if (!map) return null;
+  const cleanCode = String(code || '').trim();
+  if (cleanCode && cleanCode !== '0') {
+    const byId = map[`id:${cleanCode}`];
+    if (byId) return byId;
+  }
+  const norm = normalizeEmpiricalKey(name);
+  if (norm && norm !== 'belirsiz' && norm !== 'bilgi yok') {
+    const byName = map[`name:${norm}`];
+    if (byName) return byName;
+    const lastToken = norm.split(' ').pop() || '';
+    if (lastToken.length >= 4 && map[`name:${lastToken}`]) {
+      return map[`name:${lastToken}`];
+    }
+  }
+  const flat = normName(name);
+  if (flat && map[flat]) return map[flat];
+  return null;
 }
 
 function normalizeSurfaceTag(raw?: string): 'KUM' | 'ÇİM' | 'SENTETİK' | 'DİĞER' {
@@ -163,12 +199,16 @@ export function evaluateEngine2Factors(params: {
       formWeightAcc += w;
     });
     if (recentSlice.length === 0 && son6.length > 0) {
-      son6.slice(0, 4).forEach((pos, idx) => {
-        const w = recWeights[idx] ?? 0.5;
-        const pts = pos === 1 ? 90 : pos === 2 ? 75 : pos === 3 ? 63 : pos === 4 ? 52 : 30;
-        formScoreAcc += pts * w;
-        formWeightAcc += w;
-      });
+      // TJK SON6 is oldest->newest; reverse the newest 5 starts so index 0 carries peak recency weight
+      [...son6]
+        .slice(-5)
+        .reverse()
+        .forEach((pos, idx) => {
+          const w = recWeights[idx] ?? 0.5;
+          const pts = pos === 1 ? 90 : pos === 2 ? 75 : pos === 3 ? 63 : pos === 4 ? 52 : 30;
+          formScoreAcc += pts * w;
+          formWeightAcc += w;
+        });
     }
     let rawForm = formWeightAcc > 0 ? formScoreAcc / formWeightAcc : 50;
     if (postMonth.isDinclikSpecialist || postMonth.cyclePatternTag === 'POST_45_PEAK_WINNER') {
@@ -394,7 +434,7 @@ export function evaluateEngine2Factors(params: {
       label: 'Hipodrom & Pist Uyumu',
       sourceOk: true,
       dataSufficient: citySurfRuns.length >= 2,
-      rawValue: `${wins}G / ${top3}T (${citySurfRuns.length} start)`,
+      rawValue: `${wins} Galibiyet / ${top3} İlk-3 (${citySurfRuns.length} koşu)`,
       normalizedScore: Math.round(score),
       sampleSize: citySurfRuns.length,
       isMissing: false,
@@ -449,9 +489,8 @@ export function evaluateEngine2Factors(params: {
   }
 
   // 8. Jockey Performance
-  const jKey = normName(horse.jockey);
-  const jPrior = empiricalPriors?.jockeys?.[jKey];
-  const sameJockeyPast = safePastRaces.filter((p) => normName(p.jockey) === jKey);
+  const jPrior = lookupPriorEntityStat(empiricalPriors?.jockeys, horse.jockeyCode, horse.jockey);
+  const sameJockeyPast = safePastRaces.filter((p) => doesJockeyNameMatch(horse.jockey, p.jockey));
   let jockeyFactor: Engine2FactorEvaluation;
   if (!horse.jockey || (!jPrior && sameJockeyPast.length === 0)) {
     jockeyFactor = {
@@ -487,8 +526,7 @@ export function evaluateEngine2Factors(params: {
   }
 
   // 9. Trainer Performance
-  const tKey = normName(horse.trainer);
-  const tPrior = empiricalPriors?.trainers?.[tKey];
+  const tPrior = lookupPriorEntityStat(empiricalPriors?.trainers, horse.trainerCode, horse.trainer);
   let trainerFactor: Engine2FactorEvaluation;
   if (!horse.trainer || !tPrior || tPrior.starts === 0) {
     trainerFactor = {
@@ -540,7 +578,7 @@ export function evaluateEngine2Factors(params: {
       label: 'Jokey + Antrenör Uyumu',
       sourceOk: true,
       dataSufficient: sameJockeyPast.length >= 2,
-      rawValue: `${comboWins}G / ${comboTop3}T (${sameJockeyPast.length} biniş)`,
+      rawValue: `${comboWins} Galibiyet / ${comboTop3} İlk-3 (${sameJockeyPast.length} biniş)`,
       normalizedScore: Math.round(comboScore),
       sampleSize: sameJockeyPast.length,
       isMissing: false,
@@ -650,7 +688,7 @@ export function evaluateEngine2Factors(params: {
       label: 'Ortak Koşu (H2H) Üstünlüğü',
       sourceOk: true,
       dataSufficient: true,
-      rawValue: `${wins}G - ${losses}M (${h2h.length} eşleşme)`,
+      rawValue: `${wins} Galibiyet - ${losses} Mağlubiyet (${h2h.length} eşleşme)`,
       normalizedScore: Math.round(score),
       sampleSize: h2h.length,
       isMissing: false,
@@ -733,8 +771,7 @@ export function evaluateEngine2Factors(params: {
   }
 
   // 16. Pedigree (strictly null when evidence absent — NEVER fake 50!)
-  const sireKey = normName(horse.father);
-  const sirePrior = empiricalPriors?.sires?.[sireKey];
+  const sirePrior = lookupPriorEntityStat(empiricalPriors?.sires, horse.sireCode, horse.father);
   let pedigreeFactor: Engine2FactorEvaluation;
   if (!horse.father || !sirePrior || sirePrior.starts < 2) {
     pedigreeFactor = {

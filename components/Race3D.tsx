@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   ArrowLeft,
   Compass,
@@ -31,7 +30,6 @@ import {
 } from 'lucide-react';
 import { Horse, SimScenarioMode, SimulatedRaceResult, SimulatedResultRow } from '../types';
 import {
-  getTrackFrame,
   initializeSimHorses,
   SimHorseState,
   SimReplayFrame,
@@ -39,22 +37,30 @@ import {
   TRACK_FINISH_S,
 } from '../services/racePhysics';
 import { buildHorseRig, HorseRig, updateHorseRigAnimation } from '../engine/HorseMeshBuilder';
+import { buildHippodromeScene, HippodromeSceneBundle } from '../engine/HippodromeSceneBuilder';
+import { TrackGeometryEngine } from '../engine/TrackGeometryEngine';
+import { HIPPODROMES } from '../data/roster';
 import {
+  DynamicWeatherState,
+  HippodromeConfig,
   HorseAnimState,
   HorseProfile,
+  HorseSimState,
   HorseVisuals,
   JockeyProfile,
+  SurfaceType,
+  WeatherType,
 } from '../types/game';
 import {
-  applyLightingPreset,
-  buildHippodromeScene,
-  HippodromeSceneRefs,
-  LightingPreset,
-  updateParticlesAndCrowd,
-} from '../services/trackScene3D';
-import { CameraMode, resetTVDirector, updateTVBroadcastCamera } from '../services/tvDirector';
+  CameraMode,
+  HippodromeCamRunner,
+  resetTVDirector,
+  updateHippodromeTVBroadcastCamera,
+} from '../services/tvDirector';
 import { raceAudio } from '../services/raceAudio';
 import { estimateRaceTargetDurationSec, formatSecondsToTjkTime } from '../services/scoringEngine';
+
+type LightingPreset = 'day' | 'sunset' | 'night';
 
 interface RadarDot {
   id: string;
@@ -77,43 +83,136 @@ interface PhotoFinishStripItem {
   agfPct: number;
 }
 
-// Project 3D track coordinates (x, z) onto horizontal 180x72 SVG radar canvas
-// Z goes -96..+180 (mapped left->right so finish wire sits cleanly on the right side)
-// X goes -102..+24 (mapped top->bottom)
-function projectRadarPoint(x3d: number, z3d: number): { x: number; y: number } {
-  const minZ = -104;
-  const maxZ = 186;
-  const minX = -112;
-  const maxX = 28;
-  const px = 10 + ((z3d - minZ) / (maxZ - minZ)) * 160;
-  const py = 8 + ((x3d - minX) / (maxX - minX)) * 56;
-  return { x: Number(px.toFixed(1)), y: Number(py.toFixed(1)) };
+interface TrackRadarGeometry {
+  trackPath: string;
+  startLine: { x1: number; y1: number; x2: number; y2: number };
+  finishLine: { x1: number; y1: number; x2: number; y2: number };
+  project: (x3d: number, z3d: number) => { x: number; y: number };
 }
 
-function buildTrackRadarGeometry() {
-  const centerPts: string[] = [];
-  for (let s = 0; s <= TRACK_FINISH_S; s += 8) {
-    const f = getTrackFrame(s, 8);
-    const pt = projectRadarPoint(f.x, f.z);
-    centerPts.push(`${centerPts.length === 0 ? 'M' : 'L'}${pt.x},${pt.y}`);
-  }
-  const fEnd = getTrackFrame(TRACK_FINISH_S, 8);
-  const pEnd = projectRadarPoint(fEnd.x, fEnd.z);
-  centerPts.push(`L${pEnd.x},${pEnd.y}`);
+function resolveHippodromeConfig(
+  hippodromeName: string,
+  city: string,
+  activeCount: number,
+  maxStartGate = 0
+): HippodromeConfig {
+  const query = `${city} ${hippodromeName}`.toLocaleLowerCase('tr-TR');
+  const matched =
+    HIPPODROMES.find(
+      (h) =>
+        query.includes(h.city.toLocaleLowerCase('tr-TR')) ||
+        query.includes(h.id) ||
+        query.includes(h.name.toLocaleLowerCase('tr-TR'))
+    ) || HIPPODROMES[0];
 
-  const startInner = projectRadarPoint(getTrackFrame(0, 0).x, getTrackFrame(0, 0).z);
-  const startOuter = projectRadarPoint(getTrackFrame(0, 18).x, getTrackFrame(0, 18).z);
-  const finishInner = projectRadarPoint(getTrackFrame(TRACK_FINISH_S, 0).x, getTrackFrame(TRACK_FINISH_S, 0).z);
-  const finishOuter = projectRadarPoint(getTrackFrame(TRACK_FINISH_S, 18).x, getTrackFrame(TRACK_FINISH_S, 18).z);
-
+  const laneCount = Math.max(matched.laneCount, activeCount, maxStartGate, 8);
+  const trackWidth = Math.max(matched.trackWidth, laneCount * 2.05 + 3.2);
   return {
-    trackPath: centerPts.join(' '),
-    startLine: { x1: startInner.x, y1: startInner.y, x2: startOuter.x, y2: startOuter.y },
-    finishLine: { x1: finishInner.x, y1: finishInner.y, x2: finishOuter.x, y2: finishOuter.y },
+    ...matched,
+    laneCount,
+    trackWidth,
   };
 }
 
-const RADAR_GEOM = buildTrackRadarGeometry();
+function resolveSurfaceType(surface: string): SurfaceType {
+  const s = (surface || '').toLocaleLowerCase('tr-TR');
+  if (s.includes('sentetik') || s.includes('poly')) return 'synthetic';
+  if (s.includes('kum') || s.includes('dirt')) return 'dirt';
+  return 'turf';
+}
+
+function resolveWeatherForPreset(
+  lighting: LightingPreset,
+  weatherText?: string,
+  trackCondition?: string
+): { weather: WeatherType; dynamicWeather: DynamicWeatherState } {
+  const cue = `${weatherText || ''} ${trackCondition || ''}`.toLocaleLowerCase('tr-TR');
+  const isHeavyRain = /sağanak|saganak|şiddetli yağmur/.test(cue);
+  const isRain = isHeavyRain || /yağmur|yagmur|çisenti|cisenti/.test(cue);
+  const isWet = isRain || /ıslak|islak|ağır|agir|çamur|camur|nemli/.test(cue);
+  const isFog = /sis|pus/.test(cue);
+  const isCloudy = /bulut|kapalı|kapali/.test(cue);
+
+  let weather: WeatherType = 'sunny';
+  if (lighting === 'night') {
+    weather = 'night';
+  } else if (lighting === 'sunset') {
+    weather = 'sunset';
+  } else if (isHeavyRain) {
+    weather = 'heavy_rain';
+  } else if (isRain) {
+    weather = 'light_rain';
+  } else if (isFog) {
+    weather = 'foggy';
+  } else if (isCloudy) {
+    weather = 'partly_cloudy';
+  }
+
+  return {
+    weather,
+    dynamicWeather: {
+      drizzleIntensity: isHeavyRain ? 0.9 : isRain ? 0.45 : 0,
+      sunGlareIntensity: lighting === 'sunset' ? 0.52 : lighting === 'day' && !isRain && !isCloudy ? 0.2 : 0,
+      mistDensity: isFog ? 0.65 : isWet && lighting === 'night' ? 0.14 : 0.02,
+      trackWetness: isHeavyRain ? 1.0 : isRain ? 0.8 : isWet ? 0.55 : 0,
+      activeEvent: null,
+      eventLabel: null,
+    },
+  };
+}
+
+function buildTrackRadarGeometry(track: TrackGeometryEngine): TrackRadarGeometry {
+  const outline = track.getMinimapOutline(96);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < outline.length; i++) {
+    const p = outline[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+  const pad = track.config.trackWidth * 0.65 + 6;
+  minX -= pad;
+  maxX += pad;
+  minZ -= pad;
+  maxZ += pad;
+  const spanX = Math.max(1, maxX - minX);
+  const spanZ = Math.max(1, maxZ - minZ);
+
+  const project = (x3d: number, z3d: number) => {
+    const px = 10 + ((x3d - minX) / spanX) * 160;
+    const py = 8 + ((z3d - minZ) / spanZ) * 56;
+    return { x: Number(px.toFixed(1)), y: Number(py.toFixed(1)) };
+  };
+
+  const trackPath = outline
+    .map((p, i) => {
+      const pt = project(p.x, p.z);
+      return `${i === 0 ? 'M' : 'L'}${pt.x},${pt.y}`;
+    })
+    .join(' ');
+
+  const lastLane = Math.max(1, track.config.laneCount - 1);
+  const sIn = track.sampleHorsePosition(0, -0.35);
+  const sOut = track.sampleHorsePosition(0, lastLane + 0.35);
+  const fIn = track.sampleHorsePosition(track.raceDistance, -0.35);
+  const fOut = track.sampleHorsePosition(track.raceDistance, lastLane + 0.35);
+
+  const startInner = project(sIn.x, sIn.z);
+  const startOuter = project(sOut.x, sOut.z);
+  const finishInner = project(fIn.x, fIn.z);
+  const finishOuter = project(fOut.x, fOut.z);
+
+  return {
+    trackPath: `${trackPath} Z`,
+    startLine: { x1: startInner.x, y1: startInner.y, x2: startOuter.x, y2: startOuter.y },
+    finishLine: { x1: finishInner.x, y1: finishInner.y, x2: finishOuter.x, y2: finishOuter.y },
+    project,
+  };
+}
 
 interface Race3DProps {
   horses: Horse[];
@@ -126,6 +225,8 @@ interface Race3DProps {
   city?: string;
   raceKey?: string;
   isNightDefault?: boolean;
+  weatherText?: string;
+  trackCondition?: string;
   luckPct?: number;
   sampledOrders?: {
     mostLikely: string[];
@@ -232,55 +333,6 @@ export function exitMobileLandscapeFullscreen() {
   tryExitFullscreenAndUnlock();
 }
 
-function createHorseTagSprite(
-  startNumber: string,
-  name: string,
-  silkColor: string,
-  anisotropy: number
-): { sprite: THREE.Sprite; texture: THREE.CanvasTexture; material: THREE.SpriteMaterial } {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.clearRect(0, 0, 256, 64);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-  ctx.beginPath();
-  ctx.roundRect(6, 10, 244, 44, 12);
-  ctx.fill();
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  ctx.fillStyle = silkColor;
-  ctx.fillRect(14, 17, 10, 30);
-
-  ctx.fillStyle = '#fbbf24';
-  ctx.font = 'bold 24px JetBrains Mono, monospace';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(`#${startNumber}`, 32, 33);
-
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 20px Plus Jakarta Sans, sans-serif';
-  ctx.fillText(name.slice(0, 11), 82, 33);
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = anisotropy;
-  const material = new THREE.SpriteMaterial({
-    map: texture,
-    transparent: true,
-    depthTest: true,
-    depthWrite: false,
-  });
-  const sprite = new THREE.Sprite(material);
-  sprite.scale.set(2.05, 0.50, 1);
-  sprite.position.set(0, 2.7, 0.15);
-  return { sprite, texture, material };
-}
-
 const COAT_PALETTES: Record<
   HorseVisuals['coat'],
   { coatHex: string; secondaryCoatHex: string; maneHex: string; muzzleHex: string }
@@ -319,13 +371,19 @@ function buildEngineProfilesForRunner(
   const isArabian = st.horse.breed === 'Arap';
 
   let coat: HorseVisuals['coat'] = 'doru';
-  const rawCoat = (st.horse.coatColor || '').toLowerCase();
-  if (rawCoat === 'al') coat = 'al';
-  else if (rawCoat === 'kır' || rawCoat === 'kir') coat = 'kir';
-  else if (rawCoat === 'yağız' || rawCoat === 'yagiz') coat = 'yagiz';
-  else if (rawCoat === 'yağız-doru') coat = 'doru';
-  else coat = (['doru', 'al', 'kir', 'yagiz'] as const)[h % 4];
+  const rawCoat = (st.horse.coatColor || '').toLocaleLowerCase('tr-TR');
+  if (rawCoat.includes('kır') || rawCoat.includes('kir')) coat = 'kir';
+  else if (rawCoat.includes('yağız-doru') || rawCoat.includes('yagiz-doru')) coat = 'doru';
+  else if (rawCoat.includes('yağız') || rawCoat.includes('yagiz')) coat = 'yagiz';
+  else if (rawCoat.includes('siyah') || rawCoat.includes('kara')) coat = 'siyah';
+  else if (rawCoat.includes('kula')) coat = 'kula';
+  else if (rawCoat.includes('boz')) coat = 'boz';
+  else if (rawCoat.includes('al')) coat = 'al';
+  else if (rawCoat.includes('doru')) coat = 'doru';
+  else coat = (['doru', 'al', 'kir', 'yagiz', 'kula', 'boz'] as const)[h % 6];
 
+  const basePower = Math.max(55, Math.min(96, Math.round(st.horse.predictionScore || 78)));
+  const parsedAge = parseInt(String(st.horse.age || '4'), 10) || 4;
   const palette = COAT_PALETTES[coat];
   const horseProfile: HorseProfile = {
     id: st.horse.id || `sim_${idx}`,
@@ -347,22 +405,22 @@ function buildEngineProfilesForRunner(
     bio: '',
     careerHighlights: [],
     stats: {
-      speed: 78,
-      stamina: 78,
-      sprint: 78,
-      acceleration: 78,
-      cornering: 78,
-      wetTrack: 76,
+      speed: basePower,
+      stamina: Math.max(60, Math.min(96, Math.round(basePower * 0.96 + (st.horse.handicap ? Math.min(6, st.horse.handicap / 20) : 2)))),
+      sprint: Math.max(60, Math.min(96, Math.round(basePower + (st.runningStyle === 'Sprinter' ? 5 : 0)))),
+      acceleration: Math.max(60, Math.min(96, Math.round(basePower + (st.runningStyle === 'Kaçak' ? 5 : 0)))),
+      cornering: Math.max(62, Math.min(95, 74 + (parsedAge >= 4 ? 8 : 3))),
+      wetTrack: 78,
     },
     traits: {
-      startReaction: 75,
-      rhythmSkill: 75,
-      jockeySync: 75,
-      competitiveness: 78,
-      crowdComposure: 75,
-      finalStretch: 78,
-      sprintRecovery: 75,
-      speedRetention: 76,
+      startReaction: 75 + (st.runningStyle === 'Kaçak' ? 12 : 0),
+      rhythmSkill: 78,
+      jockeySync: 80,
+      competitiveness: Math.min(96, basePower + 3),
+      crowdComposure: 78,
+      finalStretch: Math.min(96, basePower + (st.runningStyle === 'Sprinter' ? 6 : 0)),
+      sprintRecovery: 76,
+      speedRetention: 78,
     },
     morphology: {
       breed: isArabian ? 'arap' : 'ingiliz',
@@ -370,7 +428,7 @@ function buildEngineProfilesForRunner(
       neckLength: isArabian ? 0.96 : 1.03,
       muscleBulk: 0.96 + ((h % 7) * 0.015),
       legLength: isArabian ? 0.95 : 1.03,
-      strideFrequencyBias: 1.0,
+      strideFrequencyBias: isArabian ? 1.03 : 0.98 + ((h % 5) * 0.01),
     },
     visuals: {
       coat,
@@ -400,17 +458,17 @@ function buildEngineProfilesForRunner(
     helmetColor: st.color,
     specialtyLabel: '',
     description: '',
-    experience: 80,
+    experience: 82,
     specialty: {
-      energyManagement: 80,
+      energyManagement: 82,
       startTiming: 80,
-      paceControl: 80,
-      finalAttack: 80,
+      paceControl: 82,
+      finalAttack: 82,
       railStrategy: 80,
       cornerControl: 80,
-      contactAvoidance: 80,
-      sprintEfficiency: 80,
-      horseHarmony: 80,
+      contactAvoidance: 82,
+      sprintEfficiency: 82,
+      horseHarmony: 84,
     },
   };
 
@@ -418,6 +476,26 @@ function buildEngineProfilesForRunner(
   const saddleNum = Number.isFinite(parsedNo) && parsedNo > 0 ? parsedNo : st.startGate || idx + 1;
 
   return { horseProfile, jockeyProfile, saddleNum };
+}
+
+function mapSimHorseToTrackPosition(
+  st: SimHorseState,
+  track: TrackGeometryEngine,
+  legacyTrackWidth: number
+): { raceDistance: number; lane: number; sample: ReturnType<TrackGeometryEngine['sampleHorsePosition']> } {
+  const raceDistance =
+    st.s < 0
+      ? THREE.MathUtils.clamp(st.s * 1.15, -0.75, 0)
+      : (st.s / TRACK_FINISH_S) * track.raceDistance;
+  const maxLane = Math.max(1, track.config.laneCount - 1);
+  const rawGate = st.startGate > 0 ? st.startGate - 1 : st.index;
+  const gateLane = THREE.MathUtils.clamp(rawGate, 0, maxLane);
+  const lateralNorm = THREE.MathUtils.clamp((st.lateral - 1.2) / Math.max(1, legacyTrackWidth - 2.6), 0, 1);
+  const tacticalLane = lateralNorm * maxLane;
+  const breakBlend = THREE.MathUtils.smoothstep(raceDistance, 5, 32);
+  const lane = THREE.MathUtils.lerp(gateLane, tacticalLane, breakBlend);
+  const sample = track.sampleHorsePosition(raceDistance, lane);
+  return { raceDistance, lane, sample };
 }
 
 export const Race3D: React.FC<Race3DProps> = ({
@@ -431,6 +509,8 @@ export const Race3D: React.FC<Race3DProps> = ({
   city = '',
   raceKey = '',
   isNightDefault = false,
+  weatherText = '',
+  trackCondition = '',
   luckPct = 20,
   sampledOrders,
   raceSeed,
@@ -538,19 +618,81 @@ export const Race3D: React.FC<Race3DProps> = ({
   const runnerRanksLookupRef = useRef(runnerRanksLookup);
   runnerRanksLookupRef.current = runnerRanksLookup;
 
+  const activeFieldCount = useMemo(
+    () => Math.max(2, horses.filter((x) => !x.scratched).length || horses.length),
+    [horses]
+  );
+
+  const maxStartGate = useMemo(
+    () =>
+      horses.reduce((mx, h) => (!h.scratched && h.startGate > mx ? h.startGate : mx), activeFieldCount),
+    [horses, activeFieldCount]
+  );
+
+  const hippoConfig = useMemo(
+    () => resolveHippodromeConfig(hippodromeName, city, activeFieldCount, maxStartGate),
+    [hippodromeName, city, activeFieldCount, maxStartGate]
+  );
+
+  const trackEngine = useMemo(
+    () => new TrackGeometryEngine(hippoConfig, distance, resolveSurfaceType(surface)),
+    [hippoConfig, distance, surface]
+  );
+
+  const raceScenarioSummary = useMemo(() => {
+    const active = [...horses].filter((h) => !h.scratched);
+    if (active.length === 0) return null;
+    const byModel = [...active].sort((a, b) => (b.predictionScore || 0) - (a.predictionScore || 0));
+    const fav = byModel[0];
+    const frontCount = active.filter((h) => h.scoreBreakdown?.runningStyle === 'Kaçak').length;
+    const closerCount = active.filter((h) => h.scoreBreakdown?.runningStyle === 'Sprinter').length;
+    const tempoLabel =
+      frontCount >= 3 || (frontCount >= 2 && distance <= 1400)
+        ? 'Hızlı Tempo'
+        : frontCount === 0 && closerCount >= 3
+          ? 'Taktik Tempo'
+          : 'Dengeli Tempo';
+    const surpriseCandidate =
+      byModel.find(
+        (h) =>
+          h.id !== fav?.id &&
+          (h.scoreBreakdown?.reconciliationTag === 'Değerli Sürpriz' ||
+            (h.scoreBreakdown?.surpriseIndex ?? 0) >= 62 ||
+            h.scoreBreakdown?.runningStyle === 'Sprinter')
+      ) || byModel[1];
+    return {
+      tempoLabel,
+      favLabel: fav ? `#${fav.startNumber} ${fav.name} (${Math.round(fav.predictionScore)}p)` : '-',
+      threatLabel: surpriseCandidate
+        ? `#${surpriseCandidate.startNumber} ${surpriseCandidate.name}`
+        : null,
+    };
+  }, [horses, distance]);
+
+  const radarGeom = useMemo(() => buildTrackRadarGeometry(trackEngine), [trackEngine]);
+  const radarGeomRef = useRef<TrackRadarGeometry>(radarGeom);
+  radarGeomRef.current = radarGeom;
+
+  const weatherTextRef = useRef(weatherText);
+  const trackConditionRef = useRef(trackCondition);
+  weatherTextRef.current = weatherText;
+  trackConditionRef.current = trackCondition;
+
   const sceneRefs = useRef<{
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     renderer: THREE.WebGLRenderer;
     controls: OrbitControls;
-    hippo: HippodromeSceneRefs;
+    hippo: HippodromeSceneBundle;
+    track: TrackGeometryEngine;
     rigs: Array<{
       state: SimHorseState;
       rig: HorseRig;
       horseProfile: HorseProfile;
-      focusRing: THREE.Mesh;
-      tagSprite: THREE.Sprite;
-      disposables: Array<{ dispose: () => void }>;
+      jockeyProfile: JockeyProfile;
+      stridePhase: number;
+      prevSpeedKmh: number;
+      lane: number;
     }>;
     trackWidth: number;
     anisotropy: number;
@@ -558,8 +700,9 @@ export const Race3D: React.FC<Race3DProps> = ({
 
   const simMetaRef = useRef<{
     milestones: Set<string>;
-    elapsedRaceSec: number;
-    gateOpenProgress: number;
+    elapsedVisualSec: number;
+    elapsedPhysicsSec: number;
+    physicsToRealRatio: number;
     trackWidth: number;
     photoFreezeTriggered: boolean;
     photoFreezeRemainingSec: number;
@@ -572,8 +715,9 @@ export const Race3D: React.FC<Race3DProps> = ({
     replayDurationSec: number;
   }>({
     milestones: new Set(),
-    elapsedRaceSec: 0,
-    gateOpenProgress: 0,
+    elapsedVisualSec: 0,
+    elapsedPhysicsSec: 0,
+    physicsToRealRatio: 0.3,
     trackWidth: 20,
     photoFreezeTriggered: false,
     photoFreezeRemainingSec: 0,
@@ -603,15 +747,19 @@ export const Race3D: React.FC<Race3DProps> = ({
     if (sceneRefs.current) {
       sceneRefs.current.controls.enabled = cameraMode === 'orbit';
       if (cameraMode === 'orbit') {
-        const states = sceneRefs.current.rigs.map((r) => r.state);
-        const ranked = [...states].sort((a, b) => a.rank - b.rank);
+        const runners = sceneRefs.current.rigs;
+        const ranked = [...runners].sort((a, b) => a.state.rank - b.state.rank);
         const focus =
           (targetHorseIdRef.current
-            ? states.find((h) => h.horse.id === targetHorseIdRef.current)
+            ? runners.find((h) => h.state.horse.id === targetHorseIdRef.current)
             : null) || ranked[0];
         if (focus) {
-          const f = getTrackFrame(focus.s, focus.lateral);
-          sceneRefs.current.controls.target.set(f.x, 1.4, f.z);
+          const { sample } = mapSimHorseToTrackPosition(
+            focus.state,
+            sceneRefs.current.track,
+            sceneRefs.current.trackWidth
+          );
+          sceneRefs.current.controls.target.set(sample.x, sample.y + 1.4, sample.z);
         }
       }
     }
@@ -619,7 +767,12 @@ export const Race3D: React.FC<Race3DProps> = ({
   useEffect(() => {
     lightingRef.current = lighting;
     if (sceneRefs.current) {
-      applyLightingPreset(sceneRefs.current.scene, sceneRefs.current.hippo, lighting);
+      const { weather } = resolveWeatherForPreset(
+        lighting,
+        weatherTextRef.current,
+        trackConditionRef.current
+      );
+      sceneRefs.current.hippo.applyWeatherPreset(weather);
     }
   }, [lighting]);
   useEffect(() => {
@@ -700,7 +853,6 @@ export const Race3D: React.FC<Race3DProps> = ({
     refs.rigs.forEach((entry) => {
       refs.scene.remove(entry.rig.root);
       entry.rig.dispose();
-      entry.disposables.forEach((d) => d.dispose());
     });
 
     const newStates = initializeSimHorses(horsesRef.current, refs.trackWidth, luckPctRef.current, {
@@ -710,65 +862,44 @@ export const Race3D: React.FC<Race3DProps> = ({
       runNonce: runNonceRef.current,
     });
     runNonceRef.current += 1;
+
     const nextRigs = newStates.map((st, idx) => {
       const { horseProfile, jockeyProfile, saddleNum } = buildEngineProfilesForRunner(st, idx);
       const rig = buildHorseRig(horseProfile, jockeyProfile, saddleNum, refs.anisotropy);
-
-      const ringGeo = new THREE.RingGeometry(0.95, 1.15, 28);
-      ringGeo.rotateX(-Math.PI / 2);
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: '#fbbf24',
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.9,
-      });
-      const focusRing = new THREE.Mesh(ringGeo, ringMat);
-      focusRing.position.y = 0.03;
-      focusRing.visible = false;
-      rig.root.add(focusRing);
-
-      const tag = createHorseTagSprite(
-        st.horse.startNumber,
-        st.horse.name,
-        st.color,
-        refs.anisotropy
-      );
-      tag.sprite.position.set(0, 2.55 + (st.startGate % 2) * 0.34, 0);
-      rig.root.add(tag.sprite);
 
       rig.root.userData.horseId = st.horse.id;
       rig.root.traverse((obj) => {
         obj.userData.horseId = st.horse.id;
       });
 
-      const frame = getTrackFrame(st.s, st.lateral);
-      rig.root.position.set(frame.x, 0, frame.z);
-      // HorseMeshBuilder faces +X; align local +X along forward tangent (tx, tz)
-      rig.root.rotation.y = Math.atan2(-frame.tz, frame.tx);
-      tag.sprite.visible = idx === 0 || starredSetRef.current.has(st.horse.id);
+      const mapped = mapSimHorseToTrackPosition(st, refs.track, refs.trackWidth);
+      rig.root.position.set(mapped.sample.x, mapped.sample.y, mapped.sample.z);
+      rig.root.rotation.y = -mapped.sample.headingRad;
       refs.scene.add(rig.root);
 
       return {
         state: st,
         rig,
         horseProfile,
-        focusRing,
-        tagSprite: tag.sprite,
-        disposables: [ringGeo, ringMat, tag.texture, tag.material],
+        jockeyProfile,
+        stridePhase: 0.08 + ((idx * 0.17) % 0.65),
+        prevSpeedKmh: 0,
+        lane: mapped.lane,
       };
     });
 
     refs.rigs = nextRigs;
+    refs.hippo.resetGate();
 
-    // Close starting gate doors
-    refs.hippo.gateDoors.forEach((door) => {
-      door.rotation.y = 0;
-    });
+    const expectedSimSec =
+      TRACK_FINISH_S / (19.5 * Math.max(0.9, Math.min(1.12, 1550 / Math.max(1000, distance))));
+    const physicsToRealRatio = expectedSimSec / Math.max(36, estimatedTargetSec);
 
     simMetaRef.current = {
       milestones: new Set(),
-      elapsedRaceSec: 0,
-      gateOpenProgress: 0,
+      elapsedVisualSec: 0,
+      elapsedPhysicsSec: 0,
+      physicsToRealRatio,
       trackWidth: refs.trackWidth,
       photoFreezeTriggered: false,
       photoFreezeRemainingSec: 0,
@@ -807,13 +938,13 @@ export const Race3D: React.FC<Race3DProps> = ({
       })
     );
     setRadarDots(
-      newStates.map((st, idx) => {
-        const f = getTrackFrame(st.s, st.lateral);
-        const pt = projectRadarPoint(f.x, f.z);
+      nextRigs.map((entry, idx) => {
+        const mapped = mapSimHorseToTrackPosition(entry.state, refs.track, refs.trackWidth);
+        const pt = radarGeomRef.current.project(mapped.sample.x, mapped.sample.z);
         return {
-          id: st.horse.id,
-          startNumber: st.horse.startNumber,
-          color: st.color,
+          id: entry.state.horse.id,
+          startNumber: entry.state.horse.startNumber,
+          color: entry.state.color,
           x: pt.x,
           y: pt.y,
           rank: idx + 1,
@@ -830,7 +961,7 @@ export const Race3D: React.FC<Race3DProps> = ({
     setLiveOfficialClockStr('0.00');
     setRemainingMeters(distance);
     setCommentary('Safkanlar start makinesinde, start veriliyor!');
-  }, [distance, starredSet]);
+  }, [distance, estimatedTargetSec]);
 
   const launchRace = useCallback(
     (rebuild = false) => {
@@ -847,7 +978,7 @@ export const Race3D: React.FC<Race3DProps> = ({
         raceAudio.playStartingBell();
         statusRef.current = 'running';
         setStatus('running');
-      }, 600);
+      }, 1450);
       autoStartTimersRef.current.push(t1);
     },
     [resetAndSpawnRunners]
@@ -889,76 +1020,77 @@ export const Race3D: React.FC<Race3DProps> = ({
     mount.appendChild(renderer.domElement);
 
     const anisotropy = isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    const scene = new THREE.Scene();
-
-    // RoomEnvironment IBL on every device so coat sheen, steel bits & glass pop naturally
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    roomEnv.dispose();
-
-    const camera = new THREE.PerspectiveCamera(40, w / Math.max(1, h), 0.35, 950);
+    const camera = new THREE.PerspectiveCamera(40, w / Math.max(1, h), 0.35, 1100);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI * 0.485;
-    controls.minDistance = 5;
-    controls.maxDistance = 190;
+    controls.minDistance = 4;
+    controls.maxDistance = 210;
     controls.enabled = cameraModeRef.current === 'orbit';
 
-    const activeCount = Math.max(
-      2,
-      horsesRef.current.filter((x) => !x.scratched).length || horsesRef.current.length
+    const surfaceType = resolveSurfaceType(surface);
+    const { weather: initialWeather, dynamicWeather } = resolveWeatherForPreset(
+      lightingRef.current,
+      weatherTextRef.current,
+      trackConditionRef.current
     );
-    const trackWidth = Math.max(16, activeCount * 1.85 + 4.5);
 
-    const hippo = buildHippodromeScene(
-      scene,
-      trackWidth,
-      activeCount,
-      surface,
-      anisotropy,
+    const hippoBundle = buildHippodromeScene({
+      renderer,
+      track: trackEngine,
+      surface: surfaceType,
+      weather: initialWeather,
       isSoftwareGl,
-      hippodromeName
-    );
-    applyLightingPreset(scene, hippo, lightingRef.current);
+      quality: isSoftwareGl ? 'low' : 'high',
+    });
+    const scene = hippoBundle.scene;
+    const legacyTrackWidth = Math.max(16, activeFieldCount * 1.85 + 4.5);
 
     sceneRefs.current = {
       scene,
       camera,
       renderer,
       controls,
-      hippo,
+      hippo: hippoBundle,
+      track: trackEngine,
       rigs: [],
-      trackWidth,
+      trackWidth: legacyTrackWidth,
       anisotropy,
     };
 
     resetAndSpawnRunners();
 
     // Render immediate Frame 0 so mount never flashes an unrendered black canvas
-    const initStates = sceneRefs.current.rigs.map((r) => r.state);
-    updateTVBroadcastCamera(
+    const initCamRunners: HippodromeCamRunner[] = sceneRefs.current.rigs.map((r) => ({
+      id: r.state.horse.id,
+      startNumber: r.state.horse.startNumber,
+      name: r.state.horse.name,
+      raceDistance: 0,
+      lane: r.lane,
+      stridePhase: r.stridePhase,
+      rank: r.state.rank,
+    }));
+    updateHippodromeTVBroadcastCamera(
       camera,
+      trackEngine,
       cameraModeRef.current,
-      initStates,
+      initCamRunners,
       targetHorseIdRef.current,
-      trackWidth,
       0,
       'countdown',
       0.016
     );
-    sceneRefs.current.rigs.forEach(({ state: st, rig, horseProfile }) => {
+    sceneRefs.current.rigs.forEach(({ rig, horseProfile, stridePhase }) => {
       updateHorseRigAnimation(rig, {
         animState: 'gate_wait',
-        stridePhase: st.gallopPhase,
+        stridePhase,
         speedKmh: 0,
         curvature: 0,
-        jockeyLean: 0.15,
+        jockeyLean: 0.12,
         jockeyLookYaw: 0,
         jockeyCelebrate: 0,
-        isWet: false,
+        isWet: dynamicWeather.trackWetness > 0.3,
         legLength: horseProfile.morphology.legLength,
         bodyLength: horseProfile.morphology.bodyLength,
         elapsedSec: 0,
@@ -967,7 +1099,6 @@ export const Race3D: React.FC<Race3DProps> = ({
     });
     renderer.render(scene, camera);
 
-    // Pre-compile shaders on hardware GPU
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -984,7 +1115,7 @@ export const Race3D: React.FC<Race3DProps> = ({
     };
     const onPointerUp = (e: PointerEvent) => {
       const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (moved > 8) return; // Ignore drag gestures
+      if (moved > 8) return;
       const rect = renderer.domElement.getBoundingClientRect();
       if (forceCssLandscapeRef.current) {
         const cx = rect.left + rect.width * 0.5;
@@ -1018,7 +1149,6 @@ export const Race3D: React.FC<Race3DProps> = ({
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
-    // ResizeObserver keeps 3D viewport crisp when toggling fullscreen or rotating phone
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const cw = Math.max(1, Math.round(entry.contentRect.width));
@@ -1030,7 +1160,6 @@ export const Race3D: React.FC<Race3DProps> = ({
     });
     ro.observe(mount);
 
-    // Software WebGL GPU-completion fence pacing (from threejs/SKILL.md)
     const gl2 = isSoftwareGl ? (renderer.getContext() as WebGL2RenderingContext) : null;
     const afterDraw = (cb: () => void) => {
       if (!gl2 || typeof gl2.fenceSync !== 'function') {
@@ -1072,14 +1201,17 @@ export const Race3D: React.FC<Race3DProps> = ({
       const rigs = sceneRefs.current.rigs;
       const states = rigs.map((r) => r.state);
       const curStatus = statusRef.current;
+      const dynWeather = resolveWeatherForPreset(
+        lightingRef.current,
+        weatherTextRef.current,
+        trackConditionRef.current
+      ).dynamicWeather;
 
-      // Decay shutter strobe flash cleanly
       if (meta.shutterFlash > 0) {
         meta.shutterFlash = Math.max(0, meta.shutterFlash - rawDt * 2.5);
         setShutterFlashAlpha(Number(meta.shutterFlash.toFixed(2)));
       }
 
-      // Photo Finish Freeze Frame countdown (1.0s crisp shutter snapshot at the finish mirror)
       if (curStatus === 'photofreeze' && !pausedRef.current) {
         meta.photoFreezeRemainingSec -= rawDt;
         if (meta.photoFreezeRemainingSec <= 0) {
@@ -1089,7 +1221,6 @@ export const Race3D: React.FC<Race3DProps> = ({
         }
       }
 
-      // Compute dynamic pacing: slow-mo final meters before photo -> 1s mirror snapshot -> fast finish for trailing horses
       let leaderProgressNow = 0;
       if (states.length > 0) {
         let maxS = 0;
@@ -1101,9 +1232,9 @@ export const Race3D: React.FC<Race3DProps> = ({
 
       const simTimeScale =
         meta.photoFreezeTriggered
-          ? 1.85 // Trailing horses gallop swiftly across the line after the finish photo
-          : leaderProgressNow >= 0.89
-            ? THREE.MathUtils.lerp(1.0, 0.42, THREE.MathUtils.smoothstep(leaderProgressNow, 0.89, 0.99))
+          ? 1.9
+          : leaderProgressNow >= 0.90
+            ? THREE.MathUtils.lerp(1.0, 0.45, THREE.MathUtils.smoothstep(leaderProgressNow, 0.90, 0.99))
             : 1.0;
 
       const effectiveDt =
@@ -1154,23 +1285,17 @@ export const Race3D: React.FC<Race3DProps> = ({
           setShowPostRaceModal(true);
         }
       } else if ((statusRef.current === 'running' || statusRef.current === 'finished') && effectiveDt > 0) {
-        meta.elapsedRaceSec += effectiveDt;
-        if (meta.gateOpenProgress < 1) {
-          meta.gateOpenProgress = Math.min(1, meta.gateOpenProgress + effectiveDt * 4.5);
-          const openAngle = meta.gateOpenProgress * 1.45;
-          hippo.gateDoors.forEach((door, dIdx) => {
-            door.rotation.y = dIdx % 2 === 0 ? -openAngle : openAngle;
-          });
-        }
-
-        let remainingStep = effectiveDt;
+        meta.elapsedVisualSec += effectiveDt;
+        const physicsDtTotal = effectiveDt * meta.physicsToRealRatio;
+        let remainingStep = physicsDtTotal;
         while (remainingStep > 0.0001) {
           const subDt = Math.min(remainingStep, 0.045);
           remainingStep -= subDt;
+          meta.elapsedPhysicsSec += subDt;
           const stepRes = stepRacePhysics(
             states,
             subDt,
-            meta.elapsedRaceSec - remainingStep,
+            meta.elapsedPhysicsSec,
             distance,
             meta.trackWidth,
             meta.milestones
@@ -1181,14 +1306,13 @@ export const Race3D: React.FC<Race3DProps> = ({
           }
         }
 
-        // Record circular ring buffer (~25Hz) of last ~7s for mandatory 5s closing replay
         if (
           statusRef.current === 'running' &&
-          (meta.lastReplaySampleSec < 0 || meta.elapsedRaceSec - meta.lastReplaySampleSec >= 0.04)
+          (meta.lastReplaySampleSec < 0 || meta.elapsedVisualSec - meta.lastReplaySampleSec >= 0.04)
         ) {
-          meta.lastReplaySampleSec = meta.elapsedRaceSec;
+          meta.lastReplaySampleSec = meta.elapsedVisualSec;
           meta.replayFrames.push({
-            elapsedSec: meta.elapsedRaceSec,
+            elapsedSec: meta.elapsedVisualSec,
             leaderProgress,
             runners: states.map((st) => ({
               id: st.horse.id,
@@ -1202,12 +1326,11 @@ export const Race3D: React.FC<Race3DProps> = ({
               marginLabel: st.marginLabel,
             })),
           });
-          if (meta.replayFrames.length > 220) {
+          if (meta.replayFrames.length > 180) {
             meta.replayFrames.shift();
           }
         }
 
-        // Photo Finish Freeze (1.0 second shutter moment at mirror) when first horse crosses finish wire!
         const anyFinished = states.some((s) => s.finished);
         if (anyFinished && !meta.photoFreezeTriggered) {
           meta.photoFreezeTriggered = true;
@@ -1259,14 +1382,13 @@ export const Race3D: React.FC<Race3DProps> = ({
           }
         }
 
-        // Once ALL horses cross finish, launch mandatory 5-second final-moments replay BEFORE results modal
         if (states.every((h) => h.finished) && !meta.finishBannerSent) {
           meta.finishBannerSent = true;
           raceAudio.playFinishChime();
 
           const rankedStates = [...states].sort((a, b) => a.rank - b.rank);
           const leaderState = rankedStates[0];
-          const leaderMs = leaderState?.finishTimeMs || Math.round(meta.elapsedRaceSec * 1000);
+          const leaderMs = leaderState?.finishTimeMs || Math.round(meta.elapsedPhysicsSec * 1000);
           const expectedSimSec =
             TRACK_FINISH_S / (19.5 * Math.max(0.9, Math.min(1.12, 1550 / Math.max(1000, distance))));
           const winnerOfficialSec =
@@ -1335,13 +1457,9 @@ export const Race3D: React.FC<Race3DProps> = ({
             });
           }
 
-          // Extract closing stretch-to-wire window (~last 3.0s around mirror finish) for 5-second replay
-          const mirrorTimeSec = leaderMs / 1000;
-          const windowStartSec = Math.max(0, mirrorTimeSec - 2.4);
-          const windowEndSec = mirrorTimeSec + 0.85;
-          const selectedFrames = meta.replayFrames.filter(
-            (fr) => fr.elapsedSec >= windowStartSec && fr.elapsedSec <= windowEndSec
-          );
+          const latestVisualSec = meta.elapsedVisualSec;
+          const windowStartSec = Math.max(0, latestVisualSec - 4.2);
+          const selectedFrames = meta.replayFrames.filter((fr) => fr.elapsedSec >= windowStartSec);
           if (selectedFrames.length >= 2) {
             meta.replayClip = selectedFrames;
             meta.replayElapsedSec = 0;
@@ -1361,48 +1479,48 @@ export const Race3D: React.FC<Race3DProps> = ({
         leaderProgress = Math.min(1, leader.s / TRACK_FINISH_S);
       }
 
-      // Update TV Camera OR OrbitControls BEFORE sprite-horse camera-facing billboard update
-      let camLbl = 'Serbest Kamera';
-      if (cameraModeRef.current === 'orbit' && statusRef.current !== 'photofreeze' && statusRef.current !== 'replay5s') {
-        controls.update();
-      } else {
-        const tvOut = updateTVBroadcastCamera(
-          camera,
-          cameraModeRef.current,
-          states,
-          targetHorseIdRef.current,
-          meta.trackWidth,
-          leaderProgress,
-          statusRef.current,
-          rawDt,
-          replayNormProgress
-        );
-        camLbl = tvOut.angleLabel;
-      }
+      const isWaitingGate = statusRef.current === 'countdown' || statusRef.current === 'idle';
+      const isReplay = statusRef.current === 'replay5s';
+      const simStatesForScene: HorseSimState[] = [];
+      const camRunners: HippodromeCamRunner[] = [];
+      let focusRunnerPos = new THREE.Vector3(0, 0, 0);
 
-      // Sync 3D Horse Transforms + Realistic Anatomical Gallop + Dust Particles
-      const activeHorseParticles: Array<{ x: number; z: number; tx: number; tz: number; speed: number }> = [];
       for (let i = 0; i < rigs.length; i++) {
-        const { state: st, rig, horseProfile, focusRing, tagSprite } = rigs[i];
-        const frame = getTrackFrame(st.s, st.lateral);
-        rig.root.position.set(frame.x, 0, frame.z);
-        // HorseMeshBuilder faces +X; align local +X along forward tangent (tx, tz)
-        rig.root.rotation.y = Math.atan2(-frame.tz, frame.tx);
+        const entry = rigs[i];
+        const { state: st, rig, horseProfile, jockeyProfile } = entry;
+        const mapped = mapSimHorseToTrackPosition(st, trackEngine, meta.trackWidth);
+        entry.lane = mapped.lane;
 
-        const isWaitingGate = statusRef.current === 'countdown' || statusRef.current === 'idle';
-        const inStretchAttack = !st.finished && leaderProgress > 0.65 && st.speed > 18.6;
-        const speedKmh = isWaitingGate ? 0 : Math.min(76, st.speed * 3.15);
+        rig.root.position.set(mapped.sample.x, mapped.sample.y, mapped.sample.z);
+        rig.root.rotation.y = -mapped.sample.headingRad;
 
+        const metersPerSec = isWaitingGate
+          ? 0
+          : (st.speed * meta.physicsToRealRatio / TRACK_FINISH_S) * distance;
+        const speedKmh = THREE.MathUtils.clamp(metersPerSec * 3.6, 0, 76);
+
+        const strideDt = isReplay ? (pausedRef.current ? 0 : rawDt * 0.55) : effectiveDt;
+        if (!isWaitingGate && strideDt > 0) {
+          const strideFreq = (1.1 + (speedKmh / 65) * 1.6) * horseProfile.morphology.strideFrequencyBias;
+          entry.stridePhase = (entry.stridePhase + strideFreq * strideDt) % 1;
+        }
+        const accelMs2 =
+          strideDt > 0.001
+            ? THREE.MathUtils.clamp((speedKmh - entry.prevSpeedKmh) / 3.6 / strideDt, -8, 12)
+            : 0;
+        entry.prevSpeedKmh = speedKmh;
+
+        const inStretchAttack = !st.finished && leaderProgress > 0.66 && speedKmh > 56;
         let animState: HorseAnimState = 'cruise';
         if (isWaitingGate) {
           animState = 'gate_wait';
-        } else if (st.s < 14) {
+        } else if (mapped.raceDistance < 42) {
           animState = 'gate_break';
         } else if (st.finished) {
           animState = 'cruise';
         } else if (inStretchAttack) {
           animState = 'finish_drive';
-        } else if (Math.abs(frame.curvature) > 0.005) {
+        } else if (Math.abs(mapped.sample.curvature) > 0.004) {
           animState = 'corner';
         } else if (Math.abs(st.targetLateral - st.lateral) > 0.35) {
           animState = 'lane_shift';
@@ -1410,51 +1528,186 @@ export const Race3D: React.FC<Race3DProps> = ({
           animState = 'rhythm';
         }
 
+        const staminaVal = Math.max(8, 100 - leaderProgress * 64 - (st.rank - 1) * 1.8);
+        const sweatLevel = THREE.MathUtils.clamp(leaderProgress * 0.85, 0, 1);
+
         updateHorseRigAnimation(rig, {
           animState,
-          stridePhase: st.gallopPhase,
+          stridePhase: entry.stridePhase,
           speedKmh,
-          curvature: frame.curvature,
-          jockeyLean: isWaitingGate ? 0.15 : Math.min(1, st.speed / 19.5),
+          accelerationMs2: accelMs2,
+          curvature: mapped.sample.curvature,
+          jockeyLean: isWaitingGate ? 0.12 : THREE.MathUtils.clamp(speedKmh / 64, 0.25, 1.0),
           jockeyLookYaw: 0,
           jockeyCelebrate: st.finished && st.rank === 1 ? 1 : 0,
-          isWet: false,
+          isWet: dynWeather.trackWetness > 0.3,
+          wetnessLevel: Math.max(dynWeather.trackWetness, sweatLevel * 0.55),
+          stamina: staminaVal,
+          sprintRemaining: inStretchAttack ? 0.5 : 0,
           legLength: horseProfile.morphology.legLength,
           bodyLength: horseProfile.morphology.bodyLength,
-          elapsedSec: meta.elapsedRaceSec,
+          elapsedSec: meta.elapsedVisualSec,
           whipSide: i % 2 === 0 ? 'right' : 'left',
         });
         rig.updateLod?.(camera);
 
-        const isFocused = targetHorseIdRef.current === st.horse.id;
-        const isStarred = starredSetRef.current.has(st.horse.id);
-        focusRing.visible = isFocused || isStarred;
-        tagSprite.visible =
-          isFocused ||
-          isStarred ||
-          statusRef.current === 'photofreeze' ||
-          statusRef.current === 'replay5s' ||
-          (st.s < 8 ? st.rank === 1 : st.rank <= 3);
-
-        if (effectiveDt > 0 && st.speed > 4) {
-          activeHorseParticles.push({
-            x: frame.x,
-            z: frame.z,
-            tx: frame.tx,
-            tz: frame.tz,
-            speed: st.speed,
-          });
+        if (targetHorseIdRef.current ? targetHorseIdRef.current === st.horse.id : st.rank === 1) {
+          focusRunnerPos.set(mapped.sample.x, mapped.sample.y, mapped.sample.z);
         }
+
+        camRunners.push({
+          id: st.horse.id,
+          startNumber: st.horse.startNumber,
+          name: st.horse.name,
+          raceDistance: mapped.raceDistance,
+          lane: mapped.lane,
+          stridePhase: entry.stridePhase,
+          rank: st.rank,
+        });
+
+        simStatesForScene.push({
+          id: st.horse.id,
+          index: i,
+          isPlayer: targetHorseIdRef.current === st.horse.id,
+          profile: horseProfile,
+          jockey: jockeyProfile,
+          effectiveStats: horseProfile.stats,
+          gateNumber: st.startGate - 1,
+          saddleNumber: i + 1,
+          distance: mapped.raceDistance,
+          lane: mapped.lane,
+          targetLane: mapped.lane,
+          lateralVelocity: 0,
+          worldX: mapped.sample.x,
+          worldY: mapped.sample.y,
+          worldZ: mapped.sample.z,
+          headingRad: mapped.sample.headingRad,
+          curvature: mapped.sample.curvature,
+          speedMs: speedKmh / 3.6,
+          speedKmh,
+          targetSpeedKmh: speedKmh,
+          accelerationMs2: accelMs2,
+          maxSpeedReachedKmh: speedKmh,
+          stamina: staminaVal,
+          harmony: 82,
+          harmonySum: 82,
+          harmonySamples: 1,
+          rhythm: {
+            progress: 0,
+            lastQuality: 'good',
+            lastTriggerTime: 0,
+            bonusRemaining: 0,
+            bonusStrength: 0,
+            streak: 0,
+            totalAttempts: 0,
+            perfectCount: 0,
+            goodCount: 0,
+          },
+          balance: {
+            level: 54,
+            greenMin: 42,
+            greenMax: 68,
+            inGreen: true,
+            greenTimeSec: 0,
+            cornerPoise: 0.5,
+            postCornerRushReady: false,
+            postCornerRushActive: false,
+          },
+          sprint: {
+            charges: 3,
+            maxCharges: 3,
+            regenTimer: 0,
+            activeBoostRemaining: inStretchAttack ? 0.5 : 0,
+            chainCount: inStretchAttack ? 1 : 0,
+            totalUsed: 0,
+            specialFinalAvailable: false,
+            specialFinalActive: false,
+            specialFinalUsed: false,
+          },
+          rank: st.rank,
+          finished: st.finished,
+          finishTimeSec: st.finishTimeMs ? st.finishTimeMs / 1000 : null,
+          noseCrossTimeSec: st.finishTimeMs ? st.finishTimeMs / 1000 : null,
+          contactCount: 0,
+          contactPenaltyTimer: 0,
+          draftingActive: false,
+          blockedAhead: false,
+          animState,
+          stridePhase: entry.stridePhase,
+          jockeyLean: isWaitingGate ? 0.12 : THREE.MathUtils.clamp(speedKmh / 64, 0.25, 1.0),
+          jockeyLookYaw: 0,
+          jockeyCelebrate: st.finished && st.rank === 1 ? 1 : 0,
+          isCheckingRein: false,
+          lastFootStepQuarter: 0,
+          aiPlan: {
+            archetype: 'balanced',
+            nextDecisionTime: 0,
+            preferredLane: mapped.lane,
+            targetPaceOffset: 0,
+            aggression: 0.5,
+            skillLevel: 80,
+          },
+        });
       }
 
-      if (effectiveDt > 0) {
-        updateParticlesAndCrowd(hippo, effectiveDt, meta.elapsedRaceSec, leaderProgress, activeHorseParticles);
+      // Update Broadcast TV Camera / OrbitControls AFTER updating horse transforms
+      let camLbl = 'Serbest Kamera';
+      let activePovHorseId: string | null = null;
+      if (cameraModeRef.current === 'orbit' && statusRef.current !== 'photofreeze' && statusRef.current !== 'replay5s') {
+        controls.update();
+      } else {
+        const tvOut = updateHippodromeTVBroadcastCamera(
+          camera,
+          trackEngine,
+          cameraModeRef.current,
+          camRunners,
+          targetHorseIdRef.current,
+          leaderProgress,
+          statusRef.current,
+          rawDt,
+          replayNormProgress
+        );
+        camLbl = tvOut.angleLabel;
+        activePovHorseId = tvOut.povHorseId ?? null;
+      }
+
+      const wantNear = activePovHorseId ? 0.08 : 0.30;
+      if (Math.abs(camera.near - wantNear) > 0.01) {
+        camera.near = wantNear;
+        camera.updateProjectionMatrix();
+      }
+      for (let i = 0; i < rigs.length; i++) {
+        const rEntry = rigs[i];
+        rEntry.rig.jockeyHead.visible = rEntry.state.horse.id !== activePovHorseId;
+      }
+
+      // Update Real Hippodrome Weather, Dynamic Track Hoof-Wear Shaders, Gates & Particles
+      const effectsDt =
+        statusRef.current === 'photofreeze'
+          ? 0
+          : isReplay
+            ? pausedRef.current
+              ? 0
+              : rawDt * 0.55
+            : pausedRef.current
+              ? 0
+              : Math.max(effectiveDt, rawDt * 0.35);
+
+      if (effectsDt > 0) {
+        hippoBundle.updateWeatherAndEffects(
+          effectsDt,
+          simStatesForScene,
+          focusRunnerPos,
+          !isWaitingGate,
+          dynWeather,
+          isReplay
+        );
       }
 
       // Audio Loop
       const avgSpeed =
-        states.length > 0
-          ? states.reduce((sum, h) => sum + h.speed, 0) / states.length / 19.6
+        simStatesForScene.length > 0
+          ? simStatesForScene.reduce((sum, h) => sum + h.speedKmh, 0) / simStatesForScene.length / 64
           : 0;
       raceAudio.updateLoop(
         statusRef.current === 'running' && !pausedRef.current,
@@ -1462,7 +1715,6 @@ export const Race3D: React.FC<Race3DProps> = ({
         avgSpeed
       );
 
-      // Render 3D Frame
       renderer.render(scene, camera);
 
       // Throttle React HUD Telemetry Updates (~10 Hz)
@@ -1475,8 +1727,10 @@ export const Race3D: React.FC<Race3DProps> = ({
             Number(Math.max(0, meta.replayDurationSec - meta.replayElapsedSec).toFixed(1))
           );
         }
-        if (statusRef.current === 'running' || statusRef.current === 'finished') {
-          setLiveOfficialClockStr(formatSecondsToTjkTime(leaderProgress * estimatedTargetSec));
+        if (statusRef.current === 'running' || statusRef.current === 'replay5s' || statusRef.current === 'finished') {
+          if (statusRef.current !== 'replay5s') {
+            setLiveOfficialClockStr(formatSecondsToTjkTime(leaderProgress * estimatedTargetSec));
+          }
           setRemainingMeters(Math.max(0, Math.round(distance * (1 - leaderProgress))));
           const sortedTop: SimulatedResultRow[] = [...states]
             .sort((a, b) => a.rank - b.rank)
@@ -1502,16 +1756,15 @@ export const Race3D: React.FC<Race3DProps> = ({
             });
           setLeaderRows(sortedTop);
           setRadarDots(
-            states.map((st) => {
-              const f = getTrackFrame(st.s, st.lateral);
-              const pt = projectRadarPoint(f.x, f.z);
+            rigs.map((entry) => {
+              const pt = radarGeomRef.current.project(entry.rig.root.position.x, entry.rig.root.position.z);
               return {
-                id: st.horse.id,
-                startNumber: st.horse.startNumber,
-                color: st.color,
+                id: entry.state.horse.id,
+                startNumber: entry.state.horse.startNumber,
+                color: entry.state.color,
                 x: pt.x,
                 y: pt.y,
-                rank: st.rank,
+                rank: entry.state.rank,
               };
             })
           );
@@ -1545,18 +1798,16 @@ export const Race3D: React.FC<Race3DProps> = ({
       if (sceneRefs.current) {
         sceneRefs.current.rigs.forEach((entry) => {
           entry.rig.dispose();
-          entry.disposables.forEach((d) => d.dispose());
         });
-        sceneRefs.current.hippo.disposables.forEach((d) => d.dispose());
+        sceneRefs.current.hippo.dispose();
       }
       controls.dispose();
-      envTarget.dispose();
-      pmrem.dispose();
       renderer.dispose();
       renderer.domElement.remove();
       sceneRefs.current = null;
     };
   }, [
+    activeFieldCount,
     city,
     distance,
     estimatedTargetSec,
@@ -1567,6 +1818,7 @@ export const Race3D: React.FC<Race3DProps> = ({
     raceTime,
     resetAndSpawnRunners,
     surface,
+    trackEngine,
   ]);
 
   const toggleMute = () => {
@@ -1588,7 +1840,7 @@ export const Race3D: React.FC<Race3DProps> = ({
   };
 
   const cycleSpeed = () => {
-    setSpeedMult((prev) => (prev === 1 ? 2 : prev === 2 ? 0.5 : 1));
+    setSpeedMult((prev) => (prev === 1 ? 2 : prev === 2 ? 3 : prev === 3 ? 0.5 : 1));
   };
 
   const top6Live = leaderRows.slice(0, 6);
@@ -1712,81 +1964,98 @@ export const Race3D: React.FC<Race3DProps> = ({
           />
         )}
 
-        {/* TOP COMPACT BAR + LIVE 2D PİST HARİTASI RADAR */}
-        <div className="absolute top-2 left-2 right-2 z-20 flex items-start justify-between gap-2 pointer-events-none">
+        {/* TOP BROADCAST BUG + COMPACT TRACK RADAR */}
+        <div className="absolute top-2.5 left-2.5 right-2.5 z-20 flex items-start justify-between gap-2 pointer-events-none">
           {!hudHidden && (
-            <div className="flex flex-col items-start gap-1.5 pointer-events-auto max-w-[58%] sm:max-w-none">
+            <div className="flex flex-col items-start gap-1.5 pointer-events-auto max-w-[66%] sm:max-w-none">
               <div
-                className="rounded-lg border border-white/15 px-2.5 py-1 flex items-center gap-1.5 text-[10.5px] sm:text-xs shadow-lg overflow-hidden"
-                style={{ backgroundColor: 'rgba(15, 23, 42, 0.84)' }}
+                className="rounded-lg border border-white/15 px-2.5 py-1.5 flex items-center gap-2 text-[11px] sm:text-xs shadow-lg overflow-hidden"
+                style={{ backgroundColor: 'rgba(10, 15, 28, 0.86)' }}
               >
-                <span className="font-display font-bold text-white truncate">
-                  {hippodromeName} {raceNumber}.K
+                <span className="font-bold text-white truncate">
+                  {hippodromeName} · {raceNumber}. Koşu
                 </span>
-                <span className="text-slate-400 hidden sm:inline">·</span>
+                <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
                 <span className="text-slate-300 hidden sm:inline whitespace-nowrap">
                   {distance}m {surface}
                 </span>
-                <span className="text-slate-400">·</span>
+                <span className="text-slate-500" aria-hidden="true">·</span>
                 <span className="font-mono font-bold text-emerald-400 tabular-nums whitespace-nowrap">
                   {liveOfficialClockStr}
                 </span>
-                <span className="text-slate-400">·</span>
-                <span className="font-mono font-semibold text-amber-300 tabular-nums whitespace-nowrap">
+                <span className="text-slate-500" aria-hidden="true">·</span>
+                <span className="font-mono font-bold text-amber-300 tabular-nums whitespace-nowrap">
                   {remainingMeters}m
                 </span>
               </div>
 
-              {/* Scenario Mode Switcher + Honest 3D Disclaimer */}
-              <div
-                className="rounded-lg border border-white/15 px-1.5 py-1 flex flex-wrap items-center gap-1 text-[9.5px] shadow-md"
-                style={{ backgroundColor: 'rgba(10, 15, 28, 0.80)' }}
-              >
-                {(
-                  [
-                    { id: 'En Olası Senaryo', short: 'En Olası' },
-                    { id: 'Tek Senaryo', short: 'Tek Senaryo' },
-                    { id: 'Rastgele Çekim', short: 'Rastgele' },
-                  ] as Array<{ id: SimScenarioMode; short: string }>
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      scenarioModeRef.current = m.id;
-                      setScenarioMode(m.id);
-                      launchRace(true);
-                    }}
-                    className={`px-2 py-0.5 rounded font-semibold whitespace-nowrap transition ${
-                      scenarioMode === m.id
-                        ? 'bg-rose-600 text-white'
-                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                    }`}
+              {/* Compact Scenario Mode Switcher + Realistic Race Scenario Brief */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  className="rounded-lg border border-white/15 p-0.5 flex items-center gap-0.5 text-[10px] shadow-md"
+                  style={{ backgroundColor: 'rgba(10, 15, 28, 0.80)' }}
+                >
+                  {(
+                    [
+                      { id: 'En Olası Senaryo', short: 'En Olası' },
+                      { id: 'Tek Senaryo', short: 'Tek Senaryo' },
+                      { id: 'Rastgele Çekim', short: 'Rastgele' },
+                    ] as Array<{ id: SimScenarioMode; short: string }>
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        scenarioModeRef.current = m.id;
+                        setScenarioMode(m.id);
+                        launchRace(true);
+                      }}
+                      className={`px-2 py-0.5 rounded-md font-semibold whitespace-nowrap transition ${
+                        scenarioMode === m.id
+                          ? 'bg-rose-600 text-white shadow-sm'
+                          : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {m.short}
+                    </button>
+                  ))}
+                </div>
+
+                {raceScenarioSummary && (
+                  <div
+                    className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-2 py-1 text-[10px] text-slate-200 shadow-md"
+                    style={{ backgroundColor: 'rgba(10, 15, 28, 0.82)' }}
                   >
-                    {m.short}
-                  </button>
-                ))}
-                <span className="hidden md:inline text-slate-400 pl-1 whitespace-nowrap">
-                  · Temsili 3D senaryo · Simüle süre
-                </span>
+                    <span className="font-bold text-amber-300">{raceScenarioSummary.tempoLabel}</span>
+                    <span className="text-slate-500">·</span>
+                    <span className="truncate max-w-[165px]">Favori: {raceScenarioSummary.favLabel}</span>
+                    {raceScenarioSummary.threatLabel && (
+                      <>
+                        <span className="text-slate-500">·</span>
+                        <span className="truncate max-w-[130px] text-sky-300">
+                          Rakip: {raceScenarioSummary.threatLabel}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* LIVE 2D PİST HARİTASI (TRACK RADAR) */}
               <div
-                className="rounded-lg border border-white/15 px-1.5 py-1 shadow-lg w-[144px] sm:w-[178px]"
+                className="rounded-lg border border-white/15 px-2 py-1 shadow-lg w-[134px] sm:w-[168px]"
                 style={{ backgroundColor: 'rgba(10, 15, 28, 0.78)' }}
                 aria-label="Canlı Pist Haritası"
               >
-                <div className="flex items-center justify-between text-[8.5px] font-bold text-slate-300 px-0.5 mb-0.5">
-                  <span className="text-emerald-300">PİST HARİTASI</span>
+                <div className="flex items-center justify-between text-[8.5px] font-bold text-slate-300 mb-0.5">
+                  <span className="text-emerald-300">Pist</span>
                   <span className="font-mono text-amber-300 tabular-nums">
-                    {remainingMeters > 0 ? `${remainingMeters}m kaldı` : 'FİNİŞ'}
+                    {remainingMeters > 0 ? `${remainingMeters}m` : 'Finiş'}
                   </span>
                 </div>
-                <svg viewBox="0 0 180 72" className="w-full h-[46px] sm:h-[58px] overflow-visible">
-                  {/* Track outer turf/dirt base ribbon */}
+                <svg viewBox="0 0 180 72" className="w-full h-[42px] sm:h-[52px] overflow-visible">
                   <path
-                    d={RADAR_GEOM.trackPath}
+                    d={radarGeom.trackPath}
                     fill="none"
                     stroke={isTurfTrack ? '#15803d' : '#a17546'}
                     strokeWidth="12"
@@ -1794,33 +2063,29 @@ export const Race3D: React.FC<Race3DProps> = ({
                     strokeLinejoin="round"
                     opacity={0.78}
                   />
-                  {/* Inner rail highlight */}
                   <path
-                    d={RADAR_GEOM.trackPath}
+                    d={radarGeom.trackPath}
                     fill="none"
                     stroke="rgba(255,255,255,0.28)"
                     strokeWidth="1.2"
                     strokeDasharray="3 3"
                   />
-                  {/* Start line */}
                   <line
-                    x1={RADAR_GEOM.startLine.x1}
-                    y1={RADAR_GEOM.startLine.y1}
-                    x2={RADAR_GEOM.startLine.x2}
-                    y2={RADAR_GEOM.startLine.y2}
+                    x1={radarGeom.startLine.x1}
+                    y1={radarGeom.startLine.y1}
+                    x2={radarGeom.startLine.x2}
+                    y2={radarGeom.startLine.y2}
                     stroke="#22c55e"
                     strokeWidth="2.2"
                   />
-                  {/* Finish line */}
                   <line
-                    x1={RADAR_GEOM.finishLine.x1}
-                    y1={RADAR_GEOM.finishLine.y1}
-                    x2={RADAR_GEOM.finishLine.x2}
-                    y2={RADAR_GEOM.finishLine.y2}
+                    x1={radarGeom.finishLine.x1}
+                    y1={radarGeom.finishLine.y1}
+                    x2={radarGeom.finishLine.x2}
+                    y2={radarGeom.finishLine.y2}
                     stroke="#ef4444"
                     strokeWidth="2.5"
                   />
-                  {/* Live horse dots */}
                   {radarDots.map((dot) => {
                     const isLeader = dot.rank === 1;
                     const isFocused = targetHorseId === dot.id;
@@ -1869,7 +2134,7 @@ export const Race3D: React.FC<Race3DProps> = ({
             {!hudHidden && status === 'finished' && finalResults.length > 0 && (
               <div
                 className="rounded-lg border border-amber-400/40 px-2.5 py-1 flex items-center gap-1.5 text-[11px] sm:text-xs shadow-lg"
-                style={{ backgroundColor: 'rgba(15, 23, 42, 0.90)' }}
+                style={{ backgroundColor: 'rgba(10, 15, 28, 0.90)' }}
               >
                 <span className="font-bold text-amber-300 whitespace-nowrap truncate max-w-[120px] sm:max-w-none">
                   1. #{finalResults[0].startNumber} {finalResults[0].name}
@@ -1895,7 +2160,7 @@ export const Race3D: React.FC<Race3DProps> = ({
                   setManualLandscapeOverride((p) => !p);
                 }}
                 className="rounded-lg border border-white/20 px-2 py-1 text-[10px] font-semibold text-slate-200 flex items-center gap-1 whitespace-nowrap"
-                style={{ backgroundColor: 'rgba(15, 23, 42, 0.86)' }}
+                style={{ backgroundColor: 'rgba(10, 15, 28, 0.86)' }}
                 title={forceCssLandscape ? 'Dikey moda geç' : 'Yatay moda geç'}
               >
                 <RotateCw className="w-3 h-3" strokeWidth={2.2} />
@@ -1907,7 +2172,7 @@ export const Race3D: React.FC<Race3DProps> = ({
               <button
                 onClick={() => setHudHidden(false)}
                 className="w-8 h-8 rounded-full border border-white/20 flex items-center justify-center text-white/80 hover:text-white transition"
-                style={{ backgroundColor: 'rgba(15, 23, 42, 0.78)' }}
+                style={{ backgroundColor: 'rgba(10, 15, 28, 0.80)' }}
                 title="Şeridi Göster (H)"
                 aria-label="Şeridi Göster"
               >
@@ -1918,7 +2183,7 @@ export const Race3D: React.FC<Race3DProps> = ({
             <button
               onClick={handleClose}
               className="w-8 h-8 rounded-full border border-white/20 flex items-center justify-center text-white hover:bg-rose-600 hover:border-rose-500 transition shadow-lg"
-              style={{ backgroundColor: 'rgba(15, 23, 42, 0.84)' }}
+              style={{ backgroundColor: 'rgba(10, 15, 28, 0.86)' }}
               title="Bültene Dön (ESC)"
               aria-label="Bültene Dön"
             >
@@ -2154,27 +2419,27 @@ export const Race3D: React.FC<Race3DProps> = ({
           </div>
         )}
 
-        {/* SLIM BOTTOM OVERLAY STACK: Ultra-compact spiker + Top-6 ranking + Mini control dock */}
+        {/* SLIM BOTTOM OVERLAY STACK: Single-line spiker + Top-6 ranking + Responsive control dock */}
         {!hudHidden && (
-          <div className="absolute bottom-1 left-1.5 right-1.5 z-20 flex flex-col items-center gap-0.5 pointer-events-none">
-            {/* Ultra-slim single-line spiker subtitle */}
+          <div className="absolute bottom-1.5 left-2 right-2 z-20 flex flex-col items-center gap-1 pointer-events-none">
+            {/* Compact Broadcast Commentary Line */}
             <div
-              className="px-2 py-0.5 rounded-full border border-white/10 text-[9.5px] sm:text-[10.5px] text-slate-100 max-w-[90%] truncate shadow leading-tight"
-              style={{ backgroundColor: 'rgba(15, 23, 42, 0.72)' }}
+              className="px-3 py-1 rounded-lg border border-white/15 text-[10px] sm:text-[11px] text-slate-100 max-w-[94%] truncate shadow leading-tight"
+              style={{ backgroundColor: 'rgba(10, 15, 28, 0.80)' }}
             >
-              <span className="text-rose-400 font-bold mr-1">{cameraLabel}</span>
-              <span className="text-slate-400 mr-1">·</span>
+              <span className="text-rose-400 font-bold mr-1.5">{cameraLabel}</span>
+              <span className="text-slate-500 mr-1.5" aria-hidden="true">·</span>
               <span>{commentary}</span>
             </div>
 
             {/* SLIM BOTTOM TOP-6 RIGHT-TO-LEFT LIVE RANKING STRIP */}
             {top6Live.length > 0 && (
               <div
-                className="pointer-events-auto w-fit max-w-full rounded-md border border-white/12 px-1 py-0.5 shadow-md overflow-x-auto no-scrollbar"
-                style={{ backgroundColor: 'rgba(15, 23, 42, 0.78)' }}
+                className="pointer-events-auto w-fit max-w-full rounded-lg border border-white/15 px-1.5 py-1 shadow-md overflow-x-auto no-scrollbar"
+                style={{ backgroundColor: 'rgba(10, 15, 28, 0.82)' }}
                 aria-label="İlk 6 Sıralama (Sağdan Sola)"
               >
-                <div className="flex flex-row-reverse items-center justify-start gap-0.5 sm:gap-1 min-w-max">
+                <div className="flex flex-row-reverse items-center justify-start gap-1 min-w-max">
                   {top6Live.map((row, rIdx) => {
                     const isFocused = targetHorseId === row.id;
                     const isStarred = starredSet.has(row.id);
@@ -2183,7 +2448,7 @@ export const Race3D: React.FC<Race3DProps> = ({
                       <button
                         key={`top6-${row.id}-${row.startNumber}-${rIdx}`}
                         onClick={() => toggleTargetHorse(row.id)}
-                        className={`h-5 sm:h-6 px-1 sm:px-1.5 rounded flex items-center gap-0.5 sm:gap-1 text-[8.5px] sm:text-[10px] transition shrink-0 border ${
+                        className={`h-6 px-1.5 rounded-md flex items-center gap-1 text-[9.5px] sm:text-[10.5px] transition shrink-0 border ${
                           isFocused
                             ? 'bg-amber-500/30 border-amber-400 text-white'
                             : isStarred
@@ -2193,7 +2458,7 @@ export const Race3D: React.FC<Race3DProps> = ({
                         title={`#${row.startNumber} ${row.name} (${row.marginLabel}) — Kamerayı kilitle`}
                       >
                         <span
-                          className={`w-3.5 h-3.5 rounded-xs font-mono text-[8px] sm:text-[9.5px] font-extrabold flex items-center justify-center shrink-0 ${
+                          className={`w-4 h-4 rounded-xs font-mono text-[9px] sm:text-[10px] font-extrabold flex items-center justify-center shrink-0 ${
                             row.rank === 1
                               ? 'bg-amber-400 text-slate-950'
                               : row.rank === 2
@@ -2206,7 +2471,7 @@ export const Race3D: React.FC<Race3DProps> = ({
                           {row.rank}
                         </span>
                         <span
-                          className="w-1 h-2.5 rounded-xs shrink-0"
+                          className="w-1 h-3 rounded-xs shrink-0"
                           style={{ backgroundColor: row.color }}
                         />
                         <span className="font-mono font-bold text-slate-300">#{row.startNumber}</span>
@@ -2217,10 +2482,10 @@ export const Race3D: React.FC<Race3DProps> = ({
                             strokeWidth={2}
                           />
                         )}
-                        <span className="font-semibold max-w-[32px] sm:max-w-[60px] truncate">
+                        <span className="font-semibold max-w-[44px] sm:max-w-[76px] truncate">
                           {row.name}
                         </span>
-                        <span className="font-mono text-[8px] sm:text-[9.5px] text-amber-300 tabular-nums">
+                        <span className="font-mono text-[9px] sm:text-[10px] text-amber-300 tabular-nums">
                           {row.rank === 1 ? 'Ldr' : compactMargin}
                         </span>
                       </button>
@@ -2230,10 +2495,10 @@ export const Race3D: React.FC<Race3DProps> = ({
               </div>
             )}
 
-            {/* ULTRA-COMPACT MEDIA-PLAYER ICON STRIP */}
+            {/* CLEAN BROADCAST MEDIA & CAMERA CONTROL DOCK */}
             <div
-              className="pointer-events-auto rounded-full border border-white/15 px-1.5 py-0.5 shadow-lg flex items-center gap-0.5 overflow-x-auto no-scrollbar max-w-full"
-              style={{ backgroundColor: 'rgba(15, 23, 42, 0.80)' }}
+              className="pointer-events-auto rounded-xl border border-white/15 px-2 py-1 shadow-lg flex flex-wrap items-center justify-center gap-1 max-w-full"
+              style={{ backgroundColor: 'rgba(10, 15, 28, 0.86)' }}
             >
               <button
                 onClick={() => {
@@ -2243,86 +2508,86 @@ export const Race3D: React.FC<Race3DProps> = ({
                     setIsPaused((p) => !p);
                   }
                 }}
-                className="w-6 h-6 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shrink-0 transition"
+                className="w-7 h-7 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shrink-0 transition"
                 title={isPaused || status === 'finished' ? 'Oynat / Başlat' : 'Duraklat'}
                 aria-label={isPaused ? 'Oynat' : 'Duraklat'}
               >
                 {isPaused || status === 'finished' || status === 'idle' ? (
-                  <Play className="w-3 h-3 ml-0.5" fill="currentColor" strokeWidth={2} />
+                  <Play className="w-3.5 h-3.5 ml-0.5" fill="currentColor" strokeWidth={2} />
                 ) : (
-                  <Pause className="w-3 h-3" fill="currentColor" strokeWidth={2} />
+                  <Pause className="w-3.5 h-3.5" fill="currentColor" strokeWidth={2} />
                 )}
               </button>
 
               <button
                 onClick={() => launchRace(true)}
-                className="w-6 h-6 rounded-full hover:bg-white/10 text-slate-200 flex items-center justify-center shrink-0 transition"
+                className="w-7 h-7 rounded-lg hover:bg-white/10 text-slate-200 flex items-center justify-center shrink-0 transition"
                 title="Yeniden Başlat"
                 aria-label="Yeniden Başlat"
               >
-                <RotateCcw className="w-3 h-3" strokeWidth={2.2} />
+                <RotateCcw className="w-3.5 h-3.5" strokeWidth={2.2} />
               </button>
 
               <button
                 onClick={cycleSpeed}
-                className="h-5 px-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[10px] font-bold flex items-center justify-center shrink-0 transition"
-                title="Hızı Değiştir (0.5x / 1x / 2x)"
+                className="h-7 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[10.5px] font-bold flex items-center justify-center shrink-0 transition"
+                title="Hızı Değiştir (0.5x / 1x / 2x / 3x)"
               >
                 {speedMult}x
               </button>
 
-              <span className="w-px h-3.5 bg-white/15 mx-0.5 shrink-0" />
+              <span className="w-px h-4 bg-white/15 mx-0.5 shrink-0" />
 
               {(
                 [
                   {
                     id: 'auto',
                     title: 'TV Otomatik Yönetmen',
-                    icon: <Tv className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Tv className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'jockey4',
                     title: '4. Jokey Gözü',
-                    icon: <User className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <User className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'drone',
                     title: 'Drone Ekranı',
-                    icon: <Plane className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Plane className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'helicopter',
                     title: 'Helikopter',
-                    icon: <Compass className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Compass className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'rail',
                     title: 'Yakın Telefoto',
-                    icon: <Video className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Video className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'chase',
                     title: 'Lider Takip',
-                    icon: <Navigation className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Navigation className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'finish',
                     title: 'Foto Finiş',
-                    icon: <Flag className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Flag className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'orbit',
                     title: 'Serbest 3D Orbit',
-                    icon: <Globe className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Globe className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                 ] as Array<{ id: CameraMode; title: string; icon: React.ReactNode }>
               ).map((cam) => (
                 <button
                   key={cam.id}
                   onClick={() => setCameraMode(cam.id)}
-                  className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition ${
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition ${
                     cameraMode === cam.id
-                      ? 'bg-white text-slate-950'
+                      ? 'bg-white text-slate-950 shadow-sm'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
                   }`}
                   title={cam.title}
@@ -2332,33 +2597,33 @@ export const Race3D: React.FC<Race3DProps> = ({
                 </button>
               ))}
 
-              <span className="w-px h-3.5 bg-white/15 mx-0.5 shrink-0" />
+              <span className="w-px h-4 bg-white/15 mx-0.5 shrink-0" />
 
               {(
                 [
                   {
                     id: 'day',
                     title: 'Gündüz',
-                    icon: <Sun className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Sun className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'sunset',
                     title: 'Akşam',
-                    icon: <Sunset className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Sunset className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                   {
                     id: 'night',
                     title: 'Gece',
-                    icon: <Moon className="w-3 h-3" strokeWidth={2.1} />,
+                    icon: <Moon className="w-3.5 h-3.5" strokeWidth={2.1} />,
                   },
                 ] as Array<{ id: LightingPreset; title: string; icon: React.ReactNode }>
               ).map((lt) => (
                 <button
                   key={lt.id}
                   onClick={() => setLighting(lt.id)}
-                  className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition ${
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition ${
                     lighting === lt.id
-                      ? 'bg-amber-400 text-slate-950'
+                      ? 'bg-amber-400 text-slate-950 shadow-sm'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
                   }`}
                   title={lt.title}
@@ -2368,43 +2633,43 @@ export const Race3D: React.FC<Race3DProps> = ({
                 </button>
               ))}
 
-              <span className="w-px h-3.5 bg-white/15 mx-0.5 shrink-0" />
+              <span className="w-px h-4 bg-white/15 mx-0.5 shrink-0" />
 
               <button
                 onClick={toggleMute}
-                className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition ${
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition ${
                   muted ? 'text-slate-400 hover:bg-white/10' : 'text-emerald-400 hover:bg-white/10'
                 }`}
                 title={muted ? 'Sesi Aç' : 'Sesi Kapat'}
                 aria-label={muted ? 'Sesi Aç' : 'Sesi Kapat'}
               >
                 {muted ? (
-                  <VolumeX className="w-3 h-3" strokeWidth={2.1} />
+                  <VolumeX className="w-3.5 h-3.5" strokeWidth={2.1} />
                 ) : (
-                  <Volume2 className="w-3 h-3" strokeWidth={2.1} />
+                  <Volume2 className="w-3.5 h-3.5" strokeWidth={2.1} />
                 )}
               </button>
 
               <button
                 onClick={toggleFullscreen}
-                className="w-6 h-6 rounded-full text-slate-300 hover:bg-white/10 hover:text-white flex items-center justify-center shrink-0 transition"
+                className="w-7 h-7 rounded-lg text-slate-300 hover:bg-white/10 hover:text-white flex items-center justify-center shrink-0 transition"
                 title={isFullscreen ? 'Tam Ekrandan Çık' : 'Tam Ekran'}
                 aria-label="Tam Ekran"
               >
                 {isFullscreen ? (
-                  <Minimize2 className="w-3 h-3" strokeWidth={2.1} />
+                  <Minimize2 className="w-3.5 h-3.5" strokeWidth={2.1} />
                 ) : (
-                  <Maximize2 className="w-3 h-3" strokeWidth={2.1} />
+                  <Maximize2 className="w-3.5 h-3.5" strokeWidth={2.1} />
                 )}
               </button>
 
               <button
                 onClick={() => setHudHidden(true)}
-                className="w-6 h-6 rounded-full text-slate-300 hover:bg-white/10 hover:text-white flex items-center justify-center shrink-0 transition"
+                className="w-7 h-7 rounded-lg text-slate-300 hover:bg-white/10 hover:text-white flex items-center justify-center shrink-0 transition"
                 title="Şeridi Gizle (H)"
                 aria-label="Şeridi Gizle"
               >
-                <EyeOff className="w-3 h-3" strokeWidth={2.1} />
+                <EyeOff className="w-3.5 h-3.5" strokeWidth={2.1} />
               </button>
             </div>
           </div>

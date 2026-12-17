@@ -8,6 +8,7 @@ import {
   GanyanBotCacheEntry,
   GanyanBotLearningLedger,
   Hippodrome,
+  HorseHistoryData,
   HourlyWeatherMetrics,
   MarketSnapshotEntry,
   ModelVersionEntry,
@@ -290,6 +291,60 @@ export async function loadSameDayBulletinSnapshot(
   );
   if (!rec || rec.dateStr !== targetDateStr || !Array.isArray(rec.hippodromes)) return null;
   return rec.hippodromes;
+}
+
+const HORSE_HISTORY_KEY_PREFIX = 'horse_hist_v1_';
+const HORSE_HISTORY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+interface CachedHorseHistoryEntry {
+  cacheKey: string;
+  fetchedAt: number;
+  data: HorseHistoryData;
+}
+
+export async function loadCachedHorseHistory(
+  horseId: string
+): Promise<HorseHistoryData | null> {
+  if (!horseId || !/^\d+$/.test(horseId)) return null;
+  const rec = await idbGetOne<CachedHorseHistoryEntry>(
+    STORE_WEATHER_HISTORY,
+    `${HORSE_HISTORY_KEY_PREFIX}${horseId}`
+  );
+  if (!rec || !rec.data || Date.now() - rec.fetchedAt > HORSE_HISTORY_CACHE_TTL_MS) {
+    return null;
+  }
+  return rec.data;
+}
+
+export async function saveCachedHorseHistory(data: HorseHistoryData): Promise<void> {
+  if (!data?.horseId || !/^\d+$/.test(data.horseId)) return;
+  if (data.pastRaces.length === 0 && data.gallops.length === 0 && data.surfaceStats.length === 0) {
+    return;
+  }
+  const entry: CachedHorseHistoryEntry = {
+    cacheKey: `${HORSE_HISTORY_KEY_PREFIX}${data.horseId}`,
+    fetchedAt: data.fetchedAt || Date.now(),
+    data,
+  };
+  await idbPutMany(STORE_WEATHER_HISTORY, [entry]);
+}
+
+export async function loadAllCachedHorseHistories(
+  maxEntries = 400
+): Promise<HorseHistoryData[]> {
+  const rows = await idbGetAll<Record<string, unknown>>(STORE_WEATHER_HISTORY);
+  const now = Date.now();
+  const valid: CachedHorseHistoryEntry[] = [];
+  for (const row of rows) {
+    const k = typeof row?.cacheKey === 'string' ? row.cacheKey : '';
+    if (!k.startsWith(HORSE_HISTORY_KEY_PREFIX)) continue;
+    const fetchedAt = typeof row.fetchedAt === 'number' ? row.fetchedAt : 0;
+    const data = row.data as HorseHistoryData | undefined;
+    if (!data?.horseId || now - fetchedAt > HORSE_HISTORY_CACHE_TTL_MS) continue;
+    valid.push({ cacheKey: k, fetchedAt, data });
+  }
+  valid.sort((a, b) => b.fetchedAt - a.fetchedAt);
+  return valid.slice(0, maxEntries).map((v) => v.data);
 }
 
 // --- Same-Pool Market Snapshots & Logit Drift ---

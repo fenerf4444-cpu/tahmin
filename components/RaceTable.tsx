@@ -66,6 +66,7 @@ const RaceTable: React.FC<RaceTableProps> = ({
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [failedSilks, setFailedSilks] = useState<Record<string, boolean>>({});
   const [showFormulaGuide, setShowFormulaGuide] = useState<boolean>(false);
+  const [showMobileSpotlight, setShowMobileSpotlight] = useState<boolean>(false);
 
   const computedAgfRankMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -203,11 +204,22 @@ const RaceTable: React.FC<RaceTableProps> = ({
     };
   }, [race.hasOfficialResults, race.horses]);
 
+  const maxFieldWinProb = useMemo(() => {
+    let m = 10;
+    for (const h of race.horses) {
+      if (!h.scratched) {
+        const p = getWinProb(h);
+        if (p > m) m = p;
+      }
+    }
+    return m;
+  }, [race.horses]);
+
   return (
-    <div className="space-y-4">
-      <div className="w-full neu-card rounded-2xl overflow-hidden">
+    <div className="space-y-3 md:space-y-4">
+      <div className="w-full neu-card rounded-none md:rounded-2xl border-x-0 md:border-x overflow-hidden">
         {/* Race Info Strip */}
-        <div className="bg-slate-900 text-white px-3.5 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+        <div className="bg-slate-900 text-white px-3 sm:px-4 py-2 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-2.5 gap-y-1">
             <span className="font-display font-extrabold text-sm sm:text-base text-white">
               {race.number}. Koşu
@@ -262,9 +274,53 @@ const RaceTable: React.FC<RaceTableProps> = ({
           </div>
         </div>
 
-        {/* Symmetric Race Decision Spotlight: Net Results, Key Edge Difference & Risk/Workout */}
+        {/* Mobile Compact Toggle for Spotlight + Track Standard (keeps horse rows immediately visible on 1 screen) */}
+        <div className="md:hidden px-3 py-1.5 bg-[#e6ebf3] border-b border-slate-300/60 flex items-center justify-between gap-2 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setShowMobileSpotlight((prev) => !prev)}
+            className="flex items-center gap-1.5 font-bold text-slate-800 min-w-0 text-left"
+            aria-expanded={showMobileSpotlight}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-700 shrink-0" strokeWidth={2.2} />
+            <span className="truncate">
+              {raceSpotlight
+                ? `#${(raceSpotlight.officialWinner || raceSpotlight.bestCandidate).startNumber} ${(raceSpotlight.officialWinner || raceSpotlight.bestCandidate).name}`
+                : 'Koşu Özeti'}
+              {race.benchmarkSummary
+                ? ` · Std ${race.benchmarkSummary.avgSpeedPer100m.toFixed(2)}s`
+                : ''}
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-slate-600 shrink-0 transition-transform ${
+                showMobileSpotlight ? 'rotate-180' : ''
+              }`}
+              strokeWidth={2.2}
+            />
+          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isEnriching ? (
+              <span className="inline-flex items-center gap-1 font-semibold text-blue-700">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>
+                  {enrichingCount}/{enrichedTotal}
+                </span>
+              </span>
+            ) : (
+              <span className="text-[10px] font-semibold text-slate-500">
+                Detay için ata dokun
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Symmetric Race Decision Spotlight: Always visible on desktop, expandable on mobile */}
         {raceSpotlight && (
-          <div className="px-3 sm:px-4 py-2.5 bg-[#e6ebf3] border-b border-slate-300/60 grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
+          <div
+            className={`${
+              showMobileSpotlight ? 'grid' : 'hidden md:grid'
+            } px-3 sm:px-4 py-2.5 bg-[#e6ebf3] border-b border-slate-300/60 grid-cols-1 md:grid-cols-3 gap-2 text-xs`}
+          >
             {/* Slot 1: Official Result OR Top Candidate */}
             <button
               type="button"
@@ -384,7 +440,11 @@ const RaceTable: React.FC<RaceTableProps> = ({
         )}
 
         {/* Active City × Surface × Breed × Distance Standard Bar + Formula Guide Toggle */}
-        <div className="px-3 sm:px-4 py-2 bg-[#e8edf5] border-b border-slate-300/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div
+          className={`${
+            showMobileSpotlight ? 'flex' : 'hidden md:flex'
+          } px-3 sm:px-4 py-2 bg-[#e8edf5] border-b border-slate-300/60 flex-wrap items-center justify-between gap-2 text-[11px]`}
+        >
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-700 min-w-0">
             {race.benchmarkSummary ? (
               <>
@@ -455,8 +515,8 @@ const RaceTable: React.FC<RaceTableProps> = ({
           </div>
         )}
 
-        {/* Sub-toolbar: Son 6 Legend & Enrichment Status */}
-        <div className="px-3 sm:px-4 py-1.5 bg-[#e2e7f0] border-b border-slate-300/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+        {/* Sub-toolbar: Son 6 Legend & Enrichment Status (Desktop only — mobile puts hint in toggle row) */}
+        <div className="hidden md:flex px-4 py-1.5 bg-[#e2e7f0] border-b border-slate-300/60 flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
           <div className="flex items-center gap-1.5 text-slate-600">
             <span className="font-semibold text-slate-700">Son 6:</span>
             <span className="font-bold text-emerald-700">Çim</span>
@@ -467,9 +527,6 @@ const RaceTable: React.FC<RaceTableProps> = ({
           </div>
 
           <div className="flex items-center gap-2 ml-auto">
-            <span className="md:hidden text-[10px] font-semibold text-slate-500">
-              Sıralamak için başlıklara dokunun
-            </span>
             {isEnriching && (
               <span className="inline-flex items-center gap-1 font-semibold text-blue-700">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -536,14 +593,14 @@ const RaceTable: React.FC<RaceTableProps> = ({
           </div>
         )}
 
-        {/* MOBILE HORIZONTAL STRIP LIST (< md) — Sortable Column Headers & Clear Full Horse Names */}
+        {/* MOBILE FULL-WIDTH SINGLE-SCREEN ROW LIST (< md) */}
         <div className="md:hidden">
-          <div className="px-2 py-1.5 bg-[#dfe5ee] border-b border-slate-300/70 flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-tight text-slate-700">
-            <div className="flex-1 min-w-0 flex items-center gap-1">
+          <div className="px-2.5 py-1.5 bg-[#dfe5ee] border-b border-slate-300/70 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-tight text-slate-700">
+            <div className="flex-1 min-w-0 flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => handleSortClick('number')}
-                className={`min-h-[32px] px-1.5 rounded-md inline-flex items-center gap-0.5 transition-colors shrink-0 ${
+                className={`min-h-[30px] px-1.5 rounded-md inline-flex items-center gap-0.5 transition-colors shrink-0 ${
                   sortBy === 'number'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-300/60'
@@ -552,24 +609,24 @@ const RaceTable: React.FC<RaceTableProps> = ({
                 <span>No</span>
                 <ArrowUpDown className="w-2.5 h-2.5" strokeWidth={2.3} />
               </button>
-              <span className="text-slate-500 truncate">Safkan · Jokey</span>
+              <span className="text-slate-600 truncate">Safkan · Jokey · Son 6</span>
             </div>
             <button
               type="button"
               onClick={() => handleSortClick('fund')}
-              className={`w-[54px] min-h-[32px] px-1 rounded-md shrink-0 inline-flex items-center justify-end gap-0.5 transition-colors whitespace-nowrap ${
+              className={`w-[48px] min-h-[30px] px-1 rounded-md shrink-0 inline-flex items-center justify-end gap-0.5 transition-colors whitespace-nowrap ${
                 sortBy === 'fund'
                   ? 'bg-indigo-800 text-white'
                   : 'text-indigo-900 hover:bg-slate-300/60'
               }`}
             >
-              <span>Saf Güç</span>
+              <span>Saf</span>
               <ArrowUpDown className="w-2.5 h-2.5 shrink-0" strokeWidth={2.3} />
             </button>
             <button
               type="button"
               onClick={() => handleSortClick('agf')}
-              className={`w-[48px] min-h-[32px] px-1 rounded-md shrink-0 inline-flex items-center justify-end gap-0.5 transition-colors whitespace-nowrap ${
+              className={`w-[48px] min-h-[30px] px-1 rounded-md shrink-0 inline-flex items-center justify-end gap-0.5 transition-colors whitespace-nowrap ${
                 sortBy === 'agf'
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-700 hover:bg-slate-300/60'
@@ -581,7 +638,7 @@ const RaceTable: React.FC<RaceTableProps> = ({
             <button
               type="button"
               onClick={() => handleSortClick('score')}
-              className={`w-[54px] min-h-[32px] px-1 rounded-md shrink-0 inline-flex items-center justify-end gap-0.5 transition-colors whitespace-nowrap ${
+              className={`w-[62px] min-h-[30px] px-1.5 rounded-md shrink-0 inline-flex items-center justify-end gap-0.5 transition-colors whitespace-nowrap ${
                 sortBy === 'score'
                   ? 'bg-rose-700 text-white'
                   : 'text-slate-900 hover:bg-slate-300/60'
@@ -592,7 +649,7 @@ const RaceTable: React.FC<RaceTableProps> = ({
             </button>
           </div>
 
-          <div className="divide-y divide-slate-300/60">
+          <div className="divide-y divide-slate-300/65">
             {sortedHorses.map((horse, index) => {
               const isTopPick = horse.id === topPickId && !horse.scratched;
               const isStarred = starredHorseIds.has(horse.id);
@@ -613,26 +670,36 @@ const RaceTable: React.FC<RaceTableProps> = ({
                 (horse.scoreBreakdown?.reconciliationTag === 'Şişmiş Favori Riski' ||
                   ((resolvedAgfRank === 1 || displayAgf >= 22) && edgePct <= -5.0));
 
-              let scoreTextClass = 'text-slate-700';
-              if (scoreVal >= 65) scoreTextClass = 'text-emerald-700';
-              else if (scoreVal >= 48) scoreTextClass = 'text-blue-700';
+              const winProb = getWinProb(horse);
+              const probRatio = Math.max(4, Math.min(100, Math.round((winProb / maxFieldWinProb) * 100)));
+              const son6Entries = parseSon6Entries(horse.lastSix || '');
+
+              let scoreTextClass = 'text-slate-800';
+              let probBarClass = 'bg-slate-500';
+              if (scoreVal >= 65) {
+                scoreTextClass = 'text-emerald-700';
+                probBarClass = 'bg-emerald-600';
+              } else if (scoreVal >= 48) {
+                scoreTextClass = 'text-blue-700';
+                probBarClass = 'bg-blue-600';
+              }
 
               return (
                 <div
                   key={`mobile-strip-${horse.id}-${horse.startNumber}-${index}`}
                   onClick={() => onHorseClick(horse)}
-                  className={`min-h-[54px] px-2 py-1.5 flex items-center gap-1 transition-colors cursor-pointer active:bg-white/55 ${
+                  className={`min-h-[58px] px-2.5 py-2 flex items-center gap-1.5 transition-colors cursor-pointer active:bg-white/60 ${
                     horse.scratched
                       ? 'opacity-50 bg-slate-200/50'
                       : isStarred
                         ? 'bg-amber-400/12'
                         : isTopPick
-                          ? 'bg-emerald-500/10'
+                          ? 'bg-emerald-500/[0.09]'
                           : 'hover:bg-white/35'
                   }`}
                 >
-                  {/* Star + Start Number + Full Priority Horse Name + Compact Line-2 Context */}
-                  <div className="flex items-center gap-1 flex-1 min-w-0">
+                  {/* Star + Start Number + Horse Name + Jockey & Compact Son 6 */}
+                  <div className="flex items-center gap-1.5 flex-1 min-w-0">
                     <button
                       type="button"
                       aria-label={isStarred ? 'Tuttuğum attan çıkar' : 'Tuttuğum at olarak işaretle'}
@@ -640,7 +707,7 @@ const RaceTable: React.FC<RaceTableProps> = ({
                         e.stopPropagation();
                         onToggleStarHorse(horse.id);
                       }}
-                      className={`w-5 h-8 -ml-0.5 rounded-md inline-flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
+                      className={`w-6 h-10 -ml-1 rounded-md inline-flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
                         isStarred ? 'text-amber-600' : 'text-slate-400'
                       }`}
                     >
@@ -652,7 +719,7 @@ const RaceTable: React.FC<RaceTableProps> = ({
                     </button>
 
                     <span
-                      className={`w-5 h-5 rounded-md font-mono text-[10.5px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${
+                      className={`w-6 h-6 rounded-md font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${
                         isStarred
                           ? 'bg-amber-400/35 text-amber-950'
                           : isTopPick
@@ -665,9 +732,54 @@ const RaceTable: React.FC<RaceTableProps> = ({
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1 min-w-0">
-                        <span className="font-display font-bold text-[12.5px] text-slate-900 truncate leading-tight">
-                          {horse.name}
-                        </span>
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className="font-display font-extrabold text-[13.5px] text-slate-900 truncate leading-tight">
+                            {horse.name}
+                          </span>
+                          {isTopPick && !official && (
+                            <span className="text-[9.5px] font-extrabold text-emerald-700 shrink-0">
+                              1.Aday
+                            </span>
+                          )}
+                          {!isTopPick && recBadge && (
+                            <span
+                              className={`text-[9px] font-extrabold shrink-0 ${
+                                recBadge.text === 'Değerli Sürpriz'
+                                  ? 'text-amber-700'
+                                  : recBadge.text === 'Şişmiş Fav Riski'
+                                    ? 'text-rose-700'
+                                    : 'text-emerald-700'
+                              }`}
+                            >
+                              {recBadge.text === 'Değerli Sürpriz'
+                                ? '· Değer'
+                                : recBadge.text === 'Şişmiş Fav Riski'
+                                  ? '· Risk'
+                                  : '· Onay'}
+                            </span>
+                          )}
+                          {!isTopPick && isSurprise && (
+                            <span className="text-[9px] font-extrabold text-amber-700 shrink-0">
+                              · Sürp
+                            </span>
+                          )}
+                          {!horse.scratched && horse.scoreBreakdown?.longLayoffSeverity === 'risk' && (
+                            <span
+                              className="text-[9px] font-extrabold text-rose-700 shrink-0"
+                              title={horse.scoreBreakdown.longLayoffWarning}
+                            >
+                              · {horse.daysSinceLastRace}g Ara Riski
+                            </span>
+                          )}
+                          {!horse.scratched && horse.scoreBreakdown?.longLayoffSeverity === 'dinclik' && (
+                            <span
+                              className="text-[9px] font-extrabold text-emerald-700 shrink-0"
+                              title={horse.scoreBreakdown.longLayoffWarning}
+                            >
+                              · Dinçlik
+                            </span>
+                          )}
+                        </div>
                         {official && (
                           <span className="shrink-0">
                             {renderOfficialRank(horse, official)}
@@ -675,38 +787,42 @@ const RaceTable: React.FC<RaceTableProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1 text-[10px] text-slate-600 truncate leading-tight mt-0.5">
+                      <div className="flex items-center gap-1 text-[11px] text-slate-600 truncate leading-tight mt-0.5">
                         {horse.scratched ? (
                           <span className="font-bold text-rose-600">KOŞMAZ</span>
                         ) : (
                           <>
-                            <span className="truncate font-medium">{horse.jockey}</span>
-                            {horse.lastSixClean && (
-                              <span className="font-mono font-bold text-slate-700 shrink-0">
+                            <span className="truncate font-semibold text-slate-700">{horse.jockey}</span>
+                            {son6Entries.length > 0 ? (
+                              <span className="inline-flex items-baseline gap-[1.5px] font-mono tabular-nums shrink-0 ml-0.5">
+                                <span className="text-slate-400 text-[10px]">·</span>
+                                {son6Entries.map((entry, sIdx) => {
+                                  const isTop4 = entry.pos >= 1 && entry.pos <= 4;
+                                  const sColor =
+                                    entry.surfaceCode === 'C'
+                                      ? 'text-emerald-700'
+                                      : entry.surfaceCode === 'S'
+                                        ? 'text-slate-700'
+                                        : 'text-amber-900';
+                                  return (
+                                    <span
+                                      key={sIdx}
+                                      className={`${sColor} ${
+                                        isTop4
+                                          ? 'text-[11.5px] font-black'
+                                          : 'text-[9.5px] font-medium opacity-75'
+                                      }`}
+                                    >
+                                      {entry.pos}
+                                    </span>
+                                  );
+                                })}
+                              </span>
+                            ) : horse.lastSixClean ? (
+                              <span className="font-mono text-[10px] font-bold text-slate-700 shrink-0">
                                 · {horse.lastSixClean}
                               </span>
-                            )}
-                            {isTopPick && (
-                              <span className="text-[9px] font-extrabold text-emerald-700 shrink-0">
-                                · 1.Aday
-                              </span>
-                            )}
-                            {recBadge && (
-                              <span
-                                className={`text-[8.5px] font-extrabold px-1 py-0.2 rounded shrink-0 ${recBadge.cls}`}
-                              >
-                                {recBadge.text === 'Değerli Sürpriz'
-                                  ? 'Sürp'
-                                  : recBadge.text === 'Şişmiş Fav Riski'
-                                    ? 'Risk'
-                                    : 'Onay'}
-                              </span>
-                            )}
-                            {isSurprise && (
-                              <span className="text-[8.5px] font-extrabold text-amber-700 shrink-0">
-                                · Sürp
-                              </span>
-                            )}
+                            ) : null}
                           </>
                         )}
                       </div>
@@ -714,13 +830,13 @@ const RaceTable: React.FC<RaceTableProps> = ({
                   </div>
 
                   {/* Col 2: Saf Güç */}
-                  <div className="w-[54px] shrink-0 text-right font-mono tabular-nums leading-tight">
+                  <div className="w-[48px] shrink-0 text-right font-mono tabular-nums leading-tight">
                     {horse.scratched || typeof fundPct !== 'number' ? (
                       <span className="text-[11px] text-slate-400">-</span>
                     ) : (
                       <>
                         <div
-                          className={`text-[11px] font-extrabold ${
+                          className={`text-[11.5px] font-extrabold ${
                             fundRank && fundRank <= 2 ? 'text-indigo-800' : 'text-slate-800'
                           }`}
                         >
@@ -744,7 +860,7 @@ const RaceTable: React.FC<RaceTableProps> = ({
                     ) : (
                       <>
                         <div
-                          className={`text-[11px] font-bold ${
+                          className={`text-[11.5px] font-bold ${
                             showRiskWarning
                               ? 'text-rose-700'
                               : displayAgf >= 20
@@ -755,19 +871,19 @@ const RaceTable: React.FC<RaceTableProps> = ({
                           %{displayAgf.toFixed(1)}
                         </div>
                         <div className="text-[9.5px] font-semibold">
-                          <span className="text-slate-700">
+                          <span className="text-slate-600">
                             {resolvedAgfRank > 0 ? `${resolvedAgfRank}.` : '-'}
                           </span>
                           {showPositiveEdge && (
-                            <span className="text-emerald-700 ml-0.5">+</span>
+                            <span className="text-emerald-700 font-bold ml-0.5">+</span>
                           )}
                         </div>
                       </>
                     )}
                   </div>
 
-                  {/* Col 4: Olasılık (Kalibre) */}
-                  <div className="w-[56px] shrink-0 text-right font-mono tabular-nums leading-tight bg-[#dfe5ee]/80 rounded-md px-1 py-1">
+                  {/* Col 4: Olasılık (Kalibre) + Proportional Probability Fill */}
+                  <div className="w-[62px] shrink-0 text-right font-mono tabular-nums leading-tight bg-[#dfe5ee]/90 rounded-lg px-1.5 py-1">
                     {horse.scratched ? (
                       <span className="text-[11px] text-slate-400">-</span>
                     ) : (
@@ -776,14 +892,20 @@ const RaceTable: React.FC<RaceTableProps> = ({
                           {horse.scoreBreakdown?.engine2Confidence?.hasHighDivergenceWarning && (
                             <AlertTriangle className="w-2.5 h-2.5 text-amber-600 shrink-0" />
                           )}
-                          <span className={`text-[11.5px] font-extrabold ${scoreTextClass}`}>
-                            %{getWinProb(horse).toFixed(1)}
+                          <span className={`text-[12.5px] font-black ${scoreTextClass}`}>
+                            %{winProb.toFixed(1)}
                           </span>
                         </div>
-                        <div className="text-[9px] font-bold text-slate-600">
+                        <div className="text-[9.5px] font-bold text-slate-600">
                           {typeof horse.scoreBreakdown?.top2ProbPct === 'number'
-                            ? `İ2:%${Math.round(horse.scoreBreakdown.top2ProbPct)} · ${scoreVal}p`
+                            ? `İ2:%${Math.round(horse.scoreBreakdown.top2ProbPct)}·${scoreVal}p`
                             : `${scoreVal}p`}
+                        </div>
+                        <div className="h-[2.5px] w-full bg-slate-300/70 rounded-full overflow-hidden mt-0.5">
+                          <div
+                            className={`h-full rounded-full ${probBarClass}`}
+                            style={{ width: `${probRatio}%` }}
+                          />
                         </div>
                       </>
                     )}
@@ -998,6 +1120,22 @@ const RaceTable: React.FC<RaceTableProps> = ({
                             · Sürpriz
                           </span>
                         )}
+                        {!horse.scratched && horse.scoreBreakdown?.longLayoffSeverity === 'risk' && (
+                          <span
+                            className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 shrink-0"
+                            title={horse.scoreBreakdown.longLayoffWarning}
+                          >
+                            {horse.daysSinceLastRace}g Ara Riski
+                          </span>
+                        )}
+                        {!horse.scratched && horse.scoreBreakdown?.longLayoffSeverity === 'dinclik' && (
+                          <span
+                            className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 shrink-0"
+                            title={horse.scoreBreakdown.longLayoffWarning}
+                          >
+                            Dinçlik ({horse.daysSinceLastRace}g)
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] mt-0.5 flex flex-wrap items-center gap-x-1.5 text-slate-600 truncate">
                         {horse.scratched ? (
@@ -1019,11 +1157,14 @@ const RaceTable: React.FC<RaceTableProps> = ({
                               horse.scoreBreakdown.restCycleLabel !== 'Standart Aralık' && (
                                 <span
                                   className={`font-semibold ${
-                                    horse.scoreBreakdown.restCycleLabel.includes('Dinlen') ||
-                                    horse.scoreBreakdown.restCycleLabel.includes('Açıldı') ||
-                                    horse.scoreBreakdown.restCycleLabel.includes('Hedef')
-                                      ? 'text-emerald-700'
-                                      : 'text-amber-700'
+                                    horse.scoreBreakdown.restCycleLabel.includes('Risk')
+                                      ? 'text-rose-700'
+                                      : horse.scoreBreakdown.restCycleLabel.includes('Dinlen') ||
+                                          horse.scoreBreakdown.restCycleLabel.includes('Açıldı') ||
+                                          horse.scoreBreakdown.restCycleLabel.includes('Hedef') ||
+                                          horse.scoreBreakdown.restCycleLabel.includes('Dinçlik')
+                                        ? 'text-emerald-700'
+                                        : 'text-amber-700'
                                   }`}
                                 >
                                   · {horse.scoreBreakdown.restCycleLabel}
@@ -1187,7 +1328,7 @@ const RaceTable: React.FC<RaceTableProps> = ({
 
       {/* INLINE OFFICIAL RACE RESULT BELOW THE RACE TABLE (Shown when race is officially finished & results requested) */}
       {officialRankedHorses.length > 0 && (
-        <section className="neu-card rounded-2xl overflow-hidden">
+        <section className="neu-card rounded-none md:rounded-2xl border-x-0 md:border-x overflow-hidden">
           <div className="bg-slate-900 text-white px-3.5 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-2 font-display text-xs sm:text-sm font-bold">
               <Trophy className="w-4 h-4 text-amber-400 shrink-0" strokeWidth={2.2} />

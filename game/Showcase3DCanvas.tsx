@@ -3,12 +3,30 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { HORSES, JOCKEYS } from '../data/roster';
+import {
+  cloneDerbiHorseModel,
+  loadDerbiHorseTemplate,
+  LoadedDerbiHorseTemplate,
+  preloadDerbiAssets,
+} from '../engine/DerbiAssetLoader';
+import { DerbiHorseController, HorseControlState } from '../engine/DerbiHorseController';
+import { HoofDust } from '../engine/DerbiVenueDetail';
+import { GlbRecolorController, setupRecolor } from '../engine/GlbHorseRecolor';
 import { buildHorseRig, HorseRig, updateHorseRigAnimation } from '../engine/HorseMeshBuilder';
 import { createSurfaceTexture } from '../engine/ProceduralTextures';
 import { detectWebGLCapabilities } from '../engine/WebGLCaps';
 import { EquippedHorseGear, HorseProfile, JockeyProfile } from '../types/game';
 
 export type ShowcaseMode = 'title' | 'hub' | 'horse' | 'jockey' | 'stable';
+export type ShowcaseMotionMode =
+  | 'idle'
+  | 'walk'
+  | 'trot'
+  | 'canter'
+  | 'gallop'
+  | 'sprint'
+  | 'push'
+  | 'rein';
 
 interface Showcase3DCanvasProps {
   mode: ShowcaseMode;
@@ -16,6 +34,11 @@ interface Showcase3DCanvasProps {
   jockey: JockeyProfile;
   autoRotate?: boolean;
   equippedGear?: EquippedHorseGear;
+  saddleNumber?: number;
+  customCoatHex?: string | null;
+  customSilkHex?: string | null;
+  previewMotion?: ShowcaseMotionMode;
+  whipTriggerSeq?: number;
   onHorseTap?: () => void;
 }
 
@@ -40,43 +63,128 @@ interface TitleDustState {
   scale: number;
 }
 
+interface GlbRunnerInstance {
+  model: THREE.Group;
+  controller: DerbiHorseController;
+  recolor: GlbRecolorController;
+  dispose: () => void;
+}
+
+function getMotionParams(motion: ShowcaseMotionMode): {
+  v: number;
+  state: HorseControlState;
+} {
+  switch (motion) {
+    case 'walk':
+      return { v: 1.7, state: {} };
+    case 'trot':
+      return { v: 3.9, state: {} };
+    case 'canter':
+      return { v: 7.5, state: {} };
+    case 'gallop':
+      return { v: 15.0, state: {} };
+    case 'sprint':
+      return { v: 17.6, state: { sprint: true } };
+    case 'push':
+      return { v: 16.0, state: { push: true } };
+    case 'rein':
+      return { v: 13.5, state: { rein: true } };
+    case 'idle':
+    default:
+      return { v: 0, state: {} };
+  }
+}
+
 export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
   mode,
   horse,
   jockey,
   autoRotate = true,
   equippedGear,
+  saddleNumber = 1,
+  customCoatHex = null,
+  customSilkHex = null,
+  previewMotion = 'idle',
+  whipTriggerSeq = 0,
   onHorseTap,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const propsRef = useRef({ mode, horse, jockey, autoRotate, equippedGear, onHorseTap });
-  propsRef.current = { mode, horse, jockey, autoRotate, equippedGear, onHorseTap };
+  const propsRef = useRef({
+    mode,
+    horse,
+    jockey,
+    autoRotate,
+    equippedGear,
+    saddleNumber,
+    customCoatHex,
+    customSilkHex,
+    previewMotion,
+    onHorseTap,
+  });
+  propsRef.current = {
+    mode,
+    horse,
+    jockey,
+    autoRotate,
+    equippedGear,
+    saddleNumber,
+    customCoatHex,
+    customSilkHex,
+    previewMotion,
+    onHorseTap,
+  };
   const [contextLost, setContextLost] = useState(false);
 
-  const yawOffsetRef = useRef(0.55);
-  const pitchOffsetRef = useRef(0.18);
+  const yawOffsetRef = useRef(0.72);
+  const pitchOffsetRef = useRef(0.16);
   const zoomOffsetRef = useRef(1.0);
   const draggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0 });
   const pointerDownStartRef = useRef({ x: 0, y: 0 });
-  const tapBounceRef = useRef(0);
+  const tapBurstRef = useRef(0);
   const rebuildRigRef = useRef<(() => void) | null>(null);
+  const mainRigRef = useRef<HorseRig | null>(null);
+  const mainGlbRef = useRef<GlbRunnerInstance | null>(null);
 
   const gearKey = JSON.stringify(equippedGear ?? {});
   useEffect(() => {
     rebuildRigRef.current?.();
-  }, [horse.id, jockey.id, mode, gearKey]);
+  }, [horse.id, jockey.id, mode, gearKey, saddleNumber]);
+
+  useEffect(() => {
+    const coatHex = customCoatHex ?? horse.visuals.coatHex;
+    const silkHex = customSilkHex ?? jockey.silkPrimary;
+    mainRigRef.current?.setHorseColor(customCoatHex ?? null);
+    mainRigRef.current?.setSilkColor(customSilkHex ?? null);
+    mainGlbRef.current?.recolor.setHorseColor(coatHex);
+    mainGlbRef.current?.recolor.setSilkColor(silkHex);
+  }, [customCoatHex, customSilkHex, horse.visuals.coatHex, jockey.silkPrimary]);
+
+  useEffect(() => {
+    if (whipTriggerSeq > 0) {
+      tapBurstRef.current = 1.65;
+      if (mainGlbRef.current) {
+        const ctrl = mainGlbRef.current.controller;
+        // Ensure gallop velocity briefly so whip animation can trigger immediately
+        ctrl.update(0.016, Math.max(15.2, getMotionParams(propsRef.current.previewMotion).v), {});
+        ctrl.whip();
+      }
+    }
+  }, [whipTriggerSeq]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    preloadDerbiAssets();
 
     const webglCaps = detectWebGLCapabilities();
     const isSoftwareGl = webglCaps.isSoftwareGl;
     const isConstrainedCaps = webglCaps.isConstrainedCaps;
     const isCompactGpu =
       typeof window !== 'undefined' &&
-      (window.matchMedia?.('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 640);
+      (window.matchMedia?.('(pointer: coarse)').matches ||
+        Math.min(window.innerWidth, window.innerHeight) < 640);
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
@@ -134,7 +242,7 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
 
     const camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 200);
 
-    // 4-Point Equestrian Lighting Rig (dynamically adapts between Studio Podium & Golden-Hour Race Title)
+    // 4-Point Equestrian Lighting Rig
     const keyLight = new THREE.DirectionalLight('#fff3df', 2.25);
     keyLight.position.set(6.5, 9.5, 6.2);
     keyLight.castShadow = !isSoftwareGl;
@@ -165,7 +273,6 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
     rimLight.position.set(-6.5, 5.2, -6.2);
     scene.add(rimLight);
 
-    // Studio Softbox Area Lights for sculpted coat & silk specular sheen (skipped on constrained/software WebGL)
     let softboxKey: THREE.RectAreaLight | null = null;
     let softboxRim: THREE.RectAreaLight | null = null;
     if (!isSoftwareGl && !isCompactGpu && !isConstrainedCaps) {
@@ -203,7 +310,7 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
     railRing.position.y = 1.05;
     scene.add(railRing);
 
-    // Multi-tier Broadcast Paddock Showcase Plinth
+    // Paddock Showcase Plinth
     const podiumGroup = new THREE.Group();
     scene.add(podiumGroup);
 
@@ -251,7 +358,11 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
     podiumInnerRing.position.y = 0.151;
     podiumGroup.add(podiumInnerRing);
 
-    // ── Title Opening Live Race Stage (shown only in mode === 'title') ──
+    const paddockDust = new HoofDust(160);
+    paddockDust.points.position.y = 0.14;
+    podiumGroup.add(paddockDust.points);
+
+    // Title Opening Live Race Stage
     const titleStageGroup = new THREE.Group();
     scene.add(titleStageGroup);
 
@@ -285,7 +396,6 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
     infieldMesh.receiveShadow = true;
     titleStageGroup.add(infieldMesh);
 
-    // Continuous white rails (inner & outer)
     const railBarGeo = new THREE.CylinderGeometry(0.055, 0.055, 130, 8);
     railBarGeo.rotateZ(Math.PI / 2);
     const whiteRailMat = new THREE.MeshStandardMaterial({
@@ -306,14 +416,12 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
     outerTopRail.position.set(0, 1.08, 5.8);
     titleStageGroup.add(outerTopRail);
 
-    // Scrolling rail posts via InstancedMesh (56 posts: 28 inner + 28 outer)
     const POST_PAIRS = 28;
     const postGeo = new THREE.CylinderGeometry(0.048, 0.055, 1.14, 7);
     const postInst = new THREE.InstancedMesh(postGeo, whiteRailMat, POST_PAIRS * 2);
     postInst.castShadow = !isSoftwareGl;
     titleStageGroup.add(postInst);
 
-    // Distant Grandstand Silhouette & Floodlight Towers for Stadium Depth
     const standGeo = new THREE.BoxGeometry(64, 7.2, 6);
     const standMat = new THREE.MeshStandardMaterial({
       color: '#111827',
@@ -340,15 +448,12 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
       transparent: true,
       opacity: 0.78,
     });
-    const floodMeshes: THREE.Mesh[] = [];
     for (let i = 0; i < 4; i++) {
       const fm = new THREE.Mesh(floodGeo, floodMat);
       fm.position.set(-18 + i * 14.5, 8.8, -21);
       titleStageGroup.add(fm);
-      floodMeshes.push(fm);
     }
 
-    // Distance marker poles scrolling along inner rail
     const distPoleGeo = new THREE.CylinderGeometry(0.08, 0.08, 2.2, 10);
     const distPoleMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.35 });
     const distTopGeo = new THREE.BoxGeometry(0.55, 0.42, 0.14);
@@ -367,7 +472,6 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
       distMarkers.push({ group: g, x: startX });
     }
 
-    // Pooled Hoof Turf Clods & Dust Puffs for Title Pack Race
     const CLOD_COUNT = 110;
     const clodGeo = new THREE.DodecahedronGeometry(0.055, 0);
     const clodMat = new THREE.MeshStandardMaterial({
@@ -392,35 +496,11 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
     }));
     let clodCursor = 0;
 
-    const DUST_COUNT = 54;
-    const dustGeo = new THREE.DodecahedronGeometry(0.22, 1);
-    const dustMat = new THREE.MeshStandardMaterial({
-      color: '#e6d3b3',
-      roughness: 0.96,
-      metalness: 0.0,
-      transparent: true,
-      opacity: 0.24,
-      depthWrite: false,
-    });
-    const dustInst = new THREE.InstancedMesh(dustGeo, dustMat, DUST_COUNT);
-    dustInst.frustumCulled = false;
-    titleStageGroup.add(dustInst);
-    const dustPool: TitleDustState[] = Array.from({ length: DUST_COUNT }, () => ({
-      active: false,
-      x: 0,
-      y: -10,
-      z: 0,
-      vx: 0,
-      vy: 0,
-      vz: 0,
-      age: 0,
-      life: 0.85,
-      scale: 1,
-    }));
-    let dustCursor = 0;
+    const titleHoofDust = new HoofDust(220);
+    titleStageGroup.add(titleHoofDust.points);
 
     const spawnTitleSpray = (hx: number, hz: number) => {
-      const c = clodPool[clodCursor];
+      const c = clodPool[clodCursor]!;
       clodCursor = (clodCursor + 1) % CLOD_COUNT;
       c.active = true;
       c.x = hx - 0.75 + (Math.random() - 0.5) * 0.45;
@@ -433,25 +513,18 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
       c.life = 0.42 + Math.random() * 0.22;
       c.scale = 0.7 + Math.random() * 0.75;
 
-      if (Math.random() < 0.45) {
-        const d = dustPool[dustCursor];
-        dustCursor = (dustCursor + 1) % DUST_COUNT;
-        d.active = true;
-        d.x = hx - 0.9;
-        d.y = 0.16;
-        d.z = hz + (Math.random() - 0.5) * 0.35;
-        d.vx = -8.2 - Math.random() * 2.5;
-        d.vy = 0.45 + Math.random() * 0.65;
-        d.vz = (Math.random() - 0.5) * 0.6;
-        d.age = 0;
-        d.life = 0.65 + Math.random() * 0.35;
-        d.scale = 0.7 + Math.random() * 0.8;
+      if (Math.random() < 0.35) {
+        titleHoofDust.emit(hx, hz, 0, 16.5, 'turf', false, 1);
       }
     };
 
+    let derbiTemplate: LoadedDerbiHorseTemplate | null = null;
     let mainRig: HorseRig | null = null;
+    let mainGlb: GlbRunnerInstance | null = null;
+
     const titleRunners: {
-      rig: HorseRig;
+      rig: HorseRig | null;
+      glb: GlbRunnerInstance | null;
       phase: number;
       laneZ: number;
       baseX: number;
@@ -464,18 +537,64 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
       sprayAccum: number;
     }[] = [];
 
-    const setupShowcaseModels = () => {
-      if (disposed || isContextLost) return;
+    const createGlbInstance = (
+      tpl: LoadedDerbiHorseTemplate,
+      coatHex: string | null,
+      silkHex: string | null,
+      withDust: boolean
+    ): GlbRunnerInstance => {
+      const model = cloneDerbiHorseModel(tpl);
+      const controller = new DerbiHorseController(model, tpl.animations, tpl.meta);
+      const recolor = setupRecolor(model, '/models/color_mask.png', coatHex, silkHex);
+      if (withDust) {
+        controller.onFootfall(() => {
+          const mp = getMotionParams(propsRef.current.previewMotion);
+          const v = tapBurstRef.current > 0 ? 15.8 : mp.v;
+          if (v > 2.2) {
+            paddockDust.emit(0, 0, Math.PI * 0.5, v, 'turf', false, 2);
+          }
+        });
+      }
+      return {
+        model,
+        controller,
+        recolor,
+        dispose: () => {
+          controller.dispose();
+          recolor.dispose();
+        },
+      };
+    };
+
+    const clearCurrentModels = () => {
       if (mainRig) {
         scene.remove(mainRig.root);
         mainRig.dispose();
         mainRig = null;
+        mainRigRef.current = null;
+      }
+      if (mainGlb) {
+        scene.remove(mainGlb.model);
+        mainGlb.dispose();
+        mainGlb = null;
+        mainGlbRef.current = null;
       }
       while (titleRunners.length > 0) {
         const item = titleRunners.pop()!;
-        scene.remove(item.rig.root);
-        item.rig.dispose();
+        if (item.rig) {
+          scene.remove(item.rig.root);
+          item.rig.dispose();
+        }
+        if (item.glb) {
+          scene.remove(item.glb.model);
+          item.glb.dispose();
+        }
       }
+    };
+
+    const setupShowcaseModels = () => {
+      if (disposed || isContextLost) return;
+      clearCurrentModels();
 
       const cur = propsRef.current;
       const isTitle = cur.mode === 'title';
@@ -501,30 +620,57 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
         rimLight.position.set(-8.5, 4.4, -7.2);
         hemiLight.intensity = 0.74;
 
-        // 6-Horse Competitive Thoroughbred Pack
         const packIndices = [0, 1, 2, 3, 4, 5];
         const lanePositions = [-3.6, -2.05, -0.55, 0.95, 2.45, 3.85];
         const baseXPositions = [3.6, 2.85, 2.1, 0.9, -0.45, -1.95];
 
         packIndices.forEach((hIdx, idx) => {
-          const hDef = HORSES[hIdx % HORSES.length];
-          const jDef = JOCKEYS[hIdx % JOCKEYS.length];
-          const rig = buildHorseRig(hDef, jDef, idx + 1, maxAniso);
-          rig.root.position.set(baseXPositions[idx], 0, lanePositions[idx]);
-          scene.add(rig.root);
-          titleRunners.push({
-            rig,
-            phase: (idx * 0.19) % 1,
-            laneZ: lanePositions[idx],
-            baseX: baseXPositions[idx],
-            surgeFreq: 0.42 + idx * 0.09,
-            surgePhase: idx * 1.15,
-            surgeAmp: 0.85 + (idx % 3) * 0.48,
-            weaveAmp: 0.18 + (idx % 2) * 0.09,
-            legLength: hDef.morphology.legLength,
-            bodyLength: hDef.morphology.bodyLength,
-            sprayAccum: idx * 0.04,
-          });
+          const hDef = HORSES[hIdx % HORSES.length]!;
+          const jDef = JOCKEYS[hIdx % JOCKEYS.length]!;
+          if (derbiTemplate) {
+            const glb = createGlbInstance(
+              derbiTemplate,
+              hDef.visuals.coatHex,
+              jDef.silkPrimary,
+              false
+            );
+            glb.model.position.set(baseXPositions[idx]!, 0, lanePositions[idx]!);
+            glb.model.rotation.y = Math.PI / 2;
+            glb.controller.phase = (idx * 0.19) % 1;
+            scene.add(glb.model);
+            titleRunners.push({
+              rig: null,
+              glb,
+              phase: (idx * 0.19) % 1,
+              laneZ: lanePositions[idx]!,
+              baseX: baseXPositions[idx]!,
+              surgeFreq: 0.42 + idx * 0.09,
+              surgePhase: idx * 1.15,
+              surgeAmp: 0.85 + (idx % 3) * 0.48,
+              weaveAmp: 0.18 + (idx % 2) * 0.09,
+              legLength: hDef.morphology.legLength,
+              bodyLength: hDef.morphology.bodyLength,
+              sprayAccum: idx * 0.04,
+            });
+          } else {
+            const rig = buildHorseRig(hDef, jDef, idx + 1, maxAniso);
+            rig.root.position.set(baseXPositions[idx]!, 0, lanePositions[idx]!);
+            scene.add(rig.root);
+            titleRunners.push({
+              rig,
+              glb: null,
+              phase: (idx * 0.19) % 1,
+              laneZ: lanePositions[idx]!,
+              baseX: baseXPositions[idx]!,
+              surgeFreq: 0.42 + idx * 0.09,
+              surgePhase: idx * 1.15,
+              surgeAmp: 0.85 + (idx % 3) * 0.48,
+              weaveAmp: 0.18 + (idx % 2) * 0.09,
+              legLength: hDef.morphology.legLength,
+              bodyLength: hDef.morphology.bodyLength,
+              sprayAccum: idx * 0.04,
+            });
+          }
         });
       } else {
         scene.background = _studioBgColor;
@@ -542,14 +688,43 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
         camera.fov = 42;
         camera.updateProjectionMatrix();
 
-        mainRig = buildHorseRig(cur.horse, cur.jockey, 1, maxAniso, cur.equippedGear);
-        mainRig.root.position.set(0, 0.15, 0);
-        scene.add(mainRig.root);
+        if (derbiTemplate) {
+          const coatHex = cur.customCoatHex ?? cur.horse.visuals.coatHex;
+          const silkHex = cur.customSilkHex ?? cur.jockey.silkPrimary;
+          mainGlb = createGlbInstance(derbiTemplate, coatHex, silkHex, true);
+          mainGlb.model.position.set(0, 0.162, 0);
+          mainGlb.model.rotation.y = Math.PI / 2;
+          mainGlbRef.current = mainGlb;
+          scene.add(mainGlb.model);
+        } else {
+          mainRig = buildHorseRig(
+            cur.horse,
+            cur.jockey,
+            cur.saddleNumber ?? 1,
+            maxAniso,
+            cur.equippedGear
+          );
+          mainRig.setHorseColor(cur.customCoatHex ?? null);
+          mainRig.setSilkColor(cur.customSilkHex ?? null);
+          mainRigRef.current = mainRig;
+          mainRig.root.position.set(0, 0.162, 0);
+          scene.add(mainRig.root);
+        }
       }
     };
 
     setupShowcaseModels();
     rebuildRigRef.current = setupShowcaseModels;
+
+    loadDerbiHorseTemplate()
+      .then((tpl) => {
+        if (disposed || isContextLost) return;
+        derbiTemplate = tpl;
+        setupShowcaseModels();
+      })
+      .catch(() => {
+        // Keep procedural fallback if GLB fails
+      });
 
     let lastTime = performance.now();
     let elapsed = 0;
@@ -598,7 +773,6 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
       const cur = propsRef.current;
 
       if (cur.mode === 'title') {
-        // Scroll turf, rail posts, and distance markers at ~64 km/h
         const trackScroll = dt * 18.2;
         titleTurfTex.offset.x = (titleTurfTex.offset.x + dt * 2.85) % 1;
 
@@ -625,12 +799,11 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
           dm.group.position.x = dm.x;
         }
 
-        // Update 6-horse dynamic pack surging and overtaking
         let leadX = -99;
         let packCenterX = 0;
         let packCenterZ = 0;
         for (let i = 0; i < titleRunners.length; i++) {
-          const r = titleRunners[i];
+          const r = titleRunners[i]!;
           const surgeWave = Math.sin(elapsed * r.surgeFreq + r.surgePhase);
           const secondaryWave = Math.cos(elapsed * 0.27 + r.surgePhase * 1.7) * 0.55;
           const curX = r.baseX + surgeWave * r.surgeAmp + secondaryWave;
@@ -638,11 +811,7 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
           const surgeDeriv = Math.cos(elapsed * r.surgeFreq + r.surgePhase) * r.surgeAmp * r.surgeFreq;
           const isSurging = surgeDeriv > 0.12;
           const speedKmh = 61.5 + surgeDeriv * 3.8;
-          const strideHz = 2.24 + (speedKmh - 60) * 0.045;
-
-          r.phase = (r.phase + dt * strideHz) % 1;
-          r.rig.root.position.set(curX, 0, curZ);
-          r.rig.root.rotation.y = Math.cos(elapsed * 0.55 + r.surgePhase) * 0.035;
+          const vMps = speedKmh / 3.6;
 
           if (curX > leadX) leadX = curX;
           packCenterX += curX;
@@ -654,21 +823,31 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
             spawnTitleSpray(curX, curZ);
           }
 
-          updateHorseRigAnimation(r.rig, {
-            animState: isSurging ? 'sprint' : 'cruise',
-            stridePhase: r.phase,
-            speedKmh,
-            curvature: Math.sin(elapsed * 0.55 + r.surgePhase) * 0.008,
-            jockeyLean: isSurging ? 0.94 : 0.82,
-            jockeyLookYaw: Math.sin(elapsed * 1.1 + i * 2.1) > 0.84 ? (i % 2 === 0 ? 0.35 : -0.35) : 0,
-            jockeyCelebrate: 0,
-            isWet: false,
-            legLength: r.legLength,
-            bodyLength: r.bodyLength,
-            stamina: Math.max(35, 78 - i * 4),
-            accelerationMs2: isSurging ? 1.8 : 0.2,
-            elapsedSec: elapsed,
-          });
+          if (r.glb) {
+            r.glb.model.position.set(curX, 0, curZ);
+            r.glb.model.rotation.y = Math.PI / 2 + Math.cos(elapsed * 0.55 + r.surgePhase) * 0.035;
+            r.glb.controller.update(dt, vMps, { sprint: isSurging });
+          } else if (r.rig) {
+            const shz = 2.24 + (speedKmh - 60) * 0.045;
+            r.phase = (r.phase + dt * shz) % 1;
+            r.rig.root.position.set(curX, 0, curZ);
+            r.rig.root.rotation.y = Math.cos(elapsed * 0.55 + r.surgePhase) * 0.035;
+            updateHorseRigAnimation(r.rig, {
+              animState: isSurging ? 'sprint' : 'cruise',
+              stridePhase: r.phase,
+              speedKmh,
+              curvature: Math.sin(elapsed * 0.55 + r.surgePhase) * 0.008,
+              jockeyLean: isSurging ? 0.94 : 0.82,
+              jockeyLookYaw: Math.sin(elapsed * 1.1 + i * 2.1) > 0.84 ? (i % 2 === 0 ? 0.35 : -0.35) : 0,
+              jockeyCelebrate: 0,
+              isWet: false,
+              legLength: r.legLength,
+              bodyLength: r.bodyLength,
+              stamina: Math.max(35, 78 - i * 4),
+              accelerationMs2: isSurging ? 1.8 : 0.2,
+              elapsedSec: elapsed,
+            });
+          }
         }
 
         if (titleRunners.length > 0) {
@@ -676,9 +855,8 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
           packCenterZ /= titleRunners.length;
         }
 
-        // Update pooled clods & dust puffs
         for (let i = 0; i < CLOD_COUNT; i++) {
-          const p = clodPool[i];
+          const p = clodPool[i]!;
           if (!p.active) {
             _particleDummy.position.set(0, -50, 0);
             _particleDummy.scale.set(0, 0, 0);
@@ -706,41 +884,12 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
         }
         clodInst.instanceMatrix.needsUpdate = true;
 
-        for (let i = 0; i < DUST_COUNT; i++) {
-          const d = dustPool[i];
-          if (!d.active) {
-            _particleDummy.position.set(0, -50, 0);
-            _particleDummy.scale.set(0, 0, 0);
-            _particleDummy.updateMatrix();
-            dustInst.setMatrixAt(i, _particleDummy.matrix);
-            continue;
-          }
-          d.age += dt;
-          if (d.age >= d.life) {
-            d.active = false;
-            _particleDummy.position.set(0, -50, 0);
-            _particleDummy.scale.set(0, 0, 0);
-          } else {
-            d.x += d.vx * dt;
-            d.y += d.vy * dt;
-            d.z += d.vz * dt;
-            const t = d.age / d.life;
-            const s = d.scale * (0.65 + t * 2.1) * (1 - t * 0.55);
-            _particleDummy.position.set(d.x, d.y, d.z);
-            _particleDummy.rotation.set(0, t * 1.4, 0);
-            _particleDummy.scale.setScalar(Math.max(0.01, s));
-          }
-          _particleDummy.updateMatrix();
-          dustInst.setMatrixAt(i, _particleDummy.matrix);
-        }
-        dustInst.instanceMatrix.needsUpdate = true;
+        titleHoofDust.update(dt, (container.clientHeight || 360) * 0.72);
 
-        // 3-Angle Broadcast Camera Choreography (switches smoothly every ~4.6s)
         const shotIdx = Math.floor(elapsed / 4.6) % 3;
         const focusX = packCenterX * 0.55 + leadX * 0.45;
         let targetFov = 49;
         if (shotIdx === 0) {
-          // Low front-3/4 rail pursuit angle
           _camTargetPos.set(
             leadX + 7.2 + Math.sin(elapsed * 0.4) * 0.6,
             1.92 + Math.sin(elapsed * 0.5) * 0.14,
@@ -749,21 +898,11 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
           _camTargetLook.set(focusX + 0.4, 1.28, packCenterZ * 0.5);
           targetFov = 48;
         } else if (shotIdx === 1) {
-          // Tight photo-finish side sprint glide
-          _camTargetPos.set(
-            focusX + 1.1 + Math.sin(elapsed * 0.5) * 1.2,
-            1.65,
-            8.4
-          );
+          _camTargetPos.set(focusX + 1.1 + Math.sin(elapsed * 0.5) * 1.2, 1.65, 8.4);
           _camTargetLook.set(focusX + 0.8, 1.24, packCenterZ * 0.4);
           targetFov = 46;
         } else {
-          // Sweeping elevated rear-diagonal chase cam
-          _camTargetPos.set(
-            packCenterX - 6.8,
-            3.35 + Math.sin(elapsed * 0.45) * 0.25,
-            5.9
-          );
+          _camTargetPos.set(packCenterX - 6.8, 3.35 + Math.sin(elapsed * 0.45) * 0.25, 5.9);
           _camTargetLook.set(leadX + 0.5, 1.32, packCenterZ * 0.35);
           targetFov = 54;
         }
@@ -778,39 +917,44 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
         camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 2.8, dt);
         camera.updateProjectionMatrix();
         camera.lookAt(_camTargetLook);
-      } else if (mainRig) {
+      } else if (mainGlb || mainRig) {
         if (cur.autoRotate && !draggingRef.current) {
-          yawOffsetRef.current += dt * (cur.mode === 'hub' ? 0.2 : 0.26);
+          yawOffsetRef.current += dt * (cur.mode === 'hub' ? 0.18 : 0.24);
         }
 
-        const isBouncing = tapBounceRef.current > 0;
-        let bounceProgress = 0;
-        if (isBouncing) {
-          tapBounceRef.current = Math.max(0, tapBounceRef.current - dt);
-          bounceProgress = 1 - tapBounceRef.current / 0.85;
-          const hopY = Math.max(0, Math.sin(bounceProgress * Math.PI) * 0.34);
-          mainRig.root.position.set(0, 0.15 + hopY, 0);
-          mainRig.root.rotation.z = Math.sin(bounceProgress * Math.PI * 2) * 0.04;
-        } else {
-          mainRig.root.position.set(0, 0.15, 0);
-          mainRig.root.rotation.z = 0;
+        if (tapBurstRef.current > 0) {
+          tapBurstRef.current = Math.max(0, tapBurstRef.current - dt);
+        }
+        const isBursting = tapBurstRef.current > 0;
+        const mp = getMotionParams(cur.previewMotion);
+        const effV = isBursting ? Math.max(mp.v, 16.2) : mp.v;
+
+        if (mainGlb) {
+          mainGlb.model.position.set(0, 0.162, 0);
+          mainGlb.model.rotation.y = Math.PI / 2;
+          mainGlb.controller.update(dt, effV, mp.state);
+        } else if (mainRig) {
+          const bounceProgress = isBursting ? 1 - tapBurstRef.current / 1.65 : 0;
+          const hopY = isBursting ? Math.max(0, Math.sin(bounceProgress * Math.PI) * 0.22) : 0;
+          mainRig.root.position.set(0, 0.162 + hopY, 0);
+          updateHorseRigAnimation(mainRig, {
+            animState: effV > 16 ? 'sprint' : effV > 1 ? 'cruise' : 'gate_wait',
+            stridePhase: (elapsed * (effV > 1 ? 2.1 : 0.4)) % 1,
+            speedKmh: effV * 3.6,
+            curvature: 0,
+            jockeyLean: effV > 10 ? 0.8 : 0.22,
+            jockeyLookYaw: 0,
+            jockeyCelebrate: isBursting ? 0.8 : 0,
+            isWet: false,
+            legLength: cur.horse.morphology.legLength,
+            bodyLength: cur.horse.morphology.bodyLength,
+            stamina: cur.mode === 'horse' ? 68 : 82,
+            accelerationMs2: isBursting ? 1.4 : 0,
+            elapsedSec: elapsed,
+          });
         }
 
-        updateHorseRigAnimation(mainRig, {
-          animState: isBouncing ? 'cruise' : 'gate_wait',
-          stridePhase: isBouncing ? (bounceProgress * 1.45) % 1 : (elapsed * 0.4) % 1,
-          speedKmh: isBouncing ? 26 : 0,
-          curvature: 0,
-          jockeyLean: isBouncing ? 0.46 : 0.2,
-          jockeyLookYaw: 0,
-          jockeyCelebrate: isBouncing && bounceProgress < 0.75 ? 1 : 0,
-          isWet: false,
-          legLength: cur.horse.morphology.legLength,
-          bodyLength: cur.horse.morphology.bodyLength,
-          stamina: cur.mode === 'horse' ? 68 : 82,
-          accelerationMs2: isBouncing ? 1.4 : 0,
-          elapsedSec: elapsed,
-        });
+        paddockDust.update(dt, (container.clientHeight || 360) * 0.72);
 
         const vw = container.clientWidth || window.innerWidth;
         const vh = container.clientHeight || window.innerHeight;
@@ -820,22 +964,22 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
         const baseDist =
           cur.mode === 'jockey'
             ? isCompactPortrait
-              ? 3.45
-              : 3.1
+              ? 3.35
+              : 3.05
             : cur.mode === 'hub'
               ? isCompactPortrait
-                ? 5.35
-                : 4.8
+                ? 4.75
+                : 4.35
               : isCompactPortrait
-                ? 5.45
-                : 4.75;
+                ? 4.9
+                : 4.45;
         const dist = baseDist * zoomOffsetRef.current;
-        const focusY = cur.mode === 'jockey' ? 1.88 : 1.32;
+        const focusY = cur.mode === 'jockey' ? 1.72 : 1.18;
         const lookAtY =
           cur.mode === 'hub'
-            ? focusY - (isCompactPortrait ? 0.32 : 0.16)
+            ? focusY - (isCompactPortrait ? 0.16 : 0.08)
             : cur.mode === 'horse' || cur.mode === 'jockey' || cur.mode === 'stable'
-              ? focusY - (isCompactPortrait ? 0.34 : 0.2)
+              ? focusY - (isCompactPortrait ? 0.2 : 0.12)
               : focusY;
         const yaw = yawOffsetRef.current;
         const pitch = pitchOffsetRef.current;
@@ -854,7 +998,7 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
       }
       mainRig?.updateLod?.(camera);
       for (let i = 0; i < titleRunners.length; i++) {
-        titleRunners[i].rig.updateLod?.(camera);
+        titleRunners[i]!.rig?.updateLod?.(camera);
       }
       renderer.render(scene, camera);
 
@@ -902,8 +1046,8 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
       window.visualViewport?.removeEventListener('resize', onOrientationChange);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
-      if (mainRig) mainRig.dispose();
-      while (titleRunners.length > 0) titleRunners.pop()!.rig.dispose();
+      clearCurrentModels();
+      paddockDust.dispose();
       turfTex.dispose();
       groundGeo.dispose();
       groundMat.dispose();
@@ -941,9 +1085,7 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
       clodGeo.dispose();
       clodMat.dispose();
       clodInst.dispose();
-      dustGeo.dispose();
-      dustMat.dispose();
-      dustInst.dispose();
+      titleHoofDust.dispose();
       envTex?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -975,7 +1117,12 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
         e.clientY - pointerDownStartRef.current.y
       );
       if (moved < 10) {
-        tapBounceRef.current = 0.85;
+        tapBurstRef.current = 1.65;
+        if (mainGlbRef.current) {
+          const ctrl = mainGlbRef.current.controller;
+          ctrl.update(0.016, 16.0, {});
+          ctrl.whip();
+        }
         propsRef.current.onHorseTap?.();
       }
     }
@@ -988,7 +1135,7 @@ export const Showcase3DCanvas: React.FC<Showcase3DCanvasProps> = ({
 
   const handleWheel = (e: React.WheelEvent) => {
     if (mode === 'title') return;
-    zoomOffsetRef.current = THREE.MathUtils.clamp(zoomOffsetRef.current + e.deltaY * 0.0008, 0.72, 1.45);
+    zoomOffsetRef.current = THREE.MathUtils.clamp(zoomOffsetRef.current + e.deltaY * 0.0008, 0.68, 1.45);
   };
 
   return (

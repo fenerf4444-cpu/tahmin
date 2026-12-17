@@ -15,6 +15,7 @@ import {
   PhotoFinishEntry,
   PlayerInputState,
   RaceResultSummary,
+  RaceScenarioSummary,
   RaceTelemetryPoint,
   ReplayFrame,
   SavedRaceReplay,
@@ -44,6 +45,8 @@ export interface RaceConfig {
   playerJockey: JockeyProfile;
   playerUpgrades?: HorseUpgradeState;
   playerEquippedGear?: EquippedHorseGear;
+  playerCustomCoatHex?: string | null;
+  playerCustomSilkHex?: string | null;
   opponentCount: number; // default 9 -> 10 runners total
   aiDifficulty: number; // 0.45 - 1.0
   seed?: number;
@@ -57,6 +60,7 @@ export interface RaceConfig {
   preferredGateZone?: GateDrawPreference;
   stakesTier?: StakesTier;
   tacticalBriefing?: TacticalBriefing;
+  scenarioSummary?: RaceScenarioSummary;
   rewardMultiplier?: number;
   regionalRace?: {
     hippodromeId: string;
@@ -73,8 +77,11 @@ export interface RaceConfig {
     algoPower: number;
     winProb: number;
     algoStyle: 'KACAK' | 'ORTA' | 'BEKLEME';
+    algoRole?: 'BANKO' | 'FAVORİ' | 'PLASE' | 'SÜRPRİZ' | 'BOMBA';
+    formTrend?: number;
     volatility: number;
     isPlayer: boolean;
+    equippedGear?: EquippedHorseGear;
   }[];
   jockeyRatingBefore?: number;
   tjkMeta?: {
@@ -109,7 +116,7 @@ const RHYTHM_CYCLE_SEC = 3.4;
 const RHYTHM_PEAK_HOLD_SEC = 0.42;
 const SPRINT_REGEN_SEC = 5.0;
 const SPRINT_SURGE_SEC = 1.4;
-const REPLAY_BUFFER_SEC = 16.0;
+const REPLAY_BUFFER_SEC = 26.0;
 
 export function applyUpgradesToStats(
   base: HorseBaseStats,
@@ -211,6 +218,7 @@ export class RaceSimulationEngine {
     playerRhythmFeedback: { quality: HorseSimState['rhythm']['lastQuality']; seq: number };
     playerSprintSeq: number;
     playerReinSeq: number;
+    playerPushSeq: number;
     playerContactSeq: number;
     weatherEvent: { type: DynamicWeatherEventType | null; label: string | null; seq: number };
     photoFinishProximity: {
@@ -296,6 +304,7 @@ export class RaceSimulationEngine {
     playerRhythmFeedback: { quality: 'none', seq: 0 },
     playerSprintSeq: 0,
     playerReinSeq: 0,
+    playerPushSeq: 0,
     playerContactSeq: 0,
     weatherEvent: { type: null, label: null, seq: 0 },
     photoFinishProximity: {
@@ -318,7 +327,7 @@ export class RaceSimulationEngine {
 
   constructor(config: RaceConfig) {
     this.config = config;
-    this.track = new TrackGeometryEngine(config.hippodrome, config.distanceMeters);
+    this.track = new TrackGeometryEngine(config.hippodrome, config.distanceMeters, config.surface);
     this.rng = new SeededRandom(config.seed ?? Math.floor(Date.now() % 1000000) + 1337);
     this.dynamicWeather = this.createInitialWeatherState(config.weather);
     this.initWeatherSchedule(config.weather);
@@ -462,8 +471,9 @@ export class RaceSimulationEngine {
         }
         usedGates.add(g);
 
-        // Controlled dayForm variance (strong favorites stay consistent, longshots have higher swing)
-        const dayForm = 1 + (this.rng.next() * 2 - 1) * entry.volatility;
+        // Controlled dayForm variance + formTrend edge (Banko/Favori stay reliable; Surpriz/Bomba carry higher variance)
+        const trendFactor = 1 + Math.max(-0.04, Math.min(0.04, (entry.formTrend ?? 0) * 0.03));
+        const dayForm = (1 + (this.rng.next() * 2 - 1) * entry.volatility) * trendFactor;
         const baseStats = entry.horse.stats;
         const effectiveStats: HorseBaseStats = entry.isPlayer
           ? baseStats
@@ -480,14 +490,38 @@ export class RaceSimulationEngine {
           entry.algoStyle === 'KACAK'
             ? 'front_runner'
             : entry.algoStyle === 'BEKLEME'
-              ? idx % 2 === 0
-                ? 'late_closer'
-                : 'explosive_sprinter'
-              : idx % 2 === 0
+              ? entry.algoRole === 'SÜRPRİZ' || entry.algoRole === 'BOMBA'
+                ? 'explosive_sprinter'
+                : idx % 2 === 0
+                  ? 'late_closer'
+                  : 'explosive_sprinter'
+              : entry.algoRole === 'BANKO' || entry.algoRole === 'FAVORİ'
                 ? 'stalker'
-                : 'mid_attacker';
+                : idx % 2 === 0
+                  ? 'stalker'
+                  : 'mid_attacker';
 
-        const skillFromPower = Math.max(0.42, Math.min(1.06, 0.48 + (entry.algoPower / 100) * 0.56));
+        const roleSkillBonus =
+          entry.algoRole === 'BANKO'
+            ? 0.06
+            : entry.algoRole === 'FAVORİ'
+              ? 0.03
+              : entry.algoRole === 'BOMBA'
+                ? -0.02
+                : 0;
+        const skillFromPower = Math.max(
+          0.44,
+          Math.min(1.06, 0.50 + (entry.algoPower / 100) * 0.52 + roleSkillBonus)
+        );
+        const frontCount = this.config.scenarioSummary?.frontRunnerCount ?? 0;
+        const basePaceOffset =
+          entry.algoStyle === 'KACAK'
+            ? frontCount >= 2
+              ? 0.65
+              : 0.42
+            : entry.algoStyle === 'BEKLEME'
+              ? -0.45
+              : this.rng.range(-0.22, 0.22);
         const startSample = this.track.sampleHorsePosition(0, g);
 
         return {
@@ -497,6 +531,7 @@ export class RaceSimulationEngine {
           profile: entry.horse,
           jockey: entry.jockey,
           effectiveStats,
+          equippedGear: entry.equippedGear,
           gateNumber: g,
           saddleNumber: entry.saddleNumber,
           distance: 0,
@@ -527,6 +562,16 @@ export class RaceSimulationEngine {
             totalAttempts: 0,
             perfectCount: 0,
             goodCount: 0,
+          },
+          balance: {
+            level: 54,
+            greenMin: 42,
+            greenMax: 68,
+            inGreen: true,
+            greenTimeSec: 0,
+            cornerPoise: 0.25,
+            postCornerRushReady: false,
+            postCornerRushActive: false,
           },
           sprint: {
             charges: 5,
@@ -560,9 +605,14 @@ export class RaceSimulationEngine {
           aiPlan: {
             archetype,
             nextDecisionTime: this.rng.range(0.15, 0.55),
-            preferredLane: Math.min(3, g),
-            targetPaceOffset: this.rng.range(-0.35, 0.35),
-            aggression: this.rng.range(0.4, 0.92),
+            preferredLane: entry.algoStyle === 'KACAK' ? Math.min(2, g) : Math.min(3, g),
+            targetPaceOffset: basePaceOffset,
+            aggression:
+              entry.algoStyle === 'KACAK'
+                ? this.rng.range(0.74, 0.96)
+                : entry.algoRole === 'BANKO' || entry.algoRole === 'FAVORİ'
+                  ? this.rng.range(0.62, 0.88)
+                  : this.rng.range(0.42, 0.86),
             skillLevel: skillFromPower,
           },
         };
@@ -712,6 +762,16 @@ export class RaceSimulationEngine {
           totalAttempts: 0,
           perfectCount: 0,
           goodCount: 0,
+        },
+        balance: {
+          level: 54,
+          greenMin: 42,
+          greenMax: 68,
+          inGreen: true,
+          greenTimeSec: 0,
+          cornerPoise: 0.25,
+          postCornerRushReady: false,
+          postCornerRushActive: false,
         },
         sprint: {
           charges: 5,
@@ -954,10 +1014,10 @@ export class RaceSimulationEngine {
     const c = this.startGate.cursor;
     this.startGate.locked = true;
     this.startGate.lockedCursor = c;
-    // Narrow high-precision Sweet-Spot Window at [78% .. 90%]
-    if (c >= 78 && c <= 90) {
+    // Responsive Sweet-Spot Window: Perfect [75% .. 92%], Good [60% .. 96%]
+    if (c >= 75 && c <= 92) {
       this.startGate.quality = 'perfect';
-    } else if (c >= 64 && c <= 96) {
+    } else if (c >= 60 && c <= 96) {
       this.startGate.quality = 'good';
     } else {
       this.startGate.quality = 'early';
@@ -1037,26 +1097,26 @@ export class RaceSimulationEngine {
   }
 
   private processPlayerInput(h: HorseSimState, input: PlayerInputState, dt: number) {
-    // Balanced progressive analog lateral steering (fine micro-control without twitchiness + decisive lane sweeps)
+    // Smooth progressive lateral steering with responsive pocket-escape assist
     const steerMag = Math.abs(input.steer);
-    const curvedSteer = Math.sign(input.steer) * Math.pow(steerMag, 1.38);
+    const curvedSteer = Math.sign(input.steer) * Math.pow(steerMag, 1.28);
     const steerSensitivity = (h.effectiveStats.cornering / 100) * h.jockey.specialty.cornerControl;
-    const pocketAssist = h.blockedAhead && steerMag > 0.14 ? 1.18 : 1.0;
-    const maxLatRate = 2.65 * (0.88 + steerSensitivity * 0.24) * pocketAssist; // lanes per second
+    const pocketAssist = h.blockedAhead && steerMag > 0.12 ? 1.24 : 1.0;
+    const maxLatRate = 2.75 * (0.90 + steerSensitivity * 0.24) * pocketAssist; // lanes per second
     const desiredLatVel = curvedSteer * maxLatRate;
-    const latSnap = h.blockedAhead && steerMag > 0.14 ? 11.2 : 8.8;
+    const latSnap = h.blockedAhead && steerMag > 0.12 ? 12.2 : 9.4;
     h.lateralVelocity += (desiredLatVel - h.lateralVelocity) * Math.min(1, dt * latSnap);
 
-    // Subtle tired horse drift below 16% stamina; counterable via steering or opposite-side whip
+    // Subtle tired horse drift below 14% stamina; counterable via steering or opposite-side whip
     let driftPush = 0;
-    if (h.stamina < 16 && this.phase === 'racing') {
+    if (h.stamina < 14 && this.phase === 'racing') {
       if (!h.tiredDriftDir || Math.abs(h.tiredDriftDir) < 0.05) {
-        h.tiredDriftDir = h.lastWhipSide === 'left' ? 0.55 : -0.55;
+        h.tiredDriftDir = h.lastWhipSide === 'left' ? 0.50 : -0.50;
       }
-      if (steerMag > 0.25 && Math.sign(input.steer) !== Math.sign(h.tiredDriftDir)) {
-        h.tiredDriftDir *= Math.max(0, 1 - dt * 2.4);
+      if (steerMag > 0.22 && Math.sign(input.steer) !== Math.sign(h.tiredDriftDir)) {
+        h.tiredDriftDir *= Math.max(0, 1 - dt * 2.8);
       } else {
-        driftPush = h.tiredDriftDir * 0.28;
+        driftPush = h.tiredDriftDir * 0.24;
       }
     } else {
       h.tiredDriftDir = 0;
@@ -1091,16 +1151,61 @@ export class RaceSimulationEngine {
     }
 
     // Rein hold ("Dizgin basılı"): fills rhythm bar rapidly, gently steadies pace, conserves energy
+    // Hand-push ("SÜR basılı"): urges horse into deeper gallop drive without spending whip charges
     if (input.easePaceHeld) {
       h.aiPlan.targetPaceOffset = -0.45;
       h.isCheckingRein = true;
+      h.isPushing = false;
+    } else if (input.pushHeld && this.phase === 'racing' && h.stamina > 6) {
+      const wasPushing = Boolean(h.isPushing);
+      h.aiPlan.targetPaceOffset = 0.28;
+      h.isCheckingRein = false;
+      h.isPushing = true;
+      if (!wasPushing) {
+        this.events.playerPushSeq += 1;
+      }
     } else {
       h.aiPlan.targetPaceOffset = 0;
       h.isCheckingRein = false;
+      h.isPushing = false;
+    }
+
+    // Denge Barı (Balance Bar): holding left control lifts gauge toward green zone (42..68)
+    // Staying inside green zone saves stamina, holds turn line, and charges post-corner rush!
+    if (this.phase === 'racing') {
+      const strideOsc = Math.sin(this.raceTimeSec * 4.2 + h.stridePhase * Math.PI * 2) * 8.5;
+      const cornerLoad = Math.abs(h.curvature) > 0.0012 ? 12.5 : 0;
+      const naturalPull = -31.0 - cornerLoad + strideOsc;
+      const liftForce = input.balanceHeld ? 62.0 : 0;
+      const nextBal = h.balance.level + (naturalPull + liftForce) * dt;
+      h.balance.level = Math.max(0, Math.min(100, nextBal));
+      h.balance.inGreen =
+        h.balance.level >= h.balance.greenMin && h.balance.level <= h.balance.greenMax;
+
+      if (h.balance.inGreen) {
+        h.balance.greenTimeSec += dt;
+        const poiseGainRate = Math.abs(h.curvature) > 0.0012 ? 0.36 : 0.18;
+        h.balance.cornerPoise = Math.min(1.0, h.balance.cornerPoise + dt * poiseGainRate);
+        h.harmony = Math.min(100, h.harmony + dt * 1.45);
+      } else {
+        h.balance.cornerPoise = Math.max(0.15, h.balance.cornerPoise - dt * 0.06);
+      }
+
+      const remaining = Math.max(0, this.config.distanceMeters - h.distance);
+      const progressFrac = h.distance / Math.max(100, this.config.distanceMeters);
+      if (
+        progressFrac >= 0.56 &&
+        Math.abs(h.curvature) < 0.0016 &&
+        remaining <= Math.min(720, this.config.distanceMeters * 0.45)
+      ) {
+        h.balance.postCornerRushReady = true;
+      }
+      h.balance.postCornerRushActive =
+        h.balance.postCornerRushReady && h.sprint.activeBoostRemaining > 0;
     }
 
     if (this.phase === 'racing') {
-      if (h.rhythm.progress >= 64 || h.rhythm.bonusRemaining > 0.1) {
+      if (h.balance.inGreen || h.rhythm.progress >= 64 || h.rhythm.bonusRemaining > 0.1) {
         this.playerIdealTempoSec += dt;
       }
       if (h.blockedAhead) {
@@ -1556,10 +1661,20 @@ export class RaceSimulationEngine {
       if (h.sprint.specialFinalActive) {
         sprintBonus += 1.25 * jockey.finalAttack;
       }
+
+      // Post-corner home straightaway whip rush amplified by green-zone balance poise!
+      if (h.isPlayer && h.balance.postCornerRushReady && !h.blockedAhead) {
+        const rushBoost = (1.95 + h.balance.cornerPoise * 1.45) * surgeProfile;
+        sprintBonus += rushBoost;
+      }
     }
 
     const slingshotTimer = this.slingshotTimers.get(h.id) ?? 0;
     const slingshotBonus = slingshotTimer > 0 && !h.blockedAhead ? 1.55 * Math.min(1, slingshotTimer / 0.4) : 0;
+    const pushBonus =
+      h.isPushing && !h.isCheckingRein && h.stamina > 6
+        ? (h.blockedAhead ? 0.65 : 1.55 * jockey.finalAttack)
+        : 0;
 
     // 4. Penalties (Fatigue, Surface/Weather, Contact, Turn)
     // Fatigue penalty rises smoothly below 28% stamina
@@ -1596,6 +1711,9 @@ export class RaceSimulationEngine {
       const cornerNorm = (stats.cornering / 100) * jockey.cornerControl;
       const tightTurnScale = this.config.hippodrome.turnRadius <= 128 ? 1.35 : 1.0;
       turnPenalty = Math.max(0.1, (1.18 - cornerNorm) * 2.2 * tightTurnScale);
+      if (h.isPlayer && h.balance.inGreen) {
+        turnPenalty *= 0.48;
+      }
     }
 
     // Harmony subtle efficiency effect (never cripples, rewards mastery)
@@ -1650,6 +1768,7 @@ export class RaceSimulationEngine {
         rhythmBonus +
         sprintBonus +
         slingshotBonus +
+        pushBonus +
         stretchBonus +
         aiThrillerDrive +
         h.aiPlan.targetPaceOffset -
@@ -1660,20 +1779,24 @@ export class RaceSimulationEngine {
         turnPenalty) *
       harmonyFactor;
 
-    // Enforce realistic top speed cap <= 66.0 km/h (high-tier burst up to ~65.85 km/h)
-    h.targetSpeedKmh = Math.max(36, Math.min(65.85, rawTarget));
+    // Enforce realistic top speed cap (straightaway post-corner rush reaches ~67.8 km/h!)
+    const maxSpeedCap = h.isPlayer && h.balance.postCornerRushActive ? 67.85 : 65.85;
+    h.targetSpeedKmh = Math.max(36, Math.min(maxSpeedCap, rawTarget));
 
     // Smooth PS5-grade velocity convergence (clean-air rhythm+sprint kicks sharply)
     const accelNorm = stats.acceleration / 100;
-    const comboAccelBoost = h.sprint.activeBoostRemaining > 0 && h.rhythm.bonusRemaining > 0.4 ? 1.15 : 1.0;
+    const comboAccelBoost =
+      h.sprint.activeBoostRemaining > 0 && (h.rhythm.bonusRemaining > 0.4 || h.balance.postCornerRushActive)
+        ? 1.18
+        : 1.0;
     const accelRate =
       h.targetSpeedKmh > h.speedKmh
-        ? (h.sprint.activeBoostRemaining > 0 ? 4.8 : 2.65) * (0.80 + accelNorm * 0.42) * comboAccelBoost
+        ? (h.sprint.activeBoostRemaining > 0 ? 4.95 : 2.65) * (0.80 + accelNorm * 0.42) * comboAccelBoost
         : 2.75; // gradual deceleration when exiting sprint!
 
     const prevSpeedMs = h.speedMs;
     h.speedKmh += (h.targetSpeedKmh - h.speedKmh) * Math.min(1, dt * accelRate);
-    h.speedKmh = Math.min(65.85, Math.max(0, h.speedKmh));
+    h.speedKmh = Math.min(maxSpeedCap, Math.max(0, h.speedKmh));
     h.speedMs = h.speedKmh / 3.6;
     h.accelerationMs2 = (h.speedMs - prevSpeedMs) / dt;
     if (h.speedKmh > h.maxSpeedReachedKmh) {
@@ -1726,8 +1849,9 @@ export class RaceSimulationEngine {
     const jockeyEfficiency = jockey.energyManagement;
     const harmonyEfficiency = 1.10 - (h.harmony / 100) * 0.24;
     const draftBonus = h.draftingActive ? 0.75 : 1.0;
-    const reinSaveFactor = h.isCheckingRein ? 0.42 : 1.0;
-    const turnDrain = sample.curvature > 0 ? 1.04 : 1.0;
+    const reinSaveFactor = h.isCheckingRein ? 0.42 : h.isPushing ? 1.18 : 1.0;
+    const balanceDrainFactor = h.isPlayer ? (h.balance.inGreen ? 0.54 : 1.14) : 1.0;
+    const turnDrain = sample.curvature > 0 ? (h.isPlayer && h.balance.inGreen ? 0.96 : 1.04) : 1.0;
 
     const energyDrain =
       baseDrain *
@@ -1740,6 +1864,7 @@ export class RaceSimulationEngine {
       harmonyEfficiency *
       draftBonus *
       reinSaveFactor *
+      balanceDrainFactor *
       turnDrain;
 
     h.stamina = Math.max(0, h.stamina - energyDrain * dt);
@@ -2324,6 +2449,7 @@ export class RaceSimulationEngine {
         animState: h.animState,
         jockeyLean: h.jockeyLean,
         isSprinting: h.sprint.activeBoostRemaining > 0,
+        isPushing: Boolean(h.isPushing),
         whipSide: h.whipSide ?? 'right',
         isCheckingRein: h.isCheckingRein,
         stamina: h.stamina,

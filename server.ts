@@ -56,6 +56,7 @@ const SHARED_GANYANBOT_PATH = path.resolve(__dirname, '.ganyanradar_shared_ganya
 const SHARED_WINNING_COUPONS_PATH = path.resolve(__dirname, '.ganyanradar_winning_coupons.json');
 const SHARED_PREDICTION_HISTORY_PATH = path.resolve(__dirname, '.ganyanradar_prediction_history.json');
 const SHARED_LOCKED_TEMPLATES_PATH = path.resolve(__dirname, '.ganyanradar_locked_templates.json');
+const SHARED_AI_LEARNING_PATH = path.resolve(__dirname, '.ganyanradar_ai_learning.json');
 const HISTORY_RETENTION_DAYS = 365;
 const MIN_WINNING_COUPON_DATE = '20261204';
 
@@ -188,7 +189,7 @@ function apiSecurityMiddleware(req: Request, res: Response, next: NextFunction):
       res.status(429).json({ error: 'GanyanBot istek limiti aşıldı. Kısa süre bekleyin.' });
       return;
     }
-  } else if (pathStr.startsWith('/feed-relay')) {
+  } else if (pathStr.startsWith('/feed-relay') || pathStr.startsWith('/horse-history-bundle')) {
     if (!checkRateLimit(`relay:${ipKey}`, 2400, 60 * 1000)) {
       res.status(429).json({ error: 'Veri akışı hız limiti aşıldı.' });
       return;
@@ -1284,6 +1285,12 @@ const CALIBRATION_SYNC_SCHEMA = {
       type: Type.STRING,
       description: 'PSI drift, örneklem veya piyasa dengesiyle ilgili kısa dikkat notu.',
     },
+    externalInsights: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description:
+        'Dış kaynak araştırmasından (pist/hava, yerli veya yabancı hipodrom kulvar-zemin eğilimi, jokey/aygır istatistikleri) doğrulanan 2-4 kısa saha bulgusu.',
+    },
   },
   required: [
     'coreWeights',
@@ -1296,7 +1303,221 @@ const CALIBRATION_SYNC_SCHEMA = {
   ],
 };
 
-function buildCalibrationSyncPrompt(payload: CalibrationSyncRequestBody): string {
+const POST_RACE_AUTOPSY_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    surpriseSeverity: {
+      type: Type.STRING,
+      description: 'Yalnızca LOW, MODERATE veya MAJOR değerlerinden biri.',
+    },
+    headline: {
+      type: Type.STRING,
+      description: 'Koşunun sonucunu ve sürprizin ana nedenini özetleyen çarpıcı tek cümle başlık.',
+    },
+    whyMissed: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Bülten tahmin algoritmasının kazananı neden geride bıraktığını açıklayan 3-5 somut teknik ve yarış içi madde.',
+    },
+    winnerHiddenSignals: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Koşu öncesi kazanan safkanın taşıdığı gizli sinyaller (kilo, HP telafisi, takı, tempo, yaş gelişimi vb.) — 3-5 madde.',
+    },
+    narrativeAnalysis: {
+      type: Type.STRING,
+      description: 'Koşu sonrası baş eksper yorumu: favorilerin neden düştüğü, kazananın yarış içi dinamikle nasıl öne çıktığı (3-4 cümle Türkçe).',
+    },
+    patternTag: {
+      type: Type.STRING,
+      description:
+        'En baskın öğrenme deseni: LIGHTWEIGHT_HANDICAP, CLASS_DROP_REBOUND, EQUIPMENT_SWITCH, HIDDEN_CLOSE_EFFORT, PACE_COLLAPSE_CLOSER, SPARSE_HISTORY_DEVELOPING veya OTHER.',
+    },
+    ruleTitle: {
+      type: Type.STRING,
+      description: 'Gelecek yarışlar için çıkarılan kısa öğrenme kuralı başlığı (örn. Handikap Hafif Siklet Telafisi).',
+    },
+    missedReasonSummary: {
+      type: Type.STRING,
+      description: 'Gözden kaçan kök nedenin 1-2 cümlelik net özeti.',
+    },
+    futureGuidance: {
+      type: Type.STRING,
+      description:
+        'Gelecekteki yarış tahminlerini ve GanyanBot yorumlarını güçlendirecek, KESİNLİKLE AGF/Ganyan oranına dayanmayan somut kural/rehber.',
+    },
+    adjustments: {
+      type: Type.OBJECT,
+      properties: {
+        lightweightHandicapBoost: {
+          type: Type.NUMBER,
+          description: 'Handikap koşularda hafif siklet (<=54.5 kg) avantajını güçlendirme katsayısı (0 ile 5 arası).',
+        },
+        classDropReboundBoost: {
+          type: Type.NUMBER,
+          description: 'Sert gruptan uygun gruba sınıf düşüşü yapan atları güçlendirme katsayısı (0 ile 5 arası).',
+        },
+        equipmentChangeBoost: {
+          type: Type.NUMBER,
+          description: 'Takı değişikliği (KG/SK/DB vb.) yapan safkanlara verilen ağırlık (0 ile 5 arası).',
+        },
+        hiddenCloseEffortBoost: {
+          type: Type.NUMBER,
+          description: 'Derece/fark olarak yakın bitirip tabelası zayıf görünen atlara verilen ağırlık (0 ile 5 arası).',
+        },
+        closerPaceCollapseBoost: {
+          type: Type.NUMBER,
+          description: 'Sert tempoda arkadan sprint atacak hücumcu/bekleme atlarına verilen ağırlık (0 ile 5 arası).',
+        },
+        sparseHistoryFloorBoost: {
+          type: Type.NUMBER,
+          description: 'Az koşulu veya gelişen genç (2-3 yaşlı) safkanların aşırı cezalandırılmasını engelleyen taban desteği (0 ile 5 arası).',
+        },
+      },
+      required: [
+        'lightweightHandicapBoost',
+        'classDropReboundBoost',
+        'equipmentChangeBoost',
+        'hiddenCloseEffortBoost',
+        'closerPaceCollapseBoost',
+        'sparseHistoryFloorBoost',
+      ],
+    },
+    confidence: {
+      type: Type.NUMBER,
+      description: 'Bu çıkarılan dersin gelecek yarışlara genellenebilirlik güven skoru (0.35 ile 0.98 arası).',
+    },
+  },
+  required: [
+    'surpriseSeverity',
+    'headline',
+    'whyMissed',
+    'winnerHiddenSignals',
+    'narrativeAnalysis',
+    'patternTag',
+    'ruleTitle',
+    'missedReasonSummary',
+    'futureGuidance',
+    'adjustments',
+    'confidence',
+  ],
+};
+
+function sanitizeAiLearningAdjustments(raw: unknown) {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const c = (v: unknown) => Number(clampNum(v, 0, 5, 0).toFixed(2));
+  return {
+    lightweightHandicapBoost: c(obj.lightweightHandicapBoost),
+    classDropReboundBoost: c(obj.classDropReboundBoost),
+    equipmentChangeBoost: c(obj.equipmentChangeBoost),
+    hiddenCloseEffortBoost: c(obj.hiddenCloseEffortBoost),
+    closerPaceCollapseBoost: c(obj.closerPaceCollapseBoost),
+    sparseHistoryFloorBoost: c(obj.sparseHistoryFloorBoost),
+  };
+}
+
+function recomputeServerAiAdjustments(rules: Array<Record<string, unknown>>) {
+  const keys = [
+    'lightweightHandicapBoost',
+    'classDropReboundBoost',
+    'equipmentChangeBoost',
+    'hiddenCloseEffortBoost',
+    'closerPaceCollapseBoost',
+    'sparseHistoryFloorBoost',
+  ] as const;
+  const out: Record<string, number> = {
+    lightweightHandicapBoost: 0,
+    classDropReboundBoost: 0,
+    equipmentChangeBoost: 0,
+    hiddenCloseEffortBoost: 0,
+    closerPaceCollapseBoost: 0,
+    sparseHistoryFloorBoost: 0,
+  };
+  const sorted = [...rules]
+    .sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0))
+    .slice(0, 24);
+  for (const key of keys) {
+    let wSum = 0;
+    let wTot = 0;
+    let peak = 0;
+    sorted.forEach((rule, idx) => {
+      const adj = (rule.adjustments || {}) as Record<string, unknown>;
+      const val = clampNum(adj[key], 0, 5, 0);
+      if (val <= 0) return;
+      const recency = Math.pow(0.88, idx);
+      const conf = clampNum(rule.confidence, 0.35, 1, 0.75);
+      const predRank = sanitizeNum(rule.predictedRank, 5);
+      const sevMult = predRank >= 6 ? 1.25 : predRank >= 4 ? 1.08 : 0.85;
+      const w = recency * conf * sevMult;
+      wSum += val * w;
+      wTot += w;
+      if (val > peak) peak = val;
+    });
+    if (wTot > 0) {
+      const supportBoost = Math.min(
+        0.65,
+        (sorted.filter((r) => clampNum((r.adjustments as Record<string, unknown>)?.[key], 0, 5, 0) >= 1.2).length - 1) * 0.18
+      );
+      out[key] = Number(clampNum(Math.min(peak, (wSum / wTot) * 0.85 + Math.max(0, supportBoost)), 0, 5, 0).toFixed(2));
+    }
+  }
+  return out;
+}
+
+function buildPostRaceAutopsyPrompt(payload: {
+  hippodromeName: string;
+  city: string;
+  raceDate: string;
+  raceNumber: number;
+  raceTime: string;
+  distance: string;
+  surfaceLabel: string;
+  raceType: string;
+  groupInfo: string;
+  paceScenario: string;
+  fieldAvgWeight: number;
+  fieldAvgHp: number;
+  winner: Record<string, unknown>;
+  deterministicFindings: string[];
+  runnersSnapshot: Array<Record<string, unknown>>;
+}): string {
+  const runnerLines = payload.runnersSnapshot
+    .map(
+      (r) =>
+        `- Resmi:${r.officialRank ? `${r.officialRank}.` : '-'} | #${r.startNumber} ${r.name} (${r.age}) | Kilo:${r.weight}(ef:${r.effectiveWeight}) | HP:${r.handicap} | Takı:${r.equipment || '-'} | Jokey:${r.jockey} | SON20:${r.son20} | KGS:${r.daysSinceLastRace}g | Son6:${r.lastSix || '-'} | Stil:${r.runningStyle} | Tahmin:${r.predictedRank}.(${r.predictedScore}p) | AGF:%${Number(r.agfPct || 0).toFixed(1)}(${r.agfRank || '-'}.) | Gny:${Number(r.ganyan || 0).toFixed(2)}${r.margin ? ` | Fark:${r.margin}` : ''}`
+    )
+    .join('\n');
+
+  const w = payload.winner;
+  return [
+    `Hipodrom: ${payload.hippodromeName} (${payload.city}) | Tarih: ${payload.raceDate}`,
+    `Koşu: ${payload.raceNumber}. Koşu · ${payload.raceTime} · ${payload.distance} ${payload.surfaceLabel} · ${payload.raceType} ${payload.groupInfo}`,
+    `Tempo: ${payload.paceScenario || 'Bilinmiyor'} | Grup Ort. Siklet: ${payload.fieldAvgWeight} kg | Grup Ort. HP: ${payload.fieldAvgHp}`,
+    '',
+    `KAZANAN SAFKAN: #${w.startNumber} ${w.name} (${w.age})`,
+    `- Bülten Tahmin Sırası: ${w.predictedRank}. Tahmin (${w.predictedScore}p) | Saf Güç Sıra: #${w.fundamentalRank || '-'} (${w.safGucScore || '-'}p)`,
+    `- Kilo: ${w.weight} kg (efektif ${w.effectiveWeight} kg) | HP: ${w.handicap} | Takı: ${w.equipment || '-'} | Jokey: ${w.jockey} | Antrenör: ${w.trainer || '-'}`,
+    `- Resmi Ganyan: ${Number(w.ganyan || 0).toFixed(2)} | AGF: %${Number(w.agfPct || 0).toFixed(1)} (${w.agfRank || '-'}. AGF) | İdman Sayısı: ${w.gallopCount || 0}`,
+    w.pastRacesSummary ? `- Geçmiş Koşular: ${w.pastRacesSummary}` : '',
+    '',
+    'Ön Kantitatif Tespitler:',
+    ...payload.deterministicFindings.map((f) => `- ${f}`),
+    '',
+    'Koşunun Resmi Sonuç & Model Karşılaştırma Tablosu:',
+    runnerLines,
+    '',
+    'GÖREVİN:',
+    '1) Kazanan safkanın neden bülten tahmininde alt sıralarda kaldığını (ör. Handikap hafif siklet telafisinin düşük HP puanıyla ezilmesi, takı değişikliği, gelişen genç safkan verisinin dar olması, ağır kilolu favorilerin kırılması, tempo senaryosu vb.) teknik ve saha gerçeğiyle açıkla.',
+    '2) Gelecek yarışlarda aynı tip sürprizleri YAKALAYABİLMEK için KESİNLİKLE AGF/Ganyan oranına dayanmayan somut bir öğrenme kuralı ve 0..5 arası ayar katsayıları (adjustments) üret. İlgili olmayan ayarları 0 bırak, gerçek kök nedene odaklanan 1-3 ayarı 1.5..4.5 bandında dengeli belirle.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function buildCalibrationSyncPrompt(
+  payload: CalibrationSyncRequestBody,
+  externalResearch?: { summaryText: string; sources: Array<{ title: string; url: string }> }
+): string {
   const factorLines = payload.factorStats
     .map(
       (f) =>
@@ -1316,6 +1537,15 @@ function buildCalibrationSyncPrompt(payload: CalibrationSyncRequestBody): string
     payload.deepContextLines && payload.deepContextLines.length > 0
       ? payload.deepContextLines.map((l) => `  - ${l}`).join('\n')
       : '  (Ek hipodrom/pist/ara sinyali yok)';
+
+  const externalBlock =
+    externalResearch && externalResearch.summaryText.trim()
+      ? [
+          ``,
+          `Dış Kaynak İstihbaratı (Canlı Web Araştırması — ${externalResearch.sources.length} doğrulanmış kaynak):`,
+          externalResearch.summaryText.trim(),
+        ].join('\n')
+      : '';
 
   return [
     `Son ${payload.daysAnalyzed} yarış günü (${payload.totalRacesAnalyzed} tamamlanmış koşu) Walk-Forward kalibrasyon verileri ve derin yarış istihbaratı aşağıdadır:`,
@@ -1337,15 +1567,18 @@ function buildCalibrationSyncPrompt(payload: CalibrationSyncRequestBody): string
     ``,
     `1. Aday Sapma Kök Nedenleri:\n${failureLines || '  (Sapma kaydı yok)'}`,
     ``,
-    `Hipodrom, Pist/Mesafe Karakteri, Ara Dönüşü & Bot Öğrenim Özeti:\n${deepLines}`,
+    `Hipodrom, Pist/Mesafe, Kulvar, Siklet & Bot Öğrenim İstatistikleri:\n${deepLines}`,
+    externalBlock,
     ``,
     `Bugünkü Aktif Bülten Özeti: ${payload.activeBulletinSummary || 'Standart program'}`,
     ``,
-    `Görev (Yapay Zeka Gücü + Usta Yarışçı / İnsani His Birleşimi):`,
-    `1) Tüm bu geçmiş veri, hipodrom/pist karakteri ve sapma nedenlerini GanyanBot uzmanlığı ve usta bir yarışçının sezgisiyle okuyup 6 çekirdek ağırlığı (sınırlar: agf 6-24, formClose 14-32, layoffTarget 8-22, speedGalop 12-30, handicapCity 12-30, synergy 8-22; toplam=100) ve 6 hassas kalibrasyon ayarını (agfCeilingPct 8-26, surpriseSensitivity 40-95, kosuGormeSensitivity 45-95, gallopSharpnessWeight 45-95, conditionFitSensitivity 45-95, chalkPenaltyStrength 35-90, softmaxTemperature 0.70-1.25) ince ayarla.`,
+    `Görev (Yapay Zeka Gücü + Dış Kaynak Doğrulaması + Usta Yarışçı Sezgisi):`,
+    `1) Tüm bu geçmiş veri, yerli/yabancı ayrımı, kulvar/kilo/idman istatistikleri, sapma nedenleri ve dış kaynak bulgularını GanyanBot uzmanlığı ile okuyup 6 çekirdek ağırlığı (sınırlar: agf 6-24, formClose 14-32, layoffTarget 8-22, speedGalop 12-30, handicapCity 12-30, synergy 8-22; toplam=100) ve 6 hassas kalibrasyon ayarını (agfCeilingPct 8-26, surpriseSensitivity 40-95, kosuGormeSensitivity 45-95, gallopSharpnessWeight 45-95, conditionFitSensitivity 45-95, chalkPenaltyStrength 35-90, softmaxTemperature 0.70-1.25) ince ayarla.`,
     `2) Yüksek AGF favorilerinin şiştiği, 1+ ay ara sonrası koşu görüp açılan/kendi jokeyinin idman yaptığı/HP-kilo verimi yüksek düşük AGF atların kazandığı sapmalara göre denge kur; ancak LogLoss kalibrasyonunu bozacak uç değerlere kaçma.`,
-    `3) 'humanIntuitionNotes' alanına sanki hipodrom tribününden bülteni okuyan tecrübeli bir handicapper gibi 3-4 net insani sezgi/taktik okuma yaz ve 'emphasisDirections' içinde yapılan ağırlık tercihlerini şeffafça açıkla.`,
-  ].join('\n');
+    `3) 'humanIntuitionNotes' alanına tecrübeli bir handicapper gibi 3-4 net saha sezgi maddesi, 'externalInsights' alanına ise yalnızca dış kaynaklardan doğrulanabilen 2-4 somut pist/hava/hipodrom bulgusu yaz (dış kaynak yoksa boş dizi bırak).`,
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
 }
 
 interface GeminiErrorInfo {
@@ -1421,6 +1654,20 @@ function classifyGeminiError(err: unknown): GeminiErrorInfo {
   };
 }
 
+function extractJsonText(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) {
+    return fenced[1].trim();
+  }
+  const firstObj = trimmed.indexOf('{');
+  const lastObj = trimmed.lastIndexOf('}');
+  if (firstObj >= 0 && lastObj > firstObj) {
+    return trimmed.slice(firstObj, lastObj + 1);
+  }
+  return trimmed;
+}
+
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1452,8 +1699,8 @@ async function generateGeminiWithResilience(params: {
       attempts: 3,
     },
     {
-      model: 'gemini-3.1-flash-lite',
-      thinkingLevel: ThinkingLevel.LOW,
+      model: 'gemini-3.5-flash-lite',
+      thinkingLevel: ThinkingLevel.MINIMAL,
       attempts: 2,
     },
   ];
@@ -1513,11 +1760,153 @@ async function generateGeminiWithResilience(params: {
   throw exhaustedErr;
 }
 
+async function researchExternalRacingInsightsWithSearch(
+  apiKey: string,
+  payload: CalibrationSyncRequestBody
+): Promise<{ summaryText: string; sources: Array<{ title: string; url: string }> }> {
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const bulletinHint = payload.activeBulletinSummary || 'TJK Türkiye ve yurt dışı at yarışı bülteni';
+  const searchPrompt = [
+    `Bugünkü bülten hipodromları: ${bulletinHint}.`,
+    `Son ${payload.daysAnalyzed} günde öne çıkan kalibrasyon bulguları: ${(payload.deepContextLines || []).slice(0, 5).join(' | ')}`,
+    ``,
+    `Güncel web kaynaklarını (TJK resmi bülten/pist/hava durumu, Racing Post, Equibase, yerel yarış istatistik analizleri) araştırarak şu başlıklarda doğrulanmış kısa özet çıkar:`,
+    `1) Aktif hipodromların pist zemini (kum/sentetik/çim), güncel hava durumu veya pist ağırlaşması / iç-dış kulvar eğilimi,`,
+    `2) Yabancı koşular dahil pist-kulvar-sprint istatistikleri veya dikkate değer saha faktörleri.`,
+    `Sadece gerçekten doğrulanabilen somut maddeleri 3-4 kısa Türkçe madde halinde özetle. Uydurma veri ekleme.`,
+  ].join('\n');
+
+  try {
+    const interactionPromise = ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      input: searchPrompt,
+      tools: [{ type: 'google_search' }],
+      store: false,
+      generation_config: {
+        thinking_level: 'low',
+      },
+    });
+
+    const timeoutPromise = new Promise<null>((resolve) => {
+      setTimeout(() => resolve(null), 12_000);
+    });
+
+    const interaction = await Promise.race([interactionPromise, timeoutPromise]);
+    if (!interaction) {
+      return { summaryText: '', sources: [] };
+    }
+
+    const summaryText = sanitizeShortText(interaction.output_text || '', 1200);
+    const seenUrls = new Set<string>();
+    const sources: Array<{ title: string; url: string }> = [];
+
+    for (const step of interaction.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url && /^https?:\/\//i.test(ann.url)) {
+                const cleanUrl = ann.url.trim();
+                if (!seenUrls.has(cleanUrl)) {
+                  seenUrls.add(cleanUrl);
+                  let fallbackTitle = cleanUrl;
+                  try {
+                    fallbackTitle = new URL(cleanUrl).hostname.replace(/^www\./i, '');
+                  } catch {
+                    fallbackTitle = cleanUrl.slice(0, 60);
+                  }
+                  sources.push({
+                    title: sanitizeShortText(ann.title || fallbackTitle, 90) || fallbackTitle,
+                    url: cleanUrl,
+                  });
+                  if (sources.length >= 6) break;
+                }
+              }
+            }
+          }
+          if (sources.length >= 6) break;
+        }
+      }
+      if (sources.length >= 6) break;
+    }
+
+    return { summaryText, sources };
+  } catch {
+    return { summaryText: '', sources: [] };
+  }
+}
+
+const serverDefaultGeminiKey = (process.env.GEMINI_API_KEY || '').trim();
+const serverTtsAi = serverDefaultGeminiKey
+  ? new GoogleGenAI({
+      apiKey: serverDefaultGeminiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+const customTtsClients = new Map<string, GoogleGenAI>();
+
+function getTtsAiClient(apiKey: string): GoogleGenAI {
+  if (serverTtsAi && apiKey === serverDefaultGeminiKey) {
+    return serverTtsAi;
+  }
+  let cached = customTtsClients.get(apiKey);
+  if (!cached) {
+    if (customTtsClients.size > 32) {
+      customTtsClients.clear();
+    }
+    cached = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    customTtsClients.set(apiKey, cached);
+  }
+  return cached;
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', apiSecurityMiddleware);
   app.use(express.json({ limit: '2mb' }));
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err && typeof err === 'object' && ('status' in err || 'type' in err)) {
+        const status = Number((err as { status?: number }).status || 400);
+        res.status(status >= 400 && status < 600 ? status : 400).json({
+          success: false,
+          error:
+            status === 413
+              ? 'Gönderilen yarış verisi boyutu sınırı aşıyor (maksimum 2 MB).'
+              : 'Geçersiz JSON istek gövdesi gönderildi.',
+        });
+        return;
+      }
+      next(err);
+    }
+  );
 
   app.get('/robots.txt', (_req, res) => {
     res.type('text/plain').send('User-agent: *\nDisallow: /api/\nDisallow: /api\n');
@@ -2072,6 +2461,172 @@ async function startServer() {
   });
 
   // --- Shared 365-Day 4-Hour Locked Altılı Templates Store ---
+  const sanitizeLockedTemplateRecord = (raw: unknown): Record<string, unknown> | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const lockKey = sanitizeSharedBotCacheKey(obj.lockKey);
+    const dateStr = typeof obj.dateStr === 'string' ? obj.dateStr.trim() : '';
+    const win = obj.window === 'second' ? 'second' : obj.window === 'first' ? 'first' : null;
+    if (!lockKey || !/^20\d{6}$/.test(dateStr) || !win) return null;
+    const rawTemplates = Array.isArray(obj.templates) ? obj.templates.slice(0, 4) : [];
+    if (rawTemplates.length === 0) return null;
+
+    const sanitizeHorsePick = (rawPk: unknown) => {
+      const pk = (rawPk && typeof rawPk === 'object' ? rawPk : {}) as Record<string, unknown>;
+      const scoreVal = Math.round(clampNum(pk.predictionScore ?? pk.score, 0, 200, 0));
+      const roleRaw = sanitizeShortText(pk.role, 24);
+      const role =
+        roleRaw === 'Tek' || roleRaw === 'Favori' || roleRaw === 'Rakip' || roleRaw === 'Sürpriz'
+          ? roleRaw
+          : 'Rakip';
+      return {
+        horseId: sanitizeShortText(pk.horseId, 64),
+        startNumber: sanitizeShortText(String(pk.startNumber ?? ''), 10),
+        name: sanitizeShortText(pk.name ?? pk.horseName, 60) || '-',
+        role,
+        predictionScore: scoreVal,
+        winProbPct:
+          typeof pk.winProbPct === 'number' && Number.isFinite(pk.winProbPct)
+            ? clampNum(pk.winProbPct, 0, 100, 0)
+            : undefined,
+        agfPct:
+          typeof pk.agfPct === 'number' && Number.isFinite(pk.agfPct)
+            ? clampNum(pk.agfPct, 0, 100, 0)
+            : undefined,
+      };
+    };
+
+    const sanitizeTemplates = rawTemplates
+      .map((tpl) => {
+        const t = (tpl && typeof tpl === 'object' ? tpl : {}) as Record<string, unknown>;
+        const id = t.id === 'ekonomik' || t.id === 'genis' || t.id === 'riskli' ? t.id : null;
+        const legs = Array.isArray(t.legs) ? t.legs.slice(0, 6) : [];
+        if (!id || legs.length !== 6) return null;
+        const cleanLegs = legs.map((lg, idx) => {
+          const l = (lg && typeof lg === 'object' ? lg : {}) as Record<string, unknown>;
+          const rawHorses = Array.isArray(l.horses)
+            ? l.horses
+            : Array.isArray(l.picks)
+              ? l.picks
+              : [];
+          const horses = rawHorses.slice(0, 14).map(sanitizeHorsePick);
+          const raceNumber = Math.max(1, Math.min(20, Math.round(sanitizeNum(l.raceNumber, idx + 1))));
+          const distStr = sanitizeShortText(
+            l.distance ?? (typeof l.distanceMeters === 'number' ? `${l.distanceMeters}m` : ''),
+            24
+          ) || '-';
+          return {
+            raceIndex: Math.max(0, Math.min(19, Math.round(sanitizeNum(l.raceIndex, idx)))),
+            raceNumber,
+            raceTime: sanitizeShortText(l.raceTime, 16) || '00:00',
+            distance: distStr,
+            surfaceLabel: sanitizeShortText(l.surfaceLabel, 32) || '-',
+            isBanko: Boolean(l.isBanko || horses.length === 1),
+            legNote: sanitizeShortText(l.legNote, 180),
+            guidanceTag: sanitizeShortText(l.guidanceTag, 40) || undefined,
+            coveragePct:
+              typeof l.coveragePct === 'number' && Number.isFinite(l.coveragePct)
+                ? clampNum(l.coveragePct, 0, 100, 0)
+                : undefined,
+            legDifficulty: sanitizeShortText(l.legDifficulty, 24) || undefined,
+            horses,
+          };
+        });
+        return {
+          id,
+          title: sanitizeShortText(t.title, 60) || id,
+          subtitle: sanitizeShortText(t.subtitle ?? t.description, 160),
+          styleTag: sanitizeShortText(t.styleTag, 40) || id,
+          combinationCount: Math.max(
+            1,
+            Math.min(50000, Math.round(sanitizeNum(t.combinationCount, 1)))
+          ),
+          estimatedHitPct:
+            typeof t.estimatedHitPct === 'number' && Number.isFinite(t.estimatedHitPct)
+              ? clampNum(t.estimatedHitPct, 0, 100, 0)
+              : undefined,
+          avgCoveragePct:
+            typeof t.avgCoveragePct === 'number' && Number.isFinite(t.avgCoveragePct)
+              ? clampNum(t.avgCoveragePct, 0, 100, 0)
+              : undefined,
+          bankoCount:
+            typeof t.bankoCount === 'number' && Number.isFinite(t.bankoCount)
+              ? Math.max(0, Math.min(6, Math.round(t.bankoCount)))
+              : cleanLegs.filter((lg) => lg.isBanko || lg.horses.length === 1).length,
+          summaryNote: sanitizeShortText(t.summaryNote ?? t.riskNote, 160),
+          legs: cleanLegs,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (sanitizeTemplates.length === 0) return null;
+
+    const scratchSwaps = Array.isArray(obj.scratchSwaps)
+      ? obj.scratchSwaps.slice(0, 40).map((sw) => {
+          const s = (sw && typeof sw === 'object' ? sw : {}) as Record<string, unknown>;
+          return {
+            templateId: sanitizeShortText(s.templateId, 20) || 'ekonomik',
+            raceNumber: Math.max(1, Math.min(20, Math.round(sanitizeNum(s.raceNumber, 1)))),
+            removedHorseId: sanitizeShortText(s.removedHorseId, 64),
+            removedStartNumber: sanitizeShortText(String(s.removedStartNumber ?? ''), 10),
+            removedHorseName: sanitizeShortText(s.removedHorseName, 60),
+            replacementHorseId: sanitizeShortText(s.replacementHorseId ?? s.addedHorseId, 64),
+            replacementStartNumber: sanitizeShortText(
+              String(s.replacementStartNumber ?? s.addedStartNumber ?? ''),
+              10
+            ),
+            replacementHorseName: sanitizeShortText(s.replacementHorseName ?? s.addedHorseName, 60),
+            swappedAtMs:
+              typeof s.swappedAtMs === 'number' && Number.isFinite(s.swappedAtMs) && s.swappedAtMs > 0
+                ? s.swappedAtMs
+                : Date.now(),
+          };
+        })
+      : [];
+
+    const lastScratchUpdatedAtMs =
+      typeof obj.lastScratchUpdatedAtMs === 'number' &&
+      Number.isFinite(obj.lastScratchUpdatedAtMs) &&
+      obj.lastScratchUpdatedAtMs > 0
+        ? obj.lastScratchUpdatedAtMs
+        : typeof obj.lastScratchUpdateAtMs === 'number' &&
+            Number.isFinite(obj.lastScratchUpdateAtMs) &&
+            obj.lastScratchUpdateAtMs > 0
+          ? obj.lastScratchUpdateAtMs
+          : undefined;
+
+    return {
+      lockKey,
+      dateStr,
+      hippoKey: sanitizeShortText(obj.hippoKey, 64),
+      hippodromeName: sanitizeShortText(obj.hippodromeName, 100),
+      window: win,
+      windowLabel: sanitizeShortText(obj.windowLabel, 80) || 'Altılı Ganyan',
+      firstRaceNumber: Math.max(
+        1,
+        Math.min(
+          20,
+          Math.round(
+            sanitizeNum(
+              obj.firstRaceNumber,
+              (sanitizeTemplates[0]?.legs?.[0]?.raceNumber as number | undefined) ?? 1
+            )
+          )
+        )
+      ),
+      firstRaceTime: sanitizeShortText(obj.firstRaceTime, 16) || '00:00',
+      firstRaceUtcMs: Math.round(sanitizeNum(obj.firstRaceUtcMs, 0)),
+      lockTriggerUtcMs: Math.round(sanitizeNum(obj.lockTriggerUtcMs, 0)),
+      lockedAtMs:
+        typeof obj.lockedAtMs === 'number' && Number.isFinite(obj.lockedAtMs) && obj.lockedAtMs > 0
+          ? obj.lockedAtMs
+          : Date.now(),
+      lastScratchUpdatedAtMs,
+      scratchSwaps,
+      templates: sanitizeTemplates,
+    };
+  };
+
   const sharedLockedTemplates = new Map<string, Record<string, unknown>>();
   try {
     const rawLockTpl = await fs.readFile(SHARED_LOCKED_TEMPLATES_PATH, 'utf8');
@@ -2079,14 +2634,11 @@ async function startServer() {
     if (parsedLockTpl && typeof parsedLockTpl === 'object') {
       const cutoffYmd = getServerRetentionCutoffYmd(HISTORY_RETENTION_DAYS);
       Object.entries(parsedLockTpl).forEach(([k, v]) => {
-        if (
-          /^[a-zA-Z0-9_-]{4,128}$/.test(k) &&
-          v &&
-          typeof v === 'object' &&
-          typeof (v as Record<string, unknown>).dateStr === 'string' &&
-          ((v as Record<string, unknown>).dateStr as string) >= cutoffYmd
-        ) {
-          sharedLockedTemplates.set(k, v as Record<string, unknown>);
+        if (/^[a-zA-Z0-9_-]{4,128}$/.test(k) && v && typeof v === 'object') {
+          const norm = sanitizeLockedTemplateRecord(v);
+          if (norm && typeof norm.dateStr === 'string' && norm.dateStr >= cutoffYmd) {
+            sharedLockedTemplates.set(k, norm);
+          }
         }
       });
     }
@@ -2113,102 +2665,70 @@ async function startServer() {
     }
   };
 
-  const sanitizeLockedTemplateRecord = (raw: unknown): Record<string, unknown> | null => {
-    if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as Record<string, unknown>;
-    const lockKey = sanitizeSharedBotCacheKey(obj.lockKey);
-    const dateStr = typeof obj.dateStr === 'string' ? obj.dateStr.trim() : '';
-    const win = obj.window === 'second' ? 'second' : obj.window === 'first' ? 'first' : null;
-    if (!lockKey || !/^20\d{6}$/.test(dateStr) || !win) return null;
-    const rawTemplates = Array.isArray(obj.templates) ? obj.templates.slice(0, 4) : [];
-    if (rawTemplates.length === 0) return null;
+  // --- Shared AI Post-Race Learning Memory Store ---
+  const aiLearningMemory: {
+    version: number;
+    updatedAtMs: number;
+    totalRacesAnalyzed: number;
+    activeAdjustments: Record<string, number>;
+    rules: Array<Record<string, unknown>>;
+    autopsies: Record<string, Record<string, unknown>>;
+  } = {
+    version: 1,
+    updatedAtMs: 0,
+    totalRacesAnalyzed: 0,
+    activeAdjustments: sanitizeAiLearningAdjustments({}),
+    rules: [],
+    autopsies: {},
+  };
 
-    const sanitizeHorsePick = (rawPk: unknown) => {
-      const pk = (rawPk && typeof rawPk === 'object' ? rawPk : {}) as Record<string, unknown>;
-      return {
-        horseId: sanitizeShortText(pk.horseId, 64),
-        startNumber: sanitizeShortText(String(pk.startNumber ?? ''), 10),
-        horseName: sanitizeShortText(pk.horseName, 60),
-        score: Math.round(clampNum(pk.score, 0, 200, 0)),
-        role: sanitizeShortText(pk.role, 24) || 'Aday',
-      };
-    };
+  try {
+    const rawLearn = await fs.readFile(SHARED_AI_LEARNING_PATH, 'utf8');
+    const parsedLearn = JSON.parse(rawLearn) as Record<string, unknown>;
+    if (parsedLearn && typeof parsedLearn === 'object') {
+      const rawAut =
+        parsedLearn.autopsies && typeof parsedLearn.autopsies === 'object'
+          ? (parsedLearn.autopsies as Record<string, Record<string, unknown>>)
+          : {};
+      Object.entries(rawAut).forEach(([k, v]) => {
+        if (v && typeof v === 'object' && v.raceKey) {
+          aiLearningMemory.autopsies[k] = v;
+        }
+      });
+      const rawRules = Array.isArray(parsedLearn.rules)
+        ? (parsedLearn.rules as Array<Record<string, unknown>>)
+        : [];
+      const rMap = new Map<string, Record<string, unknown>>();
+      rawRules.forEach((r) => {
+        if (r && typeof r.raceKey === 'string') rMap.set(r.raceKey, r);
+      });
+      Object.values(aiLearningMemory.autopsies).forEach((au) => {
+        const lr = au.learnedRule as Record<string, unknown> | undefined;
+        if (lr && typeof lr.raceKey === 'string') rMap.set(lr.raceKey, lr);
+      });
+      aiLearningMemory.rules = Array.from(rMap.values())
+        .sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0))
+        .slice(0, 60);
+      aiLearningMemory.activeAdjustments = recomputeServerAiAdjustments(aiLearningMemory.rules);
+      aiLearningMemory.totalRacesAnalyzed = Math.max(
+        aiLearningMemory.rules.length,
+        Object.keys(aiLearningMemory.autopsies).length
+      );
+      aiLearningMemory.updatedAtMs = Number(parsedLearn.updatedAtMs || Date.now());
+    }
+  } catch {
+    // No AI learning memory file yet
+  }
 
-    const sanitizeTemplates = rawTemplates
-      .map((tpl) => {
-        const t = (tpl && typeof tpl === 'object' ? tpl : {}) as Record<string, unknown>;
-        const id = t.id === 'ekonomik' || t.id === 'genis' || t.id === 'riskli' ? t.id : null;
-        const legs = Array.isArray(t.legs) ? t.legs.slice(0, 6) : [];
-        if (!id || legs.length !== 6) return null;
-        return {
-          id,
-          title: sanitizeShortText(t.title, 60) || id,
-          styleTag: sanitizeShortText(t.styleTag, 40) || id,
-          description: sanitizeShortText(t.description, 160),
-          riskNote: sanitizeShortText(t.riskNote, 120),
-          combinationCount: Math.max(1, Math.min(50000, Math.round(sanitizeNum(t.combinationCount, 1)))),
-          legs: legs.map((lg, idx) => {
-            const l = (lg && typeof lg === 'object' ? lg : {}) as Record<string, unknown>;
-            const picks = Array.isArray(l.picks) ? l.picks.slice(0, 14).map(sanitizeHorsePick) : [];
-            return {
-              raceNumber: Math.max(1, Math.min(20, Math.round(sanitizeNum(l.raceNumber, idx + 1)))),
-              raceTime: sanitizeShortText(l.raceTime, 16) || '00:00',
-              distanceMeters: Math.max(400, Math.min(5000, Math.round(sanitizeNum(l.distanceMeters, 1400)))),
-              surfaceLabel: sanitizeShortText(l.surfaceLabel, 32) || '-',
-              isBanko: Boolean(l.isBanko),
-              picks,
-            };
-          }),
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
-
-    if (sanitizeTemplates.length === 0) return null;
-
-    const scratchSwaps = Array.isArray(obj.scratchSwaps)
-      ? obj.scratchSwaps.slice(0, 40).map((sw) => {
-          const s = (sw && typeof sw === 'object' ? sw : {}) as Record<string, unknown>;
-          return {
-            templateId: sanitizeShortText(s.templateId, 20),
-            raceNumber: Math.max(1, Math.min(20, Math.round(sanitizeNum(s.raceNumber, 1)))),
-            removedHorseId: sanitizeShortText(s.removedHorseId, 64),
-            removedStartNumber: sanitizeShortText(String(s.removedStartNumber ?? ''), 10),
-            removedHorseName: sanitizeShortText(s.removedHorseName, 60),
-            addedHorseId: sanitizeShortText(s.addedHorseId, 64),
-            addedStartNumber: sanitizeShortText(String(s.addedStartNumber ?? ''), 10),
-            addedHorseName: sanitizeShortText(s.addedHorseName, 60),
-            swappedAtMs:
-              typeof s.swappedAtMs === 'number' && Number.isFinite(s.swappedAtMs) && s.swappedAtMs > 0
-                ? s.swappedAtMs
-                : Date.now(),
-          };
-        })
-      : [];
-
-    return {
-      lockKey,
-      dateStr,
-      hippoKey: sanitizeShortText(obj.hippoKey, 64),
-      hippodromeName: sanitizeShortText(obj.hippodromeName, 100),
-      window: win,
-      windowLabel: sanitizeShortText(obj.windowLabel, 80) || 'Altılı Ganyan',
-      firstRaceTime: sanitizeShortText(obj.firstRaceTime, 16),
-      firstRaceUtcMs: Math.round(sanitizeNum(obj.firstRaceUtcMs, 0)),
-      lockTriggerUtcMs: Math.round(sanitizeNum(obj.lockTriggerUtcMs, 0)),
-      lockedAtMs:
-        typeof obj.lockedAtMs === 'number' && Number.isFinite(obj.lockedAtMs) && obj.lockedAtMs > 0
-          ? obj.lockedAtMs
-          : Date.now(),
-      lockedAtLabel: sanitizeShortText(obj.lockedAtLabel, 32),
-      lastScratchUpdateAtMs:
-        typeof obj.lastScratchUpdateAtMs === 'number' &&
-        Number.isFinite(obj.lastScratchUpdateAtMs) &&
-        obj.lastScratchUpdateAtMs > 0
-          ? obj.lastScratchUpdateAtMs
-          : undefined,
-      scratchSwaps,
-      templates: sanitizeTemplates,
-    };
+  const persistAiLearningToDisk = async () => {
+    try {
+      await fs.writeFile(SHARED_AI_LEARNING_PATH, JSON.stringify(aiLearningMemory), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+    } catch {
+      // Non-fatal disk persistence warning
+    }
   };
 
   app.get('/api/locked-templates', (req, res) => {
@@ -2431,7 +2951,12 @@ async function startServer() {
     }
 
     const useRelay = ch !== 'weather';
-    const hedgeMs = ch === 'history' || ch === 'gallop' || ch === 'results-html' ? 750 : 1400;
+    const hedgeMs =
+      ch === 'history' || ch === 'gallop' || ch === 'results-html'
+        ? 450
+        : ch === 'program'
+          ? 650
+          : 950;
     const upstream = await fetchUpstreamWithFallback(target.url, useRelay, hedgeMs);
     if (!upstream.ok || !upstream.body) {
       // Never forward upstream 401/403 so browser client does not trip session-wide auth/circuit blockers
@@ -2447,6 +2972,12 @@ async function startServer() {
     else if (ch === 'sonuclar') ttlMs = 10 * 60 * 1000;
     else if (ch === 'results-html') ttlMs = 2 * 60 * 1000;
     else if (ch === 'weather') ttlMs = 60 * 1000;
+    else if (ch === 'program') {
+      const pStr = typeof req.query.p === 'string' ? req.query.p : '';
+      if (pStr.endsWith('yarislar.json')) ttlMs = 45 * 1000;
+      else if (pStr.includes('/agf/')) ttlMs = 20 * 1000;
+      else ttlMs = 30 * 1000;
+    }
 
     if (ttlMs > 0) {
       if (upstreamFeedCache.size > 1200) {
@@ -2462,6 +2993,69 @@ async function startServer() {
 
     res.setHeader('Content-Type', target.contentType);
     res.status(200).send(upstream.body);
+  });
+
+  app.get('/api/horse-history-bundle', async (req, res) => {
+    if (req.header('x-ganyanradar-client') !== '1') {
+      res.status(403).json({ error: 'Doğrudan kaynak erişimi kapalı.' });
+      return;
+    }
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    if (!/^\d{1,12}$/.test(id)) {
+      res.status(400).json({ error: 'Geçersiz at kimliği.' });
+      return;
+    }
+
+    const histUrl = `${UPSTREAM_HISTORY_BASE}${encodeURIComponent(id)}`;
+    const gallopUrl = `${UPSTREAM_GALLOP_BASE}${encodeURIComponent(id)}`;
+    const histCacheKey = `history:${histUrl}`;
+    const gallopCacheKey = `gallop:${gallopUrl}`;
+    const now = Date.now();
+
+    const cachedHist = upstreamFeedCache.get(histCacheKey);
+    const cachedGallop = upstreamFeedCache.get(gallopCacheKey);
+    const hasFreshHist = Boolean(cachedHist && cachedHist.expiresAt > now);
+    const hasFreshGallop = Boolean(cachedGallop && cachedGallop.expiresAt > now);
+
+    const [histRes, gallopRes] = await Promise.all([
+      hasFreshHist
+        ? Promise.resolve({ ok: true, status: 200, body: cachedHist!.body })
+        : fetchUpstreamWithFallback(histUrl, true, 450),
+      hasFreshGallop
+        ? Promise.resolve({ ok: true, status: 200, body: cachedGallop!.body })
+        : fetchUpstreamWithFallback(gallopUrl, true, 450),
+    ]);
+
+    const ttlMs = 15 * 60 * 1000;
+    const putCache = (key: string, body: string) => {
+      if (upstreamFeedCache.size > 1200) {
+        const firstKey = upstreamFeedCache.keys().next().value;
+        if (firstKey) upstreamFeedCache.delete(firstKey);
+      }
+      upstreamFeedCache.set(key, {
+        body,
+        contentType: 'text/html; charset=utf-8',
+        expiresAt: Date.now() + ttlMs,
+      });
+    };
+
+    if (!hasFreshHist && histRes.ok && histRes.body) {
+      putCache(histCacheKey, histRes.body);
+    }
+    if (!hasFreshGallop && gallopRes.ok && gallopRes.body) {
+      putCache(gallopCacheKey, gallopRes.body);
+    }
+
+    if (!histRes.ok && !gallopRes.ok) {
+      res.status(502).json({ ok: false, error: 'At geçmişi verisine ulaşılamadı.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      histHtml: histRes.ok ? histRes.body : null,
+      gallopHtml: gallopRes.ok ? gallopRes.body : null,
+    });
   });
 
   // TJK Live Mode JSON proxy endpoints (hips, race, agf, results)
@@ -2569,12 +3163,161 @@ async function startServer() {
     );
   });
 
-  const inFlightBotAnalyses = new Map<
+  const formaImageCache = new Map<
     string,
-    Promise<{ mode: 'altili' | 'race'; model: string; generatedAt: number; result: unknown }>
+    { buf: Buffer; contentType: string; expiresAt: number }
   >();
 
+  app.get('/api/tjk/forma', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 512) {
+      res.status(400).json({ error: 'Geçersiz forma adresi.' });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Geçersiz forma URL formatı.' });
+      return;
+    }
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      !/^(?:[a-z0-9-]+\.)*tjk\.org$/i.test(parsed.hostname)
+    ) {
+      res.status(403).json({ error: 'İzin verilmeyen forma kaynağı.' });
+      return;
+    }
+
+    const safeUrl = parsed.toString();
+    const now = Date.now();
+    const cached = formaImageCache.get(safeUrl);
+    if (cached && cached.expiresAt > now) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.status(200).send(cached.buf);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const upstream = await fetch(safeUrl, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/gif,*/*;q=0.8',
+          Referer: 'https://www.tjk.org/',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+      });
+      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!upstream.ok || !ct.startsWith('image/')) {
+        res.status(upstream.status === 404 ? 404 : 502).json({ error: 'Forma görseli alınamadı.' });
+        return;
+      }
+      const arr = await upstream.arrayBuffer();
+      if (arr.byteLength === 0 || arr.byteLength > 512 * 1024) {
+        res.status(502).json({ error: 'Geçersiz forma boyutu.' });
+        return;
+      }
+      const buf = Buffer.from(arr);
+      if (formaImageCache.size > 600) {
+        const firstKey = formaImageCache.keys().next().value;
+        if (firstKey) formaImageCache.delete(firstKey);
+      }
+      formaImageCache.set(safeUrl, {
+        buf,
+        contentType: ct.split(';')[0] || 'image/png',
+        expiresAt: now + 24 * 60 * 60 * 1000,
+      });
+      res.setHeader('Content-Type', ct.split(';')[0] || 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.status(200).send(buf);
+    } catch {
+      res.status(502).json({ error: 'Forma servisine ulaşılamadı.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  interface BotAsyncJobRecord {
+    id: string;
+    cacheKey: string;
+    status: 'pending' | 'completed' | 'failed';
+    mode: 'altili' | 'race';
+    createdAtMs: number;
+    updatedAtMs: number;
+    cached?: boolean;
+    locked?: boolean;
+    model?: string;
+    generatedAt?: number;
+    result?: unknown;
+    error?: string;
+    statusCode?: number;
+  }
+
+  const botJobs = new Map<string, BotAsyncJobRecord>();
+  const activeBotJobByCacheKey = new Map<string, string>();
+  const pruneExpiredBotJobs = () => {
+    const cutoff = Date.now() - 30 * 60 * 1000;
+    for (const [id, job] of botJobs.entries()) {
+      if (job.updatedAtMs < cutoff && job.status !== 'pending') {
+        botJobs.delete(id);
+      }
+    }
+  };
+
+  app.get('/api/ganyanbot/job/:jobId', (req, res) => {
+    const jobId = typeof req.params.jobId === 'string' ? req.params.jobId.trim() : '';
+    const job = jobId ? botJobs.get(jobId) : undefined;
+    if (!job) {
+      res.status(404).json({
+        success: false,
+        status: 'failed',
+        error: 'GanyanBot analiz işi bulunamadı veya zaman aşımına uğradı.',
+      });
+      return;
+    }
+
+    if (job.status === 'pending') {
+      res.json({
+        success: true,
+        jobId: job.id,
+        cacheKey: job.cacheKey,
+        status: 'pending',
+        mode: job.mode,
+      });
+      return;
+    }
+
+    if (job.status === 'failed') {
+      res.status(job.statusCode && job.statusCode >= 400 ? job.statusCode : 500).json({
+        success: false,
+        jobId: job.id,
+        cacheKey: job.cacheKey,
+        status: 'failed',
+        error: job.error || 'GanyanBot analizi tamamlanamadı.',
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      jobId: job.id,
+      cacheKey: job.cacheKey,
+      status: 'completed',
+      cached: Boolean(job.cached),
+      locked: Boolean(job.locked),
+      mode: job.mode,
+      model: job.model,
+      generatedAt: job.generatedAt,
+      result: job.result,
+    });
+  });
+
   app.post('/api/ganyanbot/analyze', async (req, res) => {
+    pruneExpiredBotJobs();
     const cacheKey = sanitizeSharedBotCacheKey(req.body?.cacheKey);
     const forceRefresh = Boolean(req.body?.forceRefresh) && isValidAdminSession(req);
     if (cacheKey && !forceRefresh) {
@@ -2582,6 +3325,7 @@ async function startServer() {
       if (cached && cached.result) {
         res.json({
           success: true,
+          status: 'completed',
           cached: true,
           locked: true,
           mode: cached.mode,
@@ -2591,23 +3335,17 @@ async function startServer() {
         });
         return;
       }
-      const pending = inFlightBotAnalyses.get(cacheKey);
-      if (pending) {
-        try {
-          const done = await pending;
-          res.json({
-            success: true,
-            cached: true,
-            locked: true,
-            mode: done.mode,
-            model: done.model,
-            generatedAt: done.generatedAt,
-            result: done.result,
-          });
-          return;
-        } catch {
-          // Fall through if the first request failed
-        }
+      const existingJobId = activeBotJobByCacheKey.get(cacheKey);
+      const existingJob = existingJobId ? botJobs.get(existingJobId) : undefined;
+      if (existingJob && existingJob.status === 'pending') {
+        res.status(202).json({
+          success: true,
+          status: 'pending',
+          jobId: existingJob.id,
+          cacheKey,
+          mode: existingJob.mode,
+        });
+        return;
       }
     }
 
@@ -2627,11 +3365,63 @@ async function startServer() {
       return;
     }
 
+    // Automatically inject top AI post-race self-learning lessons into GanyanBot context
+    if (aiLearningMemory.rules.length > 0) {
+      const targetRaceType = payload.races[0]?.raceType || '';
+      const isTargetHandicap = /handikap|hnd/i.test(targetRaceType);
+      const topLessons = [...aiLearningMemory.rules]
+        .sort((a, b) => {
+          const aScore =
+            (String(a.city || '').toLowerCase() === payload.hippodromeName.toLowerCase() ? 3 : 0) +
+            (isTargetHandicap && /handikap|hnd/i.test(String(a.raceType || '')) ? 2 : 0) +
+            (Number(a.predictedRank || 0) >= 5 ? 1 : 0);
+          const bScore =
+            (String(b.city || '').toLowerCase() === payload.hippodromeName.toLowerCase() ? 3 : 0) +
+            (isTargetHandicap && /handikap|hnd/i.test(String(b.raceType || '')) ? 2 : 0) +
+            (Number(b.predictedRank || 0) >= 5 ? 1 : 0);
+          return bScore - aScore || Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0);
+        })
+        .slice(0, 4)
+        .map((r) =>
+          sanitizeShortText(
+            `[AI Öz-Öğrenme Dersi · ${r.city} ${r.raceNumber}.K (#${r.winnerStartNumber} ${r.winnerName} ${r.predictedRank}.Tahmin->1.)] ${r.ruleTitle}: ${r.futureGuidance}`,
+            220
+          )
+        )
+        .filter(Boolean);
+
+      if (topLessons.length > 0) {
+        const mergedHist = [...(payload.historicalContext || [])];
+        for (const lesson of topLessons) {
+          if (!mergedHist.includes(lesson) && mergedHist.length < 18) {
+            mergedHist.push(lesson);
+          }
+        }
+        payload.historicalContext = mergedHist;
+      }
+    }
+
     const isAltili = payload.mode === 'altili';
+    const hippoKeyClean = sanitizeShortText(req.body?.hippoKey, 64);
+    const jobId = `bot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const nowMs = Date.now();
+    const jobRecord: BotAsyncJobRecord = {
+      id: jobId,
+      cacheKey,
+      status: 'pending',
+      mode: payload.mode,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    };
+    botJobs.set(jobId, jobRecord);
+    if (cacheKey && !forceRefresh) {
+      activeBotJobByCacheKey.set(cacheKey, jobId);
+    }
+
     const runTask = async () => {
       const systemInstruction =
         'Sen Türkiye Jokey Kulübü (TJK) yarışları konusunda Türkiye çapında otorite sayılan, veriye dayalı nicel analizini tecrübeli bir yarışçının yüksek sezgisi ve insani hissiyle birleştiren profesyonel bir at yarışı baş eksperi (GanyanBot) ve Altılı Ganyan kurgulayıcısısın. ' +
-        'Her atı incelerken özellikle KOŞU TAKVİMİNE (son 30-60 günlük yük, kaç günde bir koşup dinlendiği, başarılı olduğu KGS aralığı, 30/45+ gün ara dönüşünde koşu görmüşlük penceresi) ve BUGÜNKÜ RAKİPLERLE ARASINDAKİ FARKA (Saf Güç puanı ve sırası, sn/100m hız farkı, HP/kilo verimliliği, ortak koşulardaki H2H üstünlükleri) tam hakimiyet göster. ' +
+        'Her atı incelerken özellikle KOŞU TAKVİMİNE (son 30-60 günlük yük, kaç günde bir koşup dinlendiği, başarılı olduğu KGS aralığı, 30/45+ gün ara dönüşünde koşu görmüşlük penceresi; ayrıca 60+ gündür koşmayan atlarda geri çekilme/sakatlık/tedavi riski olduğundan geçmişte uzun ara sonrası dinçlik yarışı kazanma kanıtı yoksa geri planda tut) ve BUGÜNKÜ RAKİPLERLE ARASINDAKİ FARKA (Saf Güç puanı ve sırası, sn/100m hız farkı, HP/kilo verimliliği, ortak koşulardaki H2H üstünlükleri) tam hakimiyet göster. ' +
         'Yanıtlarını Türkçe, net, somut yarış gerekçeleriyle ve kesinlikle verilen forma numaralarına sadık kalarak üret. Hiçbir at numarasını veya adını uydurma; yalnızca sana verilen listedeki startNumber ve isimleri kullan.';
 
       const prompt = isAltili ? buildAltiliPrompt(payload) : buildSingleRacePrompt(payload);
@@ -2649,7 +3439,7 @@ async function startServer() {
         preferredThinkingLevel,
       });
 
-      const parsed = JSON.parse(generated.text);
+      const parsed = JSON.parse(extractJsonText(generated.text));
       const generatedAt = Date.now();
 
       if (cacheKey) {
@@ -2658,7 +3448,7 @@ async function startServer() {
             mode: payload.mode,
             cacheKey,
             dateStr: payload.dateStr,
-            hippoKey: sanitizeShortText(req.body?.hippoKey, 64),
+            hippoKey: hippoKeyClean,
             hippodromeName: payload.hippodromeName,
             generatedAt,
             usedModel: generated.model,
@@ -2683,38 +3473,44 @@ async function startServer() {
       };
     };
 
-    const activePromise = runTask();
-    if (cacheKey && !forceRefresh) {
-      inFlightBotAnalyses.set(cacheKey, activePromise);
-    }
+    void (async () => {
+      try {
+        const done = await runTask();
+        jobRecord.status = 'completed';
+        jobRecord.cached = false;
+        jobRecord.locked = Boolean(cacheKey);
+        jobRecord.model = done.model;
+        jobRecord.generatedAt = done.generatedAt;
+        jobRecord.result = done.result;
+        jobRecord.updatedAtMs = Date.now();
+      } catch (err: unknown) {
+        const statusCode =
+          typeof (err as { statusCode?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : classifyGeminiError(err).statusCode;
+        const message =
+          err instanceof Error && err.message && !err.message.trim().startsWith('{')
+            ? err.message
+            : classifyGeminiError(err).userMessage;
 
-    try {
-      const done = await activePromise;
-      res.json({
-        success: true,
-        cached: false,
-        locked: Boolean(cacheKey),
-        mode: done.mode,
-        model: done.model,
-        generatedAt: done.generatedAt,
-        result: done.result,
-      });
-    } catch (err: unknown) {
-      const statusCode =
-        typeof (err as { statusCode?: number })?.statusCode === 'number'
-          ? (err as { statusCode: number }).statusCode
-          : classifyGeminiError(err).statusCode;
-      const message =
-        err instanceof Error && err.message && !err.message.trim().startsWith('{')
-          ? err.message
-          : classifyGeminiError(err).userMessage;
-
-      res.status(statusCode).json({ error: message });
-    } finally {
-      if (cacheKey && inFlightBotAnalyses.get(cacheKey) === activePromise) {
-        inFlightBotAnalyses.delete(cacheKey);
+        jobRecord.status = 'failed';
+        jobRecord.statusCode = statusCode;
+        jobRecord.error = message;
+        jobRecord.updatedAtMs = Date.now();
+      } finally {
+        if (cacheKey && activeBotJobByCacheKey.get(cacheKey) === jobId) {
+          activeBotJobByCacheKey.delete(cacheKey);
+        }
       }
-    }
+    })();
+
+    res.status(202).json({
+      success: true,
+      status: 'pending',
+      jobId,
+      cacheKey,
+      mode: payload.mode,
+    });
   });
 
   app.post('/api/ganyanbot/calibrate-sync', async (req, res) => {
@@ -2735,25 +3531,28 @@ async function startServer() {
     }
 
     try {
+      const externalResearch = await researchExternalRacingInsightsWithSearch(apiKey, payload);
+
       const systemInstruction =
         'Sen TJK yarışları için niceliksel kalibrasyon mühendisi, GanyanBot baş analisti ve yılların saha tecrübesine sahip usta bir yarış yorumcususun. ' +
-        '20 günlük Walk-Forward istatistiklerini, hipodrom/pist karakterini, ara dönüşü ve jokey idman verilerini, kazanan DNA özelliklerini ve sapma kök nedenlerini hem matematiksel titizlik (LogLoss/ECE) hem de insani yarış hissiyle okuyarak ' +
+        '20 günlük Walk-Forward istatistiklerini, yerli/yabancı hipodrom ve kulvar/kilo karakterini, ara dönüşü ve jokey idman verilerini, dış kaynak saha bulgularını, kazanan DNA özelliklerini ve sapma kök nedenlerini hem matematiksel titizlik (LogLoss/ECE) hem de insani yarış hissiyle okuyarak ' +
         'koşu görmüş, dereceli, idmanlı ve uygun şartlı sürprizleri yakalayan dengeli parametreler ve net sezgisel notlar üret.';
 
       const generated = await generateGeminiWithResilience({
         apiKey,
-        prompt: buildCalibrationSyncPrompt(payload),
+        prompt: buildCalibrationSyncPrompt(payload, externalResearch),
         systemInstruction,
         responseSchema: CALIBRATION_SYNC_SCHEMA,
         preferredThinkingLevel: ThinkingLevel.HIGH,
       });
 
-      const parsed = JSON.parse(generated.text) as {
+      const parsed = JSON.parse(extractJsonText(generated.text)) as {
         coreWeights?: Record<string, number>;
         advancedKnobs?: Record<string, number>;
         strategySummary?: string;
         emphasisDirections?: string[];
         humanIntuitionNotes?: string[];
+        externalInsights?: string[];
         knobChangesSummary?: string;
         riskNote?: string;
       };
@@ -2786,6 +3585,7 @@ async function startServer() {
         success: true,
         model: generated.model,
         generatedAt: Date.now(),
+        externalSources: externalResearch.sources,
         result: {
           coreWeights,
           advancedKnobs,
@@ -2795,6 +3595,9 @@ async function startServer() {
             : [],
           humanIntuitionNotes: Array.isArray(parsed.humanIntuitionNotes)
             ? parsed.humanIntuitionNotes.slice(0, 5).map((x) => sanitizeShortText(x, 220)).filter(Boolean)
+            : [],
+          externalInsights: Array.isArray(parsed.externalInsights)
+            ? parsed.externalInsights.slice(0, 6).map((x) => sanitizeShortText(x, 220)).filter(Boolean)
             : [],
           knobChangesSummary: sanitizeShortText(parsed.knobChangesSummary, 320),
           riskNote: sanitizeShortText(parsed.riskNote, 240),
@@ -2813,6 +3616,494 @@ async function startServer() {
       res.status(statusCode).json({ error: message });
     }
   });
+
+  app.get('/api/ai-learning/state', (_req, res) => {
+    res.json({
+      success: true,
+      memory: aiLearningMemory,
+    });
+  });
+
+  app.post('/api/ai-learning/analyze-race', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : null) as Record<
+      string,
+      unknown
+    > | null;
+    if (!body || !body.winner || typeof body.winner !== 'object') {
+      res.status(400).json({ error: 'Geçersiz koşu analiz verisi gönderildi.' });
+      return;
+    }
+
+    const raceKey = sanitizeSharedBotCacheKey(body.raceKey);
+    if (!raceKey) {
+      res.status(400).json({ error: 'Geçerli koşu anahtarı bulunamadı.' });
+      return;
+    }
+
+    const userApiKey = sanitizeUserGeminiApiKey(req);
+    const apiKey = userApiKey || (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error:
+          'AI sonuç analizi için Gemini API anahtarı gerekli. GanyanBot bölümünden kendi ücretsiz API anahtarınızı bağlayabilirsiniz.',
+      });
+      return;
+    }
+
+    const winnerRaw = body.winner as Record<string, unknown>;
+    const cleanPayload = {
+      hippodromeName: sanitizeShortText(body.hippodromeName, 80) || 'Hipodrom',
+      city: sanitizeShortText(body.city, 48) || 'Şehir',
+      raceDate: sanitizeShortText(body.raceDate, 16) || '',
+      raceNumber: Math.max(1, Math.min(20, Math.round(sanitizeNum(body.raceNumber, 1)))),
+      raceTime: sanitizeShortText(body.raceTime, 16) || '',
+      distance: sanitizeShortText(body.distance, 24) || '',
+      distanceMeters: Math.max(800, Math.min(4000, Math.round(sanitizeNum(body.distanceMeters, 1400)))),
+      surface: sanitizeShortText(body.surface, 24) || '',
+      surfaceLabel: sanitizeShortText(body.surfaceLabel, 32) || '',
+      raceType: sanitizeShortText(body.raceType, 60) || '',
+      groupInfo: sanitizeShortText(body.groupInfo, 60) || '',
+      paceScenario: sanitizeShortText(body.paceScenario, 100) || '',
+      fieldAvgWeight: Number(clampNum(body.fieldAvgWeight, 45, 70, 56).toFixed(1)),
+      fieldAvgHp: Number(clampNum(body.fieldAvgHp, 0, 150, 0).toFixed(1)),
+      winner: {
+        startNumber: sanitizeShortText(String(winnerRaw.startNumber ?? ''), 8),
+        name: sanitizeShortText(winnerRaw.name, 60),
+        age: sanitizeShortText(winnerRaw.age, 24),
+        weight: Number(clampNum(winnerRaw.weight, 45, 70, 55).toFixed(1)),
+        effectiveWeight: Number(clampNum(winnerRaw.effectiveWeight, 44, 70, 55).toFixed(1)),
+        handicap: Math.round(clampNum(winnerRaw.handicap, 0, 150, 0)),
+        son20: Math.round(clampNum(winnerRaw.son20, 0, 100, 0)),
+        daysSinceLastRace: Math.round(clampNum(winnerRaw.daysSinceLastRace, 0, 999, 0)),
+        lastSix: sanitizeShortText(winnerRaw.lastSix, 24),
+        equipment: sanitizeShortText(winnerRaw.equipment, 32),
+        jockey: sanitizeShortText(winnerRaw.jockey, 48),
+        trainer: sanitizeShortText(winnerRaw.trainer, 48),
+        ganyan: Number(clampNum(winnerRaw.ganyan, 0, 999, 0).toFixed(2)),
+        agfPct: Number(clampNum(winnerRaw.agfPct, 0, 100, 0).toFixed(1)),
+        agfRank: Math.round(clampNum(winnerRaw.agfRank, 0, 30, 0)),
+        predictedRank: Math.round(clampNum(winnerRaw.predictedRank, 1, 30, 1)),
+        predictedScore: Math.round(clampNum(winnerRaw.predictedScore, 0, 100, 50)),
+        fundamentalRank: winnerRaw.fundamentalRank ? Math.round(sanitizeNum(winnerRaw.fundamentalRank, 0)) : null,
+        safGucScore: winnerRaw.safGucScore ? Math.round(sanitizeNum(winnerRaw.safGucScore, 0)) : null,
+        gallopCount: Math.round(clampNum(winnerRaw.gallopCount, 0, 50, 0)),
+        pastRacesSummary: sanitizeShortText(winnerRaw.pastRacesSummary, 320),
+      },
+      deterministicFindings: Array.isArray(body.deterministicFindings)
+        ? body.deterministicFindings.slice(0, 8).map((x) => sanitizeShortText(x, 220)).filter(Boolean)
+        : [],
+      runnersSnapshot: Array.isArray(body.runnersSnapshot)
+        ? body.runnersSnapshot.slice(0, 14).map((item) => {
+            const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+            return {
+              officialRank: r.officialRank ? Math.round(sanitizeNum(r.officialRank, 0)) : null,
+              startNumber: sanitizeShortText(String(r.startNumber ?? ''), 8),
+              name: sanitizeShortText(r.name, 50),
+              age: sanitizeShortText(r.age, 20),
+              weight: Number(clampNum(r.weight, 45, 70, 56).toFixed(1)),
+              effectiveWeight: Number(clampNum(r.effectiveWeight, 44, 70, 56).toFixed(1)),
+              handicap: Math.round(clampNum(r.handicap, 0, 150, 0)),
+              son20: Math.round(clampNum(r.son20, 0, 100, 0)),
+              daysSinceLastRace: Math.round(clampNum(r.daysSinceLastRace, 0, 999, 0)),
+              lastSix: sanitizeShortText(r.lastSix, 20),
+              equipment: sanitizeShortText(r.equipment, 24),
+              jockey: sanitizeShortText(r.jockey, 40),
+              ganyan: Number(clampNum(r.ganyan, 0, 999, 0).toFixed(2)),
+              agfPct: Number(clampNum(r.agfPct, 0, 100, 0).toFixed(1)),
+              agfRank: Math.round(clampNum(r.agfRank, 0, 30, 0)),
+              predictedRank: Math.round(clampNum(r.predictedRank, 0, 30, 0)),
+              predictedScore: Math.round(clampNum(r.predictedScore, 0, 100, 0)),
+              runningStyle: sanitizeShortText(r.runningStyle, 24) || 'Takipçi',
+              margin: sanitizeShortText(r.margin, 32),
+            };
+          })
+        : [],
+    };
+
+    try {
+      const systemInstruction =
+        'Sen TJK yarış sonuçlarını inceleyen dünya standartlarında bir veri bilimcisi ve kıdemli yarış baş eksperisin. ' +
+        'Bir koşunun ardından modelin kazananı neden alt sıralarda bıraktığını teknik, fiziksel (kilo-mesafe-HP dengesi, takı, yaş gelişimi, koşu temposu, gizli yakın farklar) ve saha gerçekleriyle teşhis ediyorsun. ' +
+        'Ürettiğin gelecek kuralları ve ağırlık önerileri KESİNLİKLE AGF veya Ganyan oranına dayanmamalı; yalnızca atın fiziksel ve koşu içi sinyallerine odaklanmalıdır.';
+
+      const generated = await generateGeminiWithResilience({
+        apiKey,
+        prompt: buildPostRaceAutopsyPrompt(cleanPayload),
+        systemInstruction,
+        responseSchema: POST_RACE_AUTOPSY_SCHEMA,
+        preferredThinkingLevel: ThinkingLevel.HIGH,
+      });
+
+      const parsed = JSON.parse(extractJsonText(generated.text)) as Record<string, unknown>;
+      const nowMs = Date.now();
+      const allowedPatterns = new Set([
+        'LIGHTWEIGHT_HANDICAP',
+        'CLASS_DROP_REBOUND',
+        'EQUIPMENT_SWITCH',
+        'HIDDEN_CLOSE_EFFORT',
+        'PACE_COLLAPSE_CLOSER',
+        'SPARSE_HISTORY_DEVELOPING',
+        'OTHER',
+      ]);
+      const rawPattern = sanitizeShortText(parsed.patternTag, 40);
+      const patternTag = allowedPatterns.has(rawPattern) ? rawPattern : 'OTHER';
+      const rawSev = sanitizeShortText(parsed.surpriseSeverity, 16);
+      const surpriseSeverity =
+        rawSev === 'LOW' || rawSev === 'MODERATE' || rawSev === 'MAJOR'
+          ? rawSev
+          : cleanPayload.winner.predictedRank >= 6
+            ? 'MAJOR'
+            : cleanPayload.winner.predictedRank >= 4
+              ? 'MODERATE'
+              : 'LOW';
+
+      const adjustments = sanitizeAiLearningAdjustments(parsed.adjustments);
+      const confidence = Number(clampNum(parsed.confidence, 0.35, 0.98, 0.78).toFixed(2));
+      const top1Runner = [...cleanPayload.runnersSnapshot].sort(
+        (a, b) => Number(a.predictedRank || 99) - Number(b.predictedRank || 99)
+      )[0];
+
+      const learnedRule = {
+        ruleId: `rule_${raceKey}`,
+        raceKey,
+        raceDate: cleanPayload.raceDate,
+        city: cleanPayload.city,
+        raceNumber: cleanPayload.raceNumber,
+        raceType: `${cleanPayload.raceType} ${cleanPayload.groupInfo}`.trim(),
+        surface: cleanPayload.surfaceLabel || cleanPayload.surface,
+        distanceMeters: cleanPayload.distanceMeters,
+        winnerName: cleanPayload.winner.name,
+        winnerStartNumber: cleanPayload.winner.startNumber,
+        winnerGanyan: cleanPayload.winner.ganyan,
+        winnerAgfPct: cleanPayload.winner.agfPct,
+        predictedRank: cleanPayload.winner.predictedRank,
+        predictedScore: cleanPayload.winner.predictedScore,
+        patternTag,
+        ruleTitle: sanitizeShortText(parsed.ruleTitle, 90) || 'Yarış İçi Sürpriz Dersi',
+        missedReasonSummary: sanitizeShortText(parsed.missedReasonSummary, 240) || '',
+        futureGuidance: sanitizeShortText(parsed.futureGuidance, 320) || '',
+        adjustments,
+        confidence,
+        createdAtMs: nowMs,
+      };
+
+      const autopsy = {
+        raceKey,
+        raceDate: cleanPayload.raceDate,
+        hippoKey: sanitizeShortText(body.hippoKey, 64) || cleanPayload.city.toLowerCase(),
+        city: cleanPayload.city,
+        hippodromeName: cleanPayload.hippodromeName,
+        raceNumber: cleanPayload.raceNumber,
+        raceLabel: `${cleanPayload.raceNumber}. Koşu · ${cleanPayload.raceTime} · ${cleanPayload.distance} ${cleanPayload.surfaceLabel}`,
+        winnerStartNumber: cleanPayload.winner.startNumber,
+        winnerName: cleanPayload.winner.name,
+        winnerWeight: cleanPayload.winner.weight,
+        winnerHandicap: cleanPayload.winner.handicap,
+        winnerGanyan: cleanPayload.winner.ganyan,
+        winnerAgfPct: cleanPayload.winner.agfPct,
+        predictedRank: cleanPayload.winner.predictedRank,
+        predictedScore: cleanPayload.winner.predictedScore,
+        top1PredictedName: top1Runner ? `#${top1Runner.startNumber} ${top1Runner.name}` : '-',
+        surpriseSeverity,
+        headline:
+          sanitizeShortText(parsed.headline, 180) ||
+          `#${cleanPayload.winner.startNumber} ${cleanPayload.winner.name} (${cleanPayload.winner.predictedRank}. Tahmin) koşuyu kazandı`,
+        whyMissed: Array.isArray(parsed.whyMissed)
+          ? parsed.whyMissed.slice(0, 6).map((x) => sanitizeShortText(x, 220)).filter(Boolean)
+          : [],
+        winnerHiddenSignals: Array.isArray(parsed.winnerHiddenSignals)
+          ? parsed.winnerHiddenSignals.slice(0, 6).map((x) => sanitizeShortText(x, 200)).filter(Boolean)
+          : [],
+        narrativeAnalysis: sanitizeShortText(parsed.narrativeAnalysis, 650) || '',
+        learnedRule,
+        model: generated.model,
+        analyzedAtMs: nowMs,
+      };
+
+      aiLearningMemory.autopsies[raceKey] = autopsy;
+      const otherRules = aiLearningMemory.rules.filter((r) => r.raceKey !== raceKey);
+      aiLearningMemory.rules = [learnedRule, ...otherRules].slice(0, 60);
+      aiLearningMemory.activeAdjustments = recomputeServerAiAdjustments(aiLearningMemory.rules);
+      aiLearningMemory.totalRacesAnalyzed = Math.max(
+        aiLearningMemory.rules.length,
+        Object.keys(aiLearningMemory.autopsies).length
+      );
+      aiLearningMemory.updatedAtMs = nowMs;
+
+      await persistAiLearningToDisk();
+
+      res.json({
+        success: true,
+        model: generated.model,
+        autopsy,
+        memory: aiLearningMemory,
+      });
+    } catch (err: unknown) {
+      const statusCode =
+        typeof (err as { statusCode?: number })?.statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : classifyGeminiError(err).statusCode;
+      const message =
+        err instanceof Error && err.message && !err.message.trim().startsWith('{')
+          ? err.message
+          : classifyGeminiError(err).userMessage;
+
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/race/ai-commentary', async (req, res) => {
+    const ipKey = `race_ai_comm_${getClientIpKey(req)}`;
+    if (!checkRateLimit(ipKey, 24, 60_000)) {
+      res.status(429).json({ error: 'Çok sık yapay zeka spiker isteği gönderildi. Kısa süre bekleyin.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : null) as Record<
+      string,
+      unknown
+    > | null;
+    if (!body || !Array.isArray(body.runners) || body.runners.length === 0) {
+      res.status(400).json({ error: 'Geçersiz koşu spiker verisi gönderildi.' });
+      return;
+    }
+
+    const userApiKey = sanitizeUserGeminiApiKey(req);
+    const apiKey = userApiKey || (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'Yapay zeka spikeri için Gemini API anahtarı yapılandırılmamış.',
+      });
+      return;
+    }
+
+    const runners = body.runners.slice(0, 16).map((item, idx) => {
+      const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      return {
+        number: Math.max(1, Math.min(30, Math.round(sanitizeNum(r.number, idx + 1)))),
+        name: sanitizeShortText(r.name, 48) || `Safkan ${idx + 1}`,
+        jockey: sanitizeShortText(r.jockey, 48) || 'Usta Jokey',
+        style: sanitizeShortText(r.style, 24) || 'balanced',
+        role: sanitizeShortText(r.role, 24) || 'PLASE',
+        isPlayer: Boolean(r.isPlayer),
+      };
+    });
+
+    const raceName = sanitizeShortText(body.raceName, 80) || 'Günün Koşusu';
+    const hippodromeName = sanitizeShortText(body.hippodromeName, 64) || 'Hipodrom';
+    const surfaceLabel = sanitizeShortText(body.surfaceLabel, 24) || 'Kum';
+    const distanceMeters = Math.max(800, Math.min(3600, Math.round(sanitizeNum(body.distanceMeters, 1400))));
+    const weatherLabel = sanitizeShortText(body.weatherLabel, 32) || 'Açık';
+    const playerRunner = runners.find((r) => r.isPlayer) ?? runners[0];
+
+    const commentarySchema = {
+      type: Type.OBJECT,
+      properties: {
+        start: { type: Type.STRING },
+        backstretch: { type: Type.STRING },
+        finalTurn: { type: Type.STRING },
+        stretchDuel: { type: Type.STRING },
+        final200m: { type: Type.STRING },
+        darkHorseCall: { type: Type.STRING },
+        victoryCalls: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+      },
+      required: [
+        'start',
+        'backstretch',
+        'finalTurn',
+        'stretchDuel',
+        'final200m',
+        'darkHorseCall',
+        'victoryCalls',
+      ],
+    };
+
+    const runnerSummary = runners
+      .map(
+        (r) =>
+          `#${r.number} ${r.name} (Jokey: ${r.jockey}, Stil: ${r.style}, Rol: ${r.role}${r.isPlayer ? ' — OYUNCUNUN ATI' : ''})`
+      )
+      .join('\n');
+
+    const prompt = [
+      `Koşu: ${raceName} | Hipodrom: ${hippodromeName} | Mesafe: ${distanceMeters}m | Pist: ${surfaceLabel} | Hava: ${weatherLabel}`,
+      `Oyuncunun Safkanı: #${playerRunner.number} ${playerRunner.name} (Jokey: ${playerRunner.jockey})`,
+      `Katılımcılar:\n${runnerSummary}`,
+      ``,
+      `Görev: Gerçek bir Türk TJK yarış spikeri heyecanı ve akıcılığıyla bu koşuya özel kısa, vurucu ve sesli okunmaya uygun Türkçe spiker cümleleri yaz.`,
+      `Önemli kurallar:`,
+      `- Her bölüm 1-2 kısa, nefes nefese ve akıcı cümle olsun (en fazla 150 karakter).`,
+      `- Atların gerçek isimleriyle birlikte mutlaka jokey isimlerini de söyle (ör: "${playerRunner.name}, jokeyi ${playerRunner.jockey} ile...").`,
+      `- start: Kapı açılışı ve ilk liderlik mücadelesi.`,
+      `- backstretch: Karşı düzlükte tempo, ön grup ve jokey taktiği.`,
+      `- finalTurn: Son viraja girerken viraj dengesi ve dıştan/içten sokulan isimler.`,
+      `- stretchDuel: Düzlüğe çıkınca kamçıların konuştuğu omuz omuza düello.`,
+      `- final200m: Son 200 metrede fotofiniş öncesi doruk heyecanı.`,
+      `- darkHorseCall: Oyuncunun atı (#${playerRunner.number} ${playerRunner.name} / ${playerRunner.jockey}) veya sürpriz safkanın kritik atağı.`,
+      `- victoryCalls: 3 adet genel zafer/fotofiniş anonsu şablonu (içinde kazananı temsilen "${playerRunner.name}" ve rakibi ile jokeylerinin adını geçiren heyecanlı seçenekler ve son cümle alternatifleri).`,
+    ].join('\n');
+
+    try {
+      const generated = await generateGeminiWithResilience({
+        apiKey,
+        prompt,
+        systemInstruction:
+          'Sen Türkiye’nin en deneyimli hipodrom canlı yarış spikerisin. Gerçekçi, ritmik, at ve jokey isimlerini net vurgulayan, sesli yayına uygun akıcı Türkçe spiker metinleri üretirsin. Sadece geçerli JSON döndür.',
+        responseSchema: commentarySchema,
+        preferredThinkingLevel: ThinkingLevel.LOW,
+      });
+
+      const parsed = JSON.parse(extractJsonText(generated.text)) as {
+        start?: string;
+        backstretch?: string;
+        finalTurn?: string;
+        stretchDuel?: string;
+        final200m?: string;
+        darkHorseCall?: string;
+        victoryCalls?: string[];
+      };
+
+      res.json({
+        success: true,
+        model: generated.model,
+        script: {
+          start: sanitizeShortText(parsed.start, 220),
+          backstretch: sanitizeShortText(parsed.backstretch, 220),
+          finalTurn: sanitizeShortText(parsed.finalTurn, 220),
+          stretchDuel: sanitizeShortText(parsed.stretchDuel, 220),
+          final200m: sanitizeShortText(parsed.final200m, 220),
+          darkHorseCall: sanitizeShortText(parsed.darkHorseCall, 220),
+          victoryCalls: Array.isArray(parsed.victoryCalls)
+            ? parsed.victoryCalls.slice(0, 4).map((x) => sanitizeShortText(x, 220)).filter(Boolean)
+            : [],
+        },
+      });
+    } catch (err: unknown) {
+      const statusCode =
+        typeof (err as { statusCode?: number })?.statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : classifyGeminiError(err).statusCode;
+      const message =
+        err instanceof Error && err.message && !err.message.trim().startsWith('{')
+          ? err.message
+          : classifyGeminiError(err).userMessage;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/race/ai-tts', async (req, res) => {
+    const ipKey = `race_ai_tts_${getClientIpKey(req)}`;
+    if (!checkRateLimit(ipKey, 36, 60_000)) {
+      res.status(429).json({ error: 'Çok sık spiker seslendirme isteği gönderildi.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : null) as Record<
+      string,
+      unknown
+    > | null;
+    const rawText = sanitizeShortText(body?.text, 340);
+    if (!rawText || rawText.length < 3) {
+      res.status(400).json({ error: 'Seslendirilecek spiker metni boş olamaz.' });
+      return;
+    }
+
+    const userApiKey = sanitizeUserGeminiApiKey(req);
+    const apiKey = userApiKey || (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'Spiker seslendirmesi için Gemini API anahtarı yapılandırılmamış.',
+      });
+      return;
+    }
+
+    const emotion = sanitizeShortText(body?.emotion, 32) || 'charged';
+    const voiceStyle =
+      emotion === 'neck_and_neck_frenzy' || emotion === 'victory_photo'
+        ? 'Breathless, thrilled Turkish horse racing TV announcer calling a photo-finish duel with rising pitch and urgency'
+        : emotion === 'victory_dominant' || emotion === 'victory_record'
+          ? 'Triumphant, passionate Turkish sports announcer celebrating a decisive finish line victory'
+          : emotion === 'charged'
+            ? 'Excited, urgent Turkish horse racing announcer building momentum down the homestretch'
+            : 'Crisp, energetic Turkish live horse racing broadcaster with clear horse and jockey articulation';
+
+    try {
+      const ttsClient = getTtsAiClient(apiKey);
+      let lastErr: unknown = null;
+      let audioData: string | undefined;
+      let mimeType = 'audio/wav';
+
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const response = await ttsClient.models.generateContent({
+            model: 'gemini-3.8-flash-lite-tts',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: rawText,
+                    speechMetadata: {
+                      style: voiceStyle,
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: 'Charon' },
+                },
+              },
+            },
+          });
+
+          const inlinePart = response.candidates?.[0]?.content?.parts?.find(
+            (p) => Boolean(p?.inlineData?.data)
+          )?.inlineData;
+          if (inlinePart?.data) {
+            audioData = inlinePart.data;
+            mimeType = inlinePart.mimeType || 'audio/wav';
+            break;
+          }
+          lastErr = new Error('Spiker ses verisi boş döndü.');
+        } catch (err) {
+          lastErr = err;
+          const classified = classifyGeminiError(err);
+          if (!classified.transient || attempt >= 2) {
+            throw err;
+          }
+          await sleepMs(450);
+        }
+      }
+
+      if (!audioData) {
+        throw lastErr || new Error('Spiker seslendirmesi üretilemedi.');
+      }
+
+      res.json({
+        success: true,
+        mimeType,
+        audioBase64: audioData,
+      });
+    } catch (err: unknown) {
+      const statusCode =
+        typeof (err as { statusCode?: number })?.statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : classifyGeminiError(err).statusCode;
+      const message =
+        err instanceof Error && err.message && !err.message.trim().startsWith('{')
+          ? err.message
+          : classifyGeminiError(err).userMessage;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');

@@ -40,7 +40,10 @@ import {
 import {
   getSamePoolAgfDrift,
   getSamePoolLogitDrift,
+  loadAllCachedHorseHistories,
+  loadCachedHorseHistory,
   recordMarketSnapshot,
+  saveCachedHorseHistory,
 } from './localDb';
 import {
   discoverTjkLinks,
@@ -58,9 +61,40 @@ export const TJK_SONUCLAR_BASE = 'feed://sonuclar';
 export const TJK_RESULTS_HTML_BASE = 'feed://results-html';
 
 const horseHistoryCache = new Map<string, HorseHistoryData>();
+const historyEnrichedSet = new Set<string>();
 const inFlightHistory = new Map<string, Promise<HorseHistoryData>>();
+const inFlightRawHistory = new Map<string, Promise<HorseHistoryData>>();
 const dayYarislarCache = new Map<string, Promise<any[]>>();
 const dayHippoResultsCache = new Map<string, Promise<Map<string, any>>>();
+
+let warmHistoryPromise: Promise<void> | null = null;
+export function warmHorseHistoryCacheFromDb(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (warmHistoryPromise) return warmHistoryPromise;
+  warmHistoryPromise = loadAllCachedHorseHistories(400)
+    .then((entries) => {
+      entries.forEach((entry) => {
+        if (!entry?.horseId) return;
+        const existing = horseHistoryCache.get(entry.horseId);
+        if (!existing || (entry.fetchedAt || 0) > (existing.fetchedAt || 0)) {
+          horseHistoryCache.set(entry.horseId, entry);
+          if (
+            entry.pastRaces.some(
+              (pr) => pr.margin !== undefined || pr.fieldAvgHp !== undefined || pr.raceSon800 !== undefined
+            )
+          ) {
+            historyEnrichedSet.add(entry.horseId);
+          }
+        }
+      });
+    })
+    .catch(() => {});
+  return warmHistoryPromise;
+}
+
+if (typeof window !== 'undefined') {
+  void warmHorseHistoryCacheFromDb();
+}
 
 export const getDateString = (offset = 0): string => {
   try {
@@ -126,11 +160,33 @@ export function parseNumber(val: any): number {
 }
 
 function parseCoatColor(ageStr: string): Horse['coatColor'] {
-  const s = (ageStr || '').toLowerCase();
-  if (s.includes(' y ')) return 'yağız';
-  if (s.includes(' k ')) return 'kır';
-  if (s.includes(' a ')) return 'al';
-  if (s.includes(' yd ')) return 'yağız-doru';
+  const s = (ageStr || '').toLocaleLowerCase('tr-TR').trim();
+  if (!s) return 'doru';
+  if (s.includes('yağız doru') || s.includes('yagiz doru') || s.includes('koyu doru') || /\byd\b/.test(s) || /\d+\s*y\s*yd/.test(s)) {
+    return 'yağız-doru';
+  }
+  if (s.includes('yağız') || s.includes('yagiz') || /\by\b/.test(s) || /\d+\s*y\s*y[dea]?$/.test(s) || s.includes(' y ')) {
+    return 'yağız';
+  }
+  if (
+    s.includes('kır') ||
+    s.includes('kir') ||
+    s.includes('boz') ||
+    /\bk\b/.test(s) ||
+    /\d+\s*y\s*k[dea]?$/.test(s) ||
+    s.includes(' k ')
+  ) {
+    return 'kır';
+  }
+  if (
+    /\bal\b/.test(s) ||
+    s.includes('kula') ||
+    /\ba\b/.test(s) ||
+    /\d+\s*y\s*a[dea]?$/.test(s) ||
+    s.includes(' a ')
+  ) {
+    return 'al';
+  }
   return 'doru';
 }
 
@@ -261,13 +317,14 @@ export async function fetchTextFromTJK(
 ): Promise<string | null> {
   const providerId = inferProviderIdForUrl(targetUrl);
   const reqTarget = buildClientOrTestFeedRequest(targetUrl);
+  const isBrowser = typeof window !== 'undefined';
   const outcome = await politeFetchText(reqTarget.url, {
     providerId,
     hostKey: inferHostKeyForProvider(providerId),
     timeoutMs: overrides?.timeoutMs ?? 15000,
     max5xxRetries: overrides?.max5xxRetries ?? 1,
-    minIntervalMs: overrides?.minIntervalMs ?? 20,
-    maxConcurrency: overrides?.maxConcurrency ?? 8,
+    minIntervalMs: overrides?.minIntervalMs ?? (isBrowser ? 0 : 20),
+    maxConcurrency: overrides?.maxConcurrency ?? (isBrowser ? 10 : 8),
     headers: reqTarget.headers,
   });
   return outcome.ok ? outcome.text : null;
@@ -790,38 +847,72 @@ async function enrichPastRacesWithRaceDetails(
   });
 }
 
-export const fetchHorseHistoryDetail = async (horseId: string): Promise<HorseHistoryData> => {
-  if (!horseId || horseId === '0' || !/^\d+$/.test(horseId)) {
-    return { horseId, pastRaces: [], surfaceStats: [], gallops: [], fetchedAt: Date.now() };
-  }
-  if (horseHistoryCache.has(horseId)) {
-    return horseHistoryCache.get(horseId)!;
-  }
-  if (inFlightHistory.has(horseId)) {
-    return inFlightHistory.get(horseId)!;
-  }
-
-  const promise = (async (): Promise<HorseHistoryData> => {
+async function fetchHorseHistoryRawHtml(
+  horseId: string
+): Promise<{ histHtml: string | null; gallopHtml: string | null }> {
+  if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
     try {
-      const [histHtml, gallopHtml] = await Promise.all([
-        fetchTextFromTJK(`${TJK_HISTORY_HTML}${encodeURIComponent(horseId)}`),
-        fetchTextFromTJK(`${TJK_GALLOP_HTML}${encodeURIComponent(horseId)}`).catch(() => null),
-      ]);
+      const resp = await fetch(`/api/horse-history-bundle?id=${encodeURIComponent(horseId)}`, {
+        signal: controller.signal,
+        headers: { 'X-GanyanRadar-Client': '1' },
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          ok?: boolean;
+          histHtml?: string | null;
+          gallopHtml?: string | null;
+        };
+        if (json?.ok && (json.histHtml !== null || json.gallopHtml !== null)) {
+          return {
+            histHtml: typeof json.histHtml === 'string' ? json.histHtml : null,
+            gallopHtml: typeof json.gallopHtml === 'string' ? json.gallopHtml : null,
+          };
+        }
+      }
+    } catch {
+      // Fall back to separate feed requests below
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
-      const { pastRaces: rawPastRaces, surfaceStats } = histHtml
+  const [histHtml, gallopHtml] = await Promise.all([
+    fetchTextFromTJK(`${TJK_HISTORY_HTML}${encodeURIComponent(horseId)}`),
+    fetchTextFromTJK(`${TJK_GALLOP_HTML}${encodeURIComponent(horseId)}`).catch(() => null),
+  ]);
+  return { histHtml, gallopHtml };
+}
+
+function isHistoryDataEnriched(detail: HorseHistoryData): boolean {
+  if (historyEnrichedSet.has(detail.horseId)) return true;
+  if (
+    detail.pastRaces.some(
+      (pr) => pr.margin !== undefined || pr.fieldAvgHp !== undefined || pr.raceSon800 !== undefined
+    )
+  ) {
+    historyEnrichedSet.add(detail.horseId);
+    return true;
+  }
+  return false;
+}
+
+async function fetchRawHorseHistoryParsed(horseId: string): Promise<HorseHistoryData> {
+  if (inFlightRawHistory.has(horseId)) {
+    return inFlightRawHistory.get(horseId)!;
+  }
+
+  const p = (async (): Promise<HorseHistoryData> => {
+    try {
+      const { histHtml, gallopHtml } = await fetchHorseHistoryRawHtml(horseId);
+      const { pastRaces, surfaceStats } = histHtml
         ? parseAtKosuBilgileriHTML(histHtml)
         : { pastRaces: [], surfaceStats: [] };
       const gallops = gallopHtml ? parseIdmanIstatistikleriHTML(gallopHtml) : [];
-
-      const pastRaces =
-        rawPastRaces.length > 0
-          ? await Promise.race<PastRace[]>([
-              enrichPastRacesWithRaceDetails(horseId, rawPastRaces).catch(() => rawPastRaces),
-              new Promise<PastRace[]>((resolve) => setTimeout(() => resolve(rawPastRaces), 5000)),
-            ])
-          : rawPastRaces;
-
-      const rawHash = fnv1aHash(`${histHtml?.length || 0}_${gallopHtml?.length || 0}_${pastRaces.length}`);
+      const rawHash = fnv1aHash(
+        `${histHtml?.length || 0}_${gallopHtml?.length || 0}_${pastRaces.length}`
+      );
       const parsed: HorseHistoryData = {
         horseId,
         pastRaces,
@@ -832,17 +923,103 @@ export const fetchHorseHistoryDetail = async (horseId: string): Promise<HorseHis
       };
       if (histHtml !== null || pastRaces.length > 0 || gallops.length > 0) {
         horseHistoryCache.set(horseId, parsed);
+        void saveCachedHorseHistory(parsed);
       }
       return parsed;
     } catch {
       return { horseId, pastRaces: [], surfaceStats: [], gallops: [], fetchedAt: Date.now() };
     } finally {
-      inFlightHistory.delete(horseId);
+      inFlightRawHistory.delete(horseId);
     }
   })();
 
-  inFlightHistory.set(horseId, promise);
-  return promise;
+  inFlightRawHistory.set(horseId, p);
+  return p;
+}
+
+async function enrichParsedHorseHistory(
+  horseId: string,
+  base: HorseHistoryData
+): Promise<HorseHistoryData> {
+  if (base.pastRaces.length === 0) {
+    historyEnrichedSet.add(horseId);
+    return base;
+  }
+  if (inFlightHistory.has(horseId)) {
+    return inFlightHistory.get(horseId)!;
+  }
+  const p = (async (): Promise<HorseHistoryData> => {
+    try {
+      const enrichedRaces = await Promise.race<PastRace[]>([
+        enrichPastRacesWithRaceDetails(horseId, base.pastRaces).catch(() => base.pastRaces),
+        new Promise<PastRace[]>((resolve) => setTimeout(() => resolve(base.pastRaces), 2200)),
+      ]);
+      const enriched: HorseHistoryData = {
+        ...base,
+        pastRaces: enrichedRaces,
+        fetchedAt: base.fetchedAt || Date.now(),
+      };
+      horseHistoryCache.set(horseId, enriched);
+      historyEnrichedSet.add(horseId);
+      void saveCachedHorseHistory(enriched);
+      return enriched;
+    } finally {
+      inFlightHistory.delete(horseId);
+    }
+  })();
+  inFlightHistory.set(horseId, p);
+  return p;
+}
+
+export const fetchHorseHistoryDetail = async (
+  horseId: string,
+  opts?: { progressive?: boolean; onEnriched?: (detail: HorseHistoryData) => void }
+): Promise<HorseHistoryData> => {
+  if (!horseId || horseId === '0' || !/^\d+$/.test(horseId)) {
+    return { horseId, pastRaces: [], surfaceStats: [], gallops: [], fetchedAt: Date.now() };
+  }
+
+  let cached = horseHistoryCache.get(horseId) || null;
+  if (!cached && typeof window !== 'undefined') {
+    cached = await loadCachedHorseHistory(horseId).catch(() => null);
+    if (cached && (cached.pastRaces.length > 0 || cached.gallops.length > 0 || cached.surfaceStats.length > 0)) {
+      horseHistoryCache.set(horseId, cached);
+    } else {
+      cached = null;
+    }
+  }
+
+  if (cached) {
+    const alreadyEnriched = isHistoryDataEnriched(cached);
+    if (alreadyEnriched) return cached;
+    if (opts?.progressive) {
+      if (cached.pastRaces.length > 0 && opts.onEnriched) {
+        void enrichParsedHorseHistory(horseId, cached).then((enriched) => {
+          opts.onEnriched?.(enriched);
+        });
+      }
+      return cached;
+    }
+    return enrichParsedHorseHistory(horseId, cached);
+  }
+
+  if (!opts?.progressive && inFlightHistory.has(horseId)) {
+    return inFlightHistory.get(horseId)!;
+  }
+
+  const rawDetail = await fetchRawHorseHistoryParsed(horseId);
+  if (opts?.progressive) {
+    if (rawDetail.pastRaces.length > 0) {
+      void enrichParsedHorseHistory(horseId, rawDetail).then((enriched) => {
+        if (enriched.pastRaces.length > 0) {
+          opts.onEnriched?.(enriched);
+        }
+      });
+    }
+    return rawDetail;
+  }
+
+  return enrichParsedHorseHistory(horseId, rawDetail);
 };
 
 export const fetchHorseHistory = async (horseId: string): Promise<PastRace[]> => {
@@ -870,6 +1047,7 @@ export async function enrichRaceWithHistories(
     conditionalLogitWeights?: IntelligenceContext['conditionalLogitWeights'];
     calibrationStatus?: 'calibrated' | 'research_only';
     modelVersion?: string;
+    aiLearningMemory?: IntelligenceContext['aiLearningMemory'];
   }
 ): Promise<Race> {
   const activeWithIds = race.horses.filter(
@@ -938,6 +1116,7 @@ export async function enrichRaceWithHistories(
     conditionalLogitWeights: context?.conditionalLogitWeights,
     calibrationStatus: context?.calibrationStatus,
     modelVersion: context?.modelVersion,
+    aiLearningMemory: context?.aiLearningMemory,
     hippoBenchmarks,
     referenceDateYmd: updatedRace.raceDate,
     monteCarloIterations: 5000,
@@ -958,6 +1137,7 @@ export function recalculateAllPrograms(
     | 'conditionalLogitWeights'
     | 'calibrationStatus'
     | 'modelVersion'
+    | 'aiLearningMemory'
   >
 ): FullResponse {
   const hippoBenchmarks = buildHippodromeSurfaceBenchmarks(response.hippodromes);
@@ -979,6 +1159,7 @@ export function recalculateAllPrograms(
           conditionalLogitWeights: intelOverrides?.conditionalLogitWeights,
           calibrationStatus: intelOverrides?.calibrationStatus,
           modelVersion: intelOverrides?.modelVersion,
+          aiLearningMemory: intelOverrides?.aiLearningMemory,
           hippoBenchmarks,
           referenceDateYmd: r.raceDate || h.date,
           monteCarloIterations: 1200,
@@ -1367,6 +1548,12 @@ export const fetchRacingData = async (
 
   try {
     if (onProgress) onProgress('TJK canlı bülten listesi alınıyor...');
+
+    // Ensure cached horse histories from IndexedDB are ready in memory before parsing tracks
+    await Promise.race([
+      warmHorseHistoryCacheFromDb(),
+      new Promise<void>((resolve) => setTimeout(resolve, 120)),
+    ]);
 
     // Same-day retention priority: ALWAYS inspect BOTH program/{today} and sonuclar/{today}
     // so finished cards are NEVER dropped before midnight even if TJK empties program/{today} early.

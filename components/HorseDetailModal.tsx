@@ -19,9 +19,11 @@ import {
 import { GallopRecord, Horse, PastRace, Race, SurfaceStat } from '../types';
 import type { HorseArchiveAppearance } from '../services/archiveLearningService';
 import {
-  computePastRaceGaps,
+  analyzeHorsePastRaces,
+  ClueTone,
+} from '../services/pastRaceAnalysis';
+import {
   diffEquipment,
-  filterPastRacesBeforeRace,
   formatEquipmentDisplay,
   parseCalendarDateUtcMs,
 } from '../services/racingMetrics';
@@ -38,6 +40,7 @@ interface HorseDetailModalProps {
   onToggleStar?: () => void;
   onOpenRaceProgram?: () => void;
   onSimulateRace?: () => void;
+  onPlayInGame?: () => void;
   onClose: () => void;
 }
 
@@ -113,6 +116,14 @@ function buildPunchyHorseSummary(params: {
       `Uzun aradan sonra yarış görerek nefesini açan safkan, en verimli form penceresine girdiği bu koşuda${
         speedRank && speedRank <= 3 ? ` ${targetSurfNorm.toLowerCase()} pistteki ilk ${speedRank} hızıyla` : ''
       } doğrudan ön plana çıkıyor.`
+    );
+  } else if (
+    resolvedTodayGap !== null &&
+    resolvedTodayGap >= 60 &&
+    cycleTag !== 'DINCLIK_UZMANI'
+  ) {
+    sentences.push(
+      `${resolvedTodayGap} gündür koşmamış olması (geri çekilme/tedavi/dinlenme riski) ve geçmişinde uzun aradan sonra dinçlik galibiyeti bulunmaması nedeniyle yüksek değerlerine rağmen temkinli yaklaşılmalı.`
     );
   } else if (cycleTag === 'DINCLIK_UZMANI' || (resolvedTodayGap !== null && resolvedTodayGap >= 45)) {
     sentences.push(
@@ -208,12 +219,17 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
   onToggleStar,
   onOpenRaceProgram,
   onSimulateRace,
+  onPlayInGame,
   onClose,
 }) => {
   const [showDetails, setShowDetails] = useState(false);
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'history' | 'summary' | 'gallops' | 'dna'>('history');
 
   useEffect(() => {
     setShowDetails(false);
+    setShowAllHistory(false);
+    setMobileTab('history');
   }, [horse?.id]);
 
   const probRank = useMemo(() => {
@@ -230,7 +246,16 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
     return idx >= 0 ? idx + 1 : null;
   }, [horse, race?.horses]);
 
-  if (!horse) return null;
+  const deepAnalysis = useMemo(() => {
+    if (!horse) return null;
+    return analyzeHorsePastRaces({
+      horse,
+      race,
+      rawHistory: history,
+    });
+  }, [horse, race, history]);
+
+  if (!horse || !deepAnalysis) return null;
 
   const targetSurface = race.surface.toUpperCase();
   const targetSurfNorm =
@@ -243,46 +268,13 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
   const breakdown = horse.scoreBreakdown;
   const expert = breakdown?.expertPerspective;
   const effectiveGallops = gallops.length > 0 ? gallops : horse.gallops || [];
-  const targetRaceDateStr =
-    race.raceDate ||
-    (race.snapshotMeta?.predictionTimeIso ? race.snapshotMeta.predictionTimeIso.slice(0, 10) : undefined);
-  const sortedHistory = filterPastRacesBeforeRace(history, targetRaceDateStr, race.code);
+  const sortedHistory = deepAnalysis.sortedHistory;
+  const raceGaps = deepAnalysis.raceGaps;
   const latestRaceTs = sortedHistory[0]
     ? parseCalendarDateUtcMs(sortedHistory[0].date) || sortedHistory[0].dateTimestamp || 0
     : 0;
 
-  // Exact UTC calendar-day gaps between today's race and consecutive past starts
-  const { daysToTargetRace: todayGapDays, gapsBeforeEachStart: raceGaps } = computePastRaceGaps(
-    sortedHistory,
-    targetRaceDateStr
-  );
-  const resolvedTodayGap =
-    todayGapDays !== null ? todayGapDays : horse.daysSinceLastRace > 0 ? horse.daysSinceLastRace : null;
-
-  // Compute chronological 1+ month (>= 30g) post-break start index for each past race (oldest -> newest)
-  const postMonthStepByRow: Array<number> = new Array(sortedHistory.length).fill(0);
-  {
-    let activeStep = 0;
-    for (let idx = sortedHistory.length - 1; idx >= 0; idx--) {
-      const g = raceGaps[idx];
-      if (g !== null && g >= 30) {
-        activeStep = 0;
-      } else if (g !== null && g < 30) {
-        const prevIdx = idx + 1;
-        const prevGap = prevIdx < raceGaps.length ? raceGaps[prevIdx] : null;
-        if (prevGap !== null && prevGap >= 30) {
-          activeStep = 1;
-        } else if (activeStep > 0 && activeStep < 3) {
-          activeStep += 1;
-        } else {
-          activeStep = 0;
-        }
-        postMonthStepByRow[idx] = activeStep;
-      } else {
-        activeStep = 0;
-      }
-    }
-  }
+  const resolvedTodayGap = deepAnalysis.daysToToday;
 
   // Equipment diff between today's race and the most recent past race
   const todayEquipDiff = diffEquipment(horse.equipment, sortedHistory[0]?.equipment);
@@ -302,10 +294,12 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
     removedEquip: todayEquipDiff.removed,
   });
 
-  const visibleHistory = showDetails ? sortedHistory : sortedHistory.slice(0, 6);
-  const hiddenHistoryCount = Math.max(0, sortedHistory.length - 6);
-  const visibleGallops = showDetails ? effectiveGallops : effectiveGallops.slice(0, 4);
-  const hiddenGallopsCount = Math.max(0, effectiveGallops.length - 4);
+  const showFullHistory = showAllHistory || showDetails || mobileTab === 'history';
+  const showFullGallops = showDetails || mobileTab === 'gallops';
+  const visibleHistory = showFullHistory ? sortedHistory : sortedHistory.slice(0, 8);
+  const hiddenHistoryCount = Math.max(0, sortedHistory.length - visibleHistory.length);
+  const visibleGallops = showFullGallops ? effectiveGallops : effectiveGallops.slice(0, 4);
+  const hiddenGallopsCount = Math.max(0, effectiveGallops.length - visibleGallops.length);
 
   const cleanInsights = (breakdown?.insights || [])
     .map((ins) => stripRawPaceMetrics(ins))
@@ -330,16 +324,16 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={`${horse.name} detay analizi`}
-        className="bg-[#e7ecf3] rounded-t-2xl sm:rounded-2xl shadow-2xl border border-white/70 w-full max-w-5xl max-h-[94dvh] sm:max-h-[92vh] overflow-hidden flex flex-col"
+        className="bg-[#e7ecf3] rounded-t-2xl sm:rounded-2xl shadow-2xl border-0 sm:border sm:border-white/70 w-full max-w-5xl h-[96dvh] sm:h-auto sm:max-h-[92vh] overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile Sheet Drag Handle */}
         <div className="sm:hidden bg-slate-900 pt-1.5 pb-0.5 flex justify-center shrink-0">
-          <span className="w-9 h-1 rounded-full bg-slate-600" aria-hidden="true" />
+          <span className="w-10 h-1 rounded-full bg-slate-600" aria-hidden="true" />
         </div>
 
         {/* Compact Header */}
-        <div className="bg-slate-900 text-white px-3 sm:px-5 pt-1 pb-2.5 sm:py-3 border-b border-slate-800 shrink-0 space-y-1">
+        <div className="bg-slate-900 text-white px-3.5 sm:px-5 pt-1 pb-2.5 sm:py-3 border-b border-slate-800 shrink-0 space-y-1">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
               <span className="font-mono text-[11px] sm:text-xs font-extrabold bg-rose-600 text-white px-1.5 py-0.5 rounded-md shrink-0 tabular-nums">
@@ -434,82 +428,97 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
         </div>
 
         {/* Clean Streamlined Body */}
-        <div className="p-2.5 sm:p-4 overflow-y-auto flex-1 space-y-2.5 sm:space-y-3 bg-[#e7ecf3]">
+        <div className="px-3 py-2.5 sm:p-4 overflow-y-auto flex-1 space-y-2.5 sm:space-y-3 bg-[#e7ecf3]">
           {/* 1. TOP RANKINGS: SAF GÜÇ | AGF | OLASILIK */}
-          <section className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
-            <div className="neu-card-sm rounded-xl p-2 sm:p-3">
+          <section className="grid grid-cols-3 gap-2 sm:gap-2.5">
+            <div className="neu-card-sm rounded-xl p-2.5 sm:p-3">
               <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-bold text-indigo-900 truncate">
+                <span className="text-[11px] font-bold text-indigo-900 truncate">
                   Saf Güç
                 </span>
                 {breakdown?.fundamentalRank ? (
-                  <span className="font-mono text-[10.5px] sm:text-xs font-extrabold text-indigo-800 bg-indigo-500/15 px-1.5 py-0.5 rounded tabular-nums">
+                  <span className="font-mono text-[11px] sm:text-xs font-extrabold text-indigo-800 bg-indigo-500/15 px-1.5 py-0.5 rounded tabular-nums">
                     #{breakdown.fundamentalRank}
                   </span>
                 ) : null}
               </div>
-              <div className="font-mono text-base sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight mt-0.5">
+              <div className="font-mono text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight mt-0.5">
                 %{safGucPct.toFixed(1)}
               </div>
-              <div className="text-[9.5px] sm:text-[10.5px] font-mono text-slate-600 tabular-nums truncate mt-0.5">
+              <div className="h-1 w-full bg-slate-300/60 rounded-full overflow-hidden my-1">
+                <div
+                  className="h-full bg-indigo-600 rounded-full"
+                  style={{ width: `${Math.min(100, Math.max(8, safGucPct * 2.2))}%` }}
+                />
+              </div>
+              <div className="text-[10px] sm:text-[10.5px] font-mono text-slate-600 tabular-nums truncate">
                 {typeof breakdown?.safGucScore === 'number'
-                  ? `${Math.round(breakdown.safGucScore)}p · AGF&apos;siz`
-                  : "AGF&apos;siz güç"}
+                  ? `${Math.round(breakdown.safGucScore)}p · AGF'siz`
+                  : "AGF'siz güç"}
               </div>
             </div>
 
-            <div className="neu-card-sm rounded-xl p-2 sm:p-3">
+            <div className="neu-card-sm rounded-xl p-2.5 sm:p-3">
               <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-bold text-slate-700 truncate">
+                <span className="text-[11px] font-bold text-slate-700 truncate">
                   AGF
                 </span>
                 {horse.agfRank > 0 && (
-                  <span className="font-mono text-[10.5px] sm:text-xs font-extrabold text-slate-800 bg-slate-500/15 px-1.5 py-0.5 rounded tabular-nums">
+                  <span className="font-mono text-[11px] sm:text-xs font-extrabold text-slate-800 bg-slate-500/15 px-1.5 py-0.5 rounded tabular-nums">
                     #{horse.agfRank}
                   </span>
                 )}
               </div>
-              <div className="font-mono text-base sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight mt-0.5">
+              <div className="font-mono text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums leading-tight mt-0.5">
                 {agfPct > 0 ? `%${agfPct.toFixed(1)}` : '-'}
               </div>
-              <div className="text-[9.5px] sm:text-[10.5px] font-mono text-slate-600 tabular-nums truncate mt-0.5">
+              <div className="h-1 w-full bg-slate-300/60 rounded-full overflow-hidden my-1">
+                <div
+                  className="h-full bg-slate-700 rounded-full"
+                  style={{ width: `${Math.min(100, Math.max(6, agfPct * 2.2))}%` }}
+                />
+              </div>
+              <div className="text-[10px] sm:text-[10.5px] font-mono text-slate-600 tabular-nums truncate">
                 {horse.ganyan > 0 ? `Gny ${horse.ganyan.toFixed(2)}` : 'Piyasa oran'}
               </div>
             </div>
 
-            <div className="neu-card-sm rounded-xl p-2 sm:p-3">
+            <div className="neu-card-sm rounded-xl p-2.5 sm:p-3">
               <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] sm:text-[11px] font-bold text-emerald-900 truncate">
+                <span className="text-[11px] font-bold text-emerald-900 truncate">
                   Olasılık
                 </span>
                 {probRank && (
-                  <span className="font-mono text-[10.5px] sm:text-xs font-extrabold text-emerald-800 bg-emerald-600/15 px-1.5 py-0.5 rounded tabular-nums">
+                  <span className="font-mono text-[11px] sm:text-xs font-extrabold text-emerald-800 bg-emerald-600/15 px-1.5 py-0.5 rounded tabular-nums">
                     #{probRank}
                   </span>
                 )}
               </div>
-              <div className="font-mono text-base sm:text-xl font-extrabold text-emerald-700 tabular-nums leading-tight mt-0.5">
+              <div className="font-mono text-lg sm:text-xl font-extrabold text-emerald-700 tabular-nums leading-tight mt-0.5">
                 %{winProbPct.toFixed(1)}
               </div>
-              <div className="text-[9.5px] sm:text-[10.5px] font-mono text-slate-600 tabular-nums truncate mt-0.5">
+              <div className="h-1 w-full bg-slate-300/60 rounded-full overflow-hidden my-1">
+                <div
+                  className="h-full bg-emerald-600 rounded-full"
+                  style={{ width: `${Math.min(100, Math.max(8, winProbPct * 2.2))}%` }}
+                />
+              </div>
+              <div className="text-[10px] sm:text-[10.5px] font-mono text-slate-600 tabular-nums truncate">
                 {typeof breakdown?.top2ProbPct === 'number'
                   ? `İ2:%${Math.round(breakdown.top2ProbPct)}`
                   : `${Math.round(horse.predictionScore)}p`}
                 {typeof breakdown?.top3ProbPct === 'number'
                   ? ` · İ3:%${Math.round(breakdown.top3ProbPct)}`
                   : ''}
-                {breakdown?.engine2Confidence
-                  ? ` · G:%${breakdown.engine2Confidence.confidenceScore}`
-                  : ''}
               </div>
             </div>
           </section>
 
           {breakdown?.engine2Confidence && (
-            <section className="neu-inset rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <section className="neu-inset rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-1.5 text-[11.5px]">
               <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
                 <span className="font-bold text-slate-800">
-                  Engine 2.0 Güven: %{breakdown.engine2Confidence.confidenceScore}
+                  Güven: %{breakdown.engine2Confidence.confidenceScore}
                 </span>
                 <span className="text-slate-400">·</span>
                 <span className="text-slate-700">
@@ -524,12 +533,49 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
             </section>
           )}
 
-          {/* 2. ŞERİT HALİNDE GEÇMİŞ KOŞULAR (NO Y.S800 / sn/100m DISPLAY) */}
-          <section className="neu-card rounded-xl sm:rounded-2xl overflow-hidden">
-            <div className="px-3 py-2 border-b border-slate-300/60 flex items-center justify-between gap-2">
-              <h4 className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-bold text-slate-900">
-                <Calendar className="w-3.5 h-3.5 text-rose-600 shrink-0" strokeWidth={2.2} />
-                <span>Geçmiş Koşular</span>
+          {/* MOBILE STICKY SEGMENTED TAB BAR (< sm) — Past Races FIRST */}
+          <div
+            role="tablist"
+            aria-label="At Detay Sekmeleri"
+            className="sm:hidden sticky -top-2.5 z-10 -mx-3 px-3 py-1.5 bg-[#e7ecf3]/95 backdrop-blur-md border-b border-slate-300/60"
+          >
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#dfe5ee]">
+              {(
+                [
+                  { id: 'history', label: `Geçmiş (${sortedHistory.length})` },
+                  { id: 'summary', label: 'Özet' },
+                  { id: 'gallops', label: `İdman (${effectiveGallops.length})` },
+                  { id: 'dna', label: 'DNA & Rakip' },
+                ] as Array<{ id: 'history' | 'summary' | 'gallops' | 'dna'; label: string }>
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileTab === t.id}
+                  onClick={() => setMobileTab(t.id)}
+                  className={`min-h-[44px] px-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap transition-all ${
+                    mobileTab === t.id
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-700 hover:text-slate-950'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 1. GEÇMİŞ KOŞULAR & DERİN SIR ANALİZİ (İLK SIRADA) */}
+          <section
+            className={`${
+              mobileTab === 'history' ? 'block' : 'hidden sm:block'
+            } neu-card rounded-xl sm:rounded-2xl overflow-hidden`}
+          >
+            <div className="px-3.5 py-2.5 border-b border-slate-300/60 flex items-center justify-between gap-2">
+              <h4 className="inline-flex items-center gap-1.5 font-display text-[13.5px] sm:text-sm font-extrabold text-slate-900">
+                <Calendar className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={2.2} />
+                <span>Geçmiş Koşular &amp; Sır Analizi</span>
               </h4>
               <div className="flex items-center gap-1.5 text-[10.5px] font-mono tabular-nums">
                 {resolvedTodayGap !== null && (
@@ -549,6 +595,87 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
               </div>
             </div>
 
+            {!loading && resolvedTodayGap !== null && resolvedTodayGap >= 60 && !deepAnalysis.dinclikProven && (
+              <div className="mx-3 sm:mx-3.5 mt-2.5 rounded-lg border border-rose-300 bg-rose-50/90 px-3 py-2 text-rose-950 space-y-0.5">
+                <div className="text-[11.5px] font-extrabold text-rose-900">
+                  {resolvedTodayGap} Gün Uzun Ara Riski · Geçmişte Dinçlik Galibiyeti Yok
+                </div>
+                <p className="text-[11px] leading-snug text-rose-900/90">
+                  Safkan {resolvedTodayGap} gündür yarış koşmuyor (geri çekilme, tedavi veya dinlenme süreci olasılığı).
+                  Geçmiş yarışlarında 60+ gün aradan dönüp kazandığı bir dinçlik yarışı tespit edilmediğinden
+                  {deepAnalysis.failed60PlusReturns > 0
+                    ? ` (önceki ${deepAnalysis.failed60PlusReturns} uzun ara dönüşünde ilk 3 dışında kaldı)`
+                    : ''}
+                  {' '}puan/kalite verileri yüksek görünse bile ön planda risk uyarısı taşır.
+                </p>
+              </div>
+            )}
+
+            {!loading && sortedHistory.length > 0 && (
+              <div className="px-3 sm:px-3.5 py-2.5 bg-slate-900/[0.035] border-b border-slate-300/60 space-y-2">
+                {/* 4-column high-signal past race summary strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+                  <div className="bg-white/75 rounded-lg px-2.5 py-1.5 border border-slate-300/50">
+                    <div className="text-[10px] font-semibold text-slate-500">Bugünkü Pist ({targetSurfNorm})</div>
+                    <div className="font-mono font-extrabold text-slate-900 tabular-nums mt-0.5 text-[10.5px]">
+                      {deepAnalysis.sameSurfaceStats.starts} Koşu · {deepAnalysis.sameSurfaceStats.wins} Birincilik · {deepAnalysis.sameSurfaceStats.top3} İlk-3
+                      {deepAnalysis.sameSurfaceStats.bestTime ? (
+                        <span className="text-[10px] font-semibold text-emerald-700 ml-1">
+                          ({deepAnalysis.sameSurfaceStats.bestTime})
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="bg-white/75 rounded-lg px-2.5 py-1.5 border border-slate-300/50">
+                    <div className="text-[10px] font-semibold text-slate-500">Mesafe Bandı (±220m)</div>
+                    <div className="font-mono font-extrabold text-slate-900 tabular-nums mt-0.5 text-[10.5px]">
+                      {deepAnalysis.sameSurfaceDistStats.starts} Koşu · {deepAnalysis.sameSurfaceDistStats.wins} Birincilik · {deepAnalysis.sameSurfaceDistStats.top3} İlk-3
+                    </div>
+                  </div>
+                  <div className="bg-white/75 rounded-lg px-2.5 py-1.5 border border-slate-300/50">
+                    <div className="text-[10px] font-semibold text-slate-500">Siklet &amp; Sınıf</div>
+                    <div className="font-bold text-slate-900 truncate mt-0.5">
+                      {deepAnalysis.classAnalysis.trendLabel !== 'Belirsiz'
+                        ? deepAnalysis.classAnalysis.trendLabel
+                        : deepAnalysis.weightAnalysis.label}
+                    </div>
+                  </div>
+                  <div className="bg-white/75 rounded-lg px-2.5 py-1.5 border border-slate-300/50">
+                    <div className="text-[10px] font-semibold text-slate-500 truncate">
+                      Jokeyi ({horse.jockey || '-'})
+                    </div>
+                    <div className="font-mono font-extrabold text-slate-900 tabular-nums mt-0.5 text-[10.5px]">
+                      {deepAnalysis.sameJockeyStats.starts} Koşu · {deepAnalysis.sameJockeyStats.wins} Birincilik · {deepAnalysis.sameJockeyStats.top3} İlk-3
+                    </div>
+                  </div>
+                </div>
+
+                {/* Sharp secret bullets uncovered from past races */}
+                {deepAnalysis.secretBullets.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {deepAnalysis.secretBullets.map((sb, sbIdx) => {
+                      const toneBar: Record<ClueTone, string> = {
+                        emerald: 'border-emerald-300/80 bg-emerald-50/75 text-emerald-950',
+                        indigo: 'border-indigo-300/80 bg-indigo-50/75 text-indigo-950',
+                        amber: 'border-amber-300/80 bg-amber-50/75 text-amber-950',
+                        rose: 'border-rose-300/80 bg-rose-50/85 text-rose-950',
+                        slate: 'border-slate-300/70 bg-white/75 text-slate-900',
+                      };
+                      return (
+                        <div
+                          key={`secret-${sbIdx}`}
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11.5px] leading-snug ${toneBar[sb.tone]}`}
+                        >
+                          <div className="font-extrabold text-[11px]">{sb.title}</div>
+                          <div className="text-slate-700 text-[11px] mt-0.5">{sb.detail}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {loading ? (
               <div className="flex flex-col items-center justify-center py-8 gap-2.5">
                 <div className="w-7 h-7 border-[3px] border-rose-600 border-t-transparent rounded-full animate-spin" />
@@ -559,15 +686,13 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
             ) : visibleHistory.length > 0 ? (
               <div className="divide-y divide-slate-300/55">
                 {visibleHistory.map((h, i) => {
-                  const sameSurface = h.surfaceType === targetSurfNorm;
-                  const sameDist = Math.abs(h.distance - race.distanceMeters) <= 200;
-                  const gapBefore = raceGaps[i];
+                  const diag = deepAnalysis.rowDiagnostics[i];
+                  const sameSurface = diag ? diag.isSameSurface : h.surfaceType === targetSurfNorm;
+                  const sameDist = diag ? diag.isSimilarDistance : Math.abs(h.distance - race.distanceMeters) <= 200;
+                  const gapBefore = diag ? diag.gapBeforeDays : raceGaps[i];
                   const cameOffMonthBreak = gapBefore !== null && gapBefore >= 30;
-                  const stepAfterBreak = postMonthStepByRow[i] || 0;
-                  const hasPrevEquipRef = i < sortedHistory.length - 1;
-                  const eqDiff = hasPrevEquipRef
-                    ? diffEquipment(h.equipment, sortedHistory[i + 1]?.equipment)
-                    : null;
+                  const stepAfterBreak = diag?.stepAfterMonthBreak || 0;
+                  const eqDiff = diag?.equipDiff ?? null;
                   const eqLabel = formatEquipmentDisplay(h.equipment);
                   const posClass =
                     h.position === 1
@@ -578,67 +703,116 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
                           ? 'bg-amber-500 text-white'
                           : h.position === 4
                             ? 'bg-slate-700 text-white'
-                            : 'bg-slate-300/80 text-slate-800';
+                            : diag?.isHiddenStrongRun
+                              ? 'bg-indigo-600/85 text-white'
+                              : 'bg-slate-300/80 text-slate-800';
+
+                  const clueStyle: Record<ClueTone, string> = {
+                    emerald: 'bg-emerald-600/12 text-emerald-900',
+                    indigo: 'bg-indigo-600/12 text-indigo-900',
+                    amber: 'bg-amber-500/18 text-amber-900',
+                    rose: 'bg-rose-600/12 text-rose-900',
+                    slate: 'bg-slate-200/80 text-slate-800',
+                  };
 
                   return (
                     <div
                       key={`strip-hist-${h.date}-${h.distance}-${i}`}
-                      className={`px-2.5 sm:px-3.5 py-2 flex items-center justify-between gap-2 ${
-                        sameSurface ? 'bg-emerald-500/10' : ''
-                      }`}
+                      className={`px-3 sm:px-3.5 py-2.5 space-y-1 ${
+                        sameSurface ? 'bg-emerald-500/[0.08]' : ''
+                      } ${diag?.isHiddenStrongRun ? 'bg-indigo-50/50' : ''}`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`w-6 h-6 rounded-md font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${posClass}`}
-                        >
-                          {h.position > 0 ? `${h.position}.` : '-'}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-slate-900 flex-wrap leading-tight">
-                            <span className="font-mono tabular-nums">{h.date}</span>
-                            <span className="text-slate-400">·</span>
-                            <span>{h.city}</span>
-                            <span className={`font-mono tabular-nums ${sameDist ? 'text-rose-700' : 'text-slate-700'}`}>
-                              {h.distance}m
-                            </span>
-                            <span className="font-medium text-slate-600">{h.surface}</span>
-                            {cameOffMonthBreak && (
-                              <span className="text-[9.5px] font-mono font-extrabold px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-900">
-                                {gapBefore}g Ara
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span
+                            className={`w-6 h-6 mt-0.5 rounded-md font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${posClass}`}
+                          >
+                            {h.position > 0 ? `${h.position}.` : '-'}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[12px] font-bold text-slate-900 flex-wrap leading-tight">
+                              <span className="font-mono tabular-nums">{h.date}</span>
+                              <span className="text-slate-400">·</span>
+                              <span>{h.city}</span>
+                              <span className={`font-mono tabular-nums ${sameDist ? 'text-rose-700' : 'text-slate-700'}`}>
+                                {h.distance}m
                               </span>
-                            )}
-                            {stepAfterBreak > 0 && (
-                              <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-blue-600/15 text-blue-900">
-                                Ara+{stepAfterBreak + 1}.K
-                              </span>
-                            )}
+                              <span className="font-semibold text-slate-700">{h.surface}</span>
+                              {h.raceClass ? (
+                                <span className="text-[11px] font-semibold text-slate-600">
+                                  · {h.raceClass}
+                                </span>
+                              ) : null}
+                              {cameOffMonthBreak && (
+                                <span className="text-[10px] font-mono font-extrabold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-900">
+                                  {gapBefore}g Ara
+                                </span>
+                              )}
+                              {stepAfterBreak > 0 && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-600/15 text-blue-900">
+                                  Ara+{stepAfterBreak + 1}.K
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-600 truncate mt-0.5">
+                              {h.jockey} · {h.weight || '-'}kg
+                              {h.trackCondition ? ` · ${h.trackCondition}` : ''}
+                              {eqLabel && eqLabel !== '-' ? ` · ${eqLabel}` : ''}
+                              {eqDiff?.changed ? ' (Takı Değ.)' : ''}
+                            </div>
                           </div>
-                          <div className="text-[10.5px] text-slate-600 truncate mt-0.5">
-                            {h.jockey} · {h.weight || '-'}kg
-                            {h.raceClass ? ` · ${h.raceClass}` : ''}
-                            {eqLabel ? ` · ${eqLabel}` : ''}
-                            {eqDiff?.changed ? ' (Takı)' : ''}
-                            {h.lateBreak ? ` · G.Ç:${h.lateBreak}` : ''}
+                        </div>
+
+                        <div className="text-right shrink-0 font-mono tabular-nums leading-tight">
+                          <div className="text-[12px] font-extrabold text-slate-900">
+                            {h.time || '-'}
+                          </div>
+                          <div className="text-[10.5px] text-slate-600">
+                            {h.margin
+                              ? `Fark: ${h.margin}`
+                              : h.position === 1
+                                ? 'Kazanan'
+                                : diag?.marginSec !== null && diag?.marginSec !== undefined
+                                  ? `${diag.marginSec.toFixed(2)}sn`
+                                  : '-'}
+                            {h.ganyan > 0 ? ` · G:${h.ganyan.toFixed(1)}` : ''}
                           </div>
                         </div>
                       </div>
 
-                      <div className="text-right shrink-0 font-mono tabular-nums leading-tight">
-                        <div className="text-[11.5px] font-bold text-slate-900">
-                          {h.time || '-'}
+                      {/* Deep Analytical Clues & Verdict per Past Race */}
+                      {diag && (diag.clues.length > 0 || diag.verdictLine) && (
+                        <div className="pl-8 space-y-1">
+                          {diag.clues.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {diag.clues.map((c, cIdx) => (
+                                <span
+                                  key={`clue-${i}-${cIdx}`}
+                                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums ${clueStyle[c.tone]}`}
+                                >
+                                  {c.text}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {diag.verdictLine && (
+                            <p className="text-[11px] font-medium text-slate-700 leading-snug">
+                              {diag.verdictLine}
+                            </p>
+                          )}
                         </div>
-                        <div className="text-[10px] text-slate-600">
-                          {h.margin ? `Fark: ${h.margin}` : h.position === 1 ? 'Kazanan' : '-'}
-                          {h.ganyan > 0 ? ` · G:${h.ganyan.toFixed(1)}` : ''}
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
-                {!showDetails && hiddenHistoryCount > 0 && (
-                  <div className="px-3 py-1.5 text-center text-[10.5px] font-medium text-slate-500">
-                    +{hiddenHistoryCount} önceki koşu alttaki &quot;Ayrıntılar&quot; bölümünde
-                  </div>
+                {hiddenHistoryCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllHistory(true)}
+                    className="w-full min-h-[40px] px-3 py-2 text-center text-xs font-bold text-rose-700 hover:bg-white/40 transition"
+                  >
+                    Tüm Geçmiş Koşuları Göster (+{hiddenHistoryCount} yarış daha)
+                  </button>
                 )}
               </div>
             ) : (
@@ -650,7 +824,11 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
 
           {/* 2B. GEÇMİŞ BÜLTEN & TAHMİN HAFIZASI (1 YIL) */}
           {archiveAppearances.length > 0 && (
-            <section className="neu-card rounded-xl sm:rounded-2xl overflow-hidden">
+            <section
+              className={`${
+                mobileTab === 'history' ? 'block' : 'hidden sm:block'
+              } neu-card rounded-xl sm:rounded-2xl overflow-hidden`}
+            >
               <div className="px-3 py-2 border-b border-slate-300/60 flex items-center justify-between gap-2">
                 <h4 className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-bold text-slate-900">
                   <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" strokeWidth={2.2} />
@@ -722,12 +900,16 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
             </section>
           )}
 
-          {/* 3. SON 4 İDMAN */}
-          <section className="neu-card rounded-xl sm:rounded-2xl overflow-hidden">
-            <div className="px-3 py-2 border-b border-slate-300/60 flex items-center justify-between gap-2">
-              <h4 className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-bold text-slate-900">
-                <Flame className="w-3.5 h-3.5 text-amber-600 shrink-0" strokeWidth={2.2} />
-                <span>Son 4 İdmanı</span>
+          {/* 3. SON İDMANLAR */}
+          <section
+            className={`${
+              mobileTab === 'gallops' ? 'block' : 'hidden sm:block'
+            } neu-card rounded-xl sm:rounded-2xl overflow-hidden`}
+          >
+            <div className="px-3.5 py-2.5 border-b border-slate-300/60 flex items-center justify-between gap-2">
+              <h4 className="inline-flex items-center gap-1.5 font-display text-[13px] sm:text-sm font-bold text-slate-900">
+                <Flame className="w-4 h-4 text-amber-600 shrink-0" strokeWidth={2.2} />
+                <span>İdman Kayıtları</span>
               </h4>
               <span className="text-[10px] sm:text-[11px] font-medium text-slate-600 shrink-0">
                 R: Rahat · Ç: Çalışarak
@@ -808,27 +990,39 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
           </section>
 
           {/* 4. ÇARPICI 2–3 CÜMLE ÖZET */}
-          <section className="neu-card rounded-xl sm:rounded-2xl p-3 sm:p-3.5 space-y-1.5 bg-gradient-to-br from-white/55 to-emerald-50/30">
+          <section
+            className={`${
+              mobileTab === 'summary' ? 'block' : 'hidden sm:block'
+            } neu-card rounded-xl sm:rounded-2xl p-3.5 space-y-2 bg-gradient-to-br from-white/60 to-emerald-50/35`}
+          >
             <div className="flex items-center justify-between gap-2">
-              <h4 className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-extrabold text-slate-900">
-                <Sparkles className="w-3.5 h-3.5 text-rose-600 shrink-0" strokeWidth={2.2} />
+              <h4 className="inline-flex items-center gap-1.5 font-display text-[13.5px] sm:text-sm font-extrabold text-slate-900">
+                <Sparkles className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={2.2} />
                 <span>Öne Çıkan Analiz Özeti</span>
               </h4>
               {breakdown?.postMonthStateLabel && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600/15 text-emerald-800 shrink-0">
+                <span className="text-[10.5px] font-bold px-2 py-0.5 rounded bg-emerald-600/15 text-emerald-800 shrink-0">
                   {breakdown.postMonthStateLabel}
                 </span>
               )}
             </div>
-            <p className="text-xs sm:text-[13px] font-medium text-slate-800 leading-relaxed">
+            <p className="text-[13px] sm:text-[13.5px] font-medium text-slate-800 leading-relaxed">
               {punchySummary.join(' ')}
             </p>
           </section>
 
           {/* 5. HAZIRLIK · BUGÜNKÜ RAKİPLERİ · UZMAN NOTLARI */}
-          <section className="neu-card rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 space-y-2.5">
+          <section
+            className={`${
+              mobileTab === 'summary' || mobileTab === 'dna' ? 'block' : 'hidden sm:block'
+            } neu-card rounded-xl sm:rounded-2xl p-3 sm:p-3.5 space-y-2.5`}
+          >
             {/* Hazırlık */}
-            <div className="neu-inset rounded-xl p-2.5 space-y-1">
+            <div
+              className={`${
+                mobileTab === 'summary' ? 'block' : 'hidden sm:block'
+              } neu-inset rounded-xl p-3 space-y-1`}
+            >
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
                   <Clock className="w-3.5 h-3.5 text-emerald-700 shrink-0" strokeWidth={2.2} />
@@ -860,7 +1054,11 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
             </div>
 
             {/* Bugünkü Rakipleri (H2H) */}
-            <div className="neu-inset rounded-xl p-2.5 space-y-1.5">
+            <div
+              className={`${
+                mobileTab === 'dna' ? 'block' : 'hidden sm:block'
+              } neu-inset rounded-xl p-3 space-y-1.5`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
                   <Swords className="w-3.5 h-3.5 text-rose-700 shrink-0" strokeWidth={2.2} />
@@ -917,7 +1115,11 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
             </div>
 
             {/* Uzman Notları */}
-            <div className="neu-inset rounded-xl p-2.5 space-y-1.5">
+            <div
+              className={`${
+                mobileTab === 'summary' ? 'block' : 'hidden sm:block'
+              } neu-inset rounded-xl p-3 space-y-1.5`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
                   <UserCheck className="w-3.5 h-3.5 text-amber-700 shrink-0" strokeWidth={2.2} />
@@ -953,13 +1155,13 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
             </div>
           </section>
 
-          {/* 6. BOTTOM COLLAPSED "AYRINTILAR" TOGGLE */}
-          <div className="space-y-2.5">
+          {/* 6. BOTTOM COLLAPSED "AYRINTILAR" TOGGLE (On mobile DNA tab, auto-visible without extra tap; on desktop collapsible) */}
+          <div className={`${mobileTab === 'dna' ? 'block' : 'hidden sm:block'} space-y-2.5`}>
             <button
               type="button"
               onClick={() => setShowDetails((prev) => !prev)}
               aria-expanded={showDetails}
-              className="neu-btn w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-slate-800 flex items-center justify-between gap-2"
+              className="hidden sm:flex neu-btn w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-slate-800 items-center justify-between gap-2"
             >
               <span className="inline-flex items-center gap-2">
                 <Gauge className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={2.2} />
@@ -976,7 +1178,7 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
               )}
             </button>
 
-            {showDetails && (
+            {(showDetails || mobileTab === 'dna') && (
               <div className="space-y-2.5 sm:space-y-3">
                 {/* Technical DNA, Pace Scenario & Drivers */}
                 {breakdown && (
@@ -1365,7 +1567,7 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
               İstatistiksel olasılık sunar
             </span>
           </div>
-          <div className="grid grid-cols-3 sm:flex items-center gap-1.5 sm:gap-2">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1.5 sm:gap-2">
             {onOpenRaceProgram && (
               <button
                 type="button"
@@ -1373,7 +1575,7 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
                   onClose();
                   onOpenRaceProgram();
                 }}
-                className="neu-btn min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                className="neu-btn min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 <CalendarDays className="w-3.5 h-3.5 text-slate-700 shrink-0" strokeWidth={2.2} />
                 <span className="truncate">{race.number}. Bülten</span>
@@ -1386,16 +1588,29 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
                   onClose();
                   onSimulateRace();
                 }}
-                className="neu-btn-accent min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                className="neu-btn-accent min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 <Play className="w-3 h-3 fill-current shrink-0" strokeWidth={2.2} />
                 <span>Simüle Et</span>
               </button>
             )}
+            {onPlayInGame && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onPlayInGame();
+                }}
+                className="neu-btn min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center justify-center gap-1 whitespace-nowrap"
+              >
+                <Play className="w-3 h-3 fill-current shrink-0" strokeWidth={2.2} />
+                <span>3D Oyun</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
-              className="neu-btn-active min-h-[38px] px-3 sm:px-4 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition whitespace-nowrap"
+              className="neu-btn-active min-h-[44px] px-3 sm:px-4 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition whitespace-nowrap"
             >
               Kapat
             </button>

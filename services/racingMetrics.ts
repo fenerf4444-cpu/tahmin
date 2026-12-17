@@ -115,6 +115,14 @@ export function canonicalSurfaceType(surface?: string): CanonicalSurface {
 export function parseCalendarDateUtcMs(dateStr?: string): number {
   if (!dateStr) return 0;
   const clean = dateStr.trim();
+  const isoMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$/);
+  if (isoMatch) {
+    const y = parseInt(isoMatch[1], 10);
+    const m = parseInt(isoMatch[2], 10);
+    const d = parseInt(isoMatch[3], 10);
+    if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return 0;
+    return Date.UTC(y, m - 1, d);
+  }
   if (/^\d{8}$/.test(clean)) {
     const y = parseInt(clean.slice(0, 4), 10);
     const m = parseInt(clean.slice(4, 6), 10);
@@ -1188,11 +1196,15 @@ export interface PostMonthLayoffState {
   runsAfterMonthBreak: number;
   label: string;
   is45PlusLayoff?: boolean;
+  is60PlusLayoff?: boolean;
   isDinclikSpecialist?: boolean;
   cyclePatternTag?: PostLayoffCycleTag;
   layoffCycleStrength?: number; // 0..1.75 unified post-layoff & dinçlik cycle signal
   historicalDinclikWins45?: number;
+  historicalDinclikWins60?: number;
   historicalDinclikTop2_45?: number;
+  failed60PlusReturns?: number;
+  longLayoffRiskLevel?: 'DINCLIK_PROVEN' | 'UNPROVEN_60D' | 'FAILED_60D' | 'NONE';
   historicalPost45Break2nd3rdWins?: number;
   historicalPost45Break2nd3rdTop4s?: number;
   historicalPost30Break2nd3rdWins?: number;
@@ -1421,8 +1433,11 @@ export function evaluatePostMonthLayoffState(
 
   // Scan ENTIRE chronological history for proven career dinçlik & 2nd/3rd post-layoff patterns
   let historicalDinclikWins45 = 0;
+  let historicalDinclikWins60 = 0;
   let historicalDinclikTop2_45 = 0;
+  let historicalDinclikTop2_60 = 0;
   let historicalDinclikTop3_30 = 0;
+  let failed60PlusReturns = 0;
   let historicalPost45Break2nd3rdWins = 0;
   let historicalPost45Break2nd3rdTop4s = 0;
   let historicalPost30Break2nd3rdWins = 0;
@@ -1432,10 +1447,16 @@ export function evaluatePostMonthLayoffState(
     if (g === null || g < 30) continue;
     const comebackPos = past[i]?.position || 0;
     const is45Plus = g >= 45;
+    const is60Plus = g >= 60;
 
     if (is45Plus) {
       if (comebackPos === 1) historicalDinclikWins45++;
       if (comebackPos >= 1 && comebackPos <= 2) historicalDinclikTop2_45++;
+    }
+    if (is60Plus) {
+      if (comebackPos === 1) historicalDinclikWins60++;
+      if (comebackPos >= 1 && comebackPos <= 2) historicalDinclikTop2_60++;
+      if (comebackPos === 0 || comebackPos > 3) failed60PlusReturns++;
     }
     if (comebackPos >= 1 && comebackPos <= 3) {
       historicalDinclikTop3_30++;
@@ -1465,6 +1486,7 @@ export function evaluatePostMonthLayoffState(
   // Case 0: Horse itself is returning today from a >= 30 day layoff (1st run back)
   if (effectiveTodayGap >= 30) {
     const is45Plus = effectiveTodayGap >= 45;
+    const is60Plus = effectiveTodayGap >= 60;
     const preBreak = past[0];
     const preBreakCloseOrTop5 = Boolean(
       preBreak &&
@@ -1474,17 +1496,28 @@ export function evaluatePostMonthLayoffState(
             preBreak.secondsBehindWinner !== undefined &&
             preBreak.secondsBehindWinner <= 1.85))
     );
-    const isDinclikSpecialist =
-      historicalDinclikWins45 >= 1 ||
-      historicalDinclikTop2_45 >= 2 ||
-      (is45Plus && historicalDinclikTop2_45 >= 1) ||
-      historicalDinclikTop3_30 >= 2;
+    // Strict Dinçlik gate for 60+ day absence (possible injury/treatment/withdrawal):
+    // Requires genuine WIN off a >=45/60d break (or repeated Top-2s off 60+d), NOT a soft 30-45d place.
+    const isDinclikSpecialist = is60Plus
+      ? historicalDinclikWins60 >= 1 || historicalDinclikWins45 >= 1 || historicalDinclikTop2_60 >= 2
+      : historicalDinclikWins45 >= 1 ||
+        historicalDinclikTop2_45 >= 2 ||
+        (is45Plus && historicalDinclikTop2_45 >= 1) ||
+        historicalDinclikTop3_30 >= 2;
+
+    const longLayoffRiskLevel: PostMonthLayoffState['longLayoffRiskLevel'] = is60Plus
+      ? isDinclikSpecialist
+        ? 'DINCLIK_PROVEN'
+        : failed60PlusReturns > 0
+          ? 'FAILED_60D'
+          : 'UNPROVEN_60D'
+      : 'NONE';
 
     const dinclikStrength = isDinclikSpecialist
       ? Number(
           clamp(
             (is45Plus ? 1.15 : 0.85) +
-              (historicalDinclikWins45 >= 1 ? 0.35 : 0.12) +
+              (historicalDinclikWins60 >= 1 ? 0.40 : historicalDinclikWins45 >= 1 ? 0.35 : 0.12) +
               Math.min(0.25, Math.max(0, historicalDinclikTop2_45 - 1) * 0.14),
             0.85,
             1.65
@@ -1502,18 +1535,24 @@ export function evaluatePostMonthLayoffState(
       inFirstThreePostBreak: true,
       runsAfterMonthBreak: 0,
       is45PlusLayoff: is45Plus,
+      is60PlusLayoff: is60Plus,
       isDinclikSpecialist,
       cyclePatternTag: isDinclikSpecialist ? 'DINCLIK_UZMANI' : 'LAYOFF_RETURN',
       layoffCycleStrength: dinclikStrength,
       historicalDinclikWins45,
+      historicalDinclikWins60,
       historicalDinclikTop2_45,
+      failed60PlusReturns,
+      longLayoffRiskLevel,
       historicalPost45Break2nd3rdWins,
       historicalPost45Break2nd3rdTop4s,
       historicalPost30Break2nd3rdWins,
       label: isDinclikSpecialist
         ? `Dinçlik Uzmanı (${effectiveTodayGap}g Ara)`
-        : effectiveTodayGap >= 60
-          ? `${effectiveTodayGap}g Uzun Ara Dönüşü`
+        : is60Plus
+          ? failed60PlusReturns > 0
+            ? `${effectiveTodayGap}g Uzun Ara (Dinçlikte Başarısız)`
+            : `${effectiveTodayGap}g Uzun Ara (Dinçlik Galibiyeti Yok)`
           : `${effectiveTodayGap}g (1+ Ay) Ara Dönüşü`,
     };
   }
@@ -1551,11 +1590,15 @@ export function evaluatePostMonthLayoffState(
       inFirstThreePostBreak: false,
       runsAfterMonthBreak: 0,
       is45PlusLayoff: false,
+      is60PlusLayoff: false,
       isDinclikSpecialist: false,
       cyclePatternTag: 'NONE',
       layoffCycleStrength: 0,
       historicalDinclikWins45,
+      historicalDinclikWins60,
       historicalDinclikTop2_45,
+      failed60PlusReturns,
+      longLayoffRiskLevel: 'NONE',
       historicalPost45Break2nd3rdWins,
       historicalPost45Break2nd3rdTop4s,
       historicalPost30Break2nd3rdWins,
@@ -1695,11 +1738,15 @@ export function evaluatePostMonthLayoffState(
     inFirstThreePostBreak: stepIndexAfterMonthBreak >= 0 && stepIndexAfterMonthBreak <= 2,
     runsAfterMonthBreak,
     is45PlusLayoff: is45Plus,
+    is60PlusLayoff: false,
     isDinclikSpecialist: false,
     cyclePatternTag,
     layoffCycleStrength: Number(clamp(cycleStrength, 0, 1.75).toFixed(3)),
     historicalDinclikWins45,
+    historicalDinclikWins60,
     historicalDinclikTop2_45,
+    failed60PlusReturns,
+    longLayoffRiskLevel: 'NONE',
     historicalPost45Break2nd3rdWins,
     historicalPost45Break2nd3rdTop4s,
     historicalPost30Break2nd3rdWins,
@@ -2001,9 +2048,16 @@ export function evaluateRaceCalendarProfile(
   } else if (overworkedRisk) {
     cadenceTag = 'Sık Yarış Riski';
     readinessScore = 38;
+  } else if (daysSinceLast >= 60) {
+    cadenceTag = 'Uzun Ara Dönüşü';
+    readinessScore = (postMonth.failed60PlusReturns ?? 0) > 0
+      ? 24
+      : (horse.gallops || []).length > 0
+        ? 34
+        : 26;
   } else if (daysSinceLast >= 45) {
     cadenceTag = 'Uzun Ara Dönüşü';
-    readinessScore = (horse.gallops || []).length > 0 ? 64 : 46;
+    readinessScore = (horse.gallops || []).length > 0 ? 58 : 42;
   } else if (daysSinceLast >= 18 && daysSinceLast <= 42) {
     cadenceTag = 'Taze Dinlenmiş';
     readinessScore = 80;

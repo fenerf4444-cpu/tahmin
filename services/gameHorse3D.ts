@@ -249,6 +249,7 @@ export function createGameHorseRig3D(
   playerRing.rotation.x = -Math.PI / 2;
   playerRing.position.y = 0.028;
   playerRing.scale.set(0.84, 1.45, 1);
+  playerRing.visible = false;
   root.add(playerRing);
 
   const focusGeo = new THREE.RingGeometry(0.68, 0.78, 32);
@@ -263,7 +264,7 @@ export function createGameHorseRig3D(
   focusRing.rotation.x = -Math.PI / 2;
   focusRing.position.y = 0.032;
   focusRing.scale.set(0.88, 1.5, 1);
-  focusRing.visible = isPlayer;
+  focusRing.visible = false;
   root.add(focusRing);
 
   disposables.push(shadowGeo, shadowMat, playerRingGeo, playerRingMat, focusGeo, focusMat);

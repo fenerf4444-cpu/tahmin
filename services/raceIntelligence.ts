@@ -1,5 +1,6 @@
 import {
   AgfTrendSummary,
+  AiLearningMemoryState,
   AlgorithmSettings,
   BreedType,
   DataQualityGrade,
@@ -26,6 +27,7 @@ import {
   StewardsIncident,
   UncertaintyLevel,
 } from '../types';
+import { evaluateAiLearningBoostForHorse } from './aiLearningService';
 import {
   computeEngine2Confidence,
   evaluateEngine2Factors,
@@ -51,6 +53,7 @@ import {
   computeFormTrajectoryProfile,
   computeHorseHippodromeBenchmarkSummary,
   diffEquipment,
+  doesJockeyNameMatch,
   evaluatePostMonthLayoffState,
   evaluateRaceCalendarProfile,
   evaluateWorkJockeyGallopSignal,
@@ -77,6 +80,7 @@ export interface IntelligenceContext {
   modelVersion?: string;
   ingestMode?: IngestMode;
   paramStore?: ParamStore;
+  aiLearningMemory?: AiLearningMemoryState | null;
 }
 
 export interface HorseIntelligenceOutput {
@@ -506,7 +510,8 @@ export function computeAdvancedSpeedFigures(
   if (past.length === 0) {
     const btSec = parseTimeSec(horse.bestTime);
     if (btSec && btSec > 35) {
-      const sfBest = clamp(100 + 10 * ((raceExpectedSec - btSec) / sigmaBase), 45, 132);
+      const adjBtSec = btSec + (horse.bestTimeDiffHippodrome ? 0.85 : 0);
+      const sfBest = clamp(100 + 10 * ((raceExpectedSec - adjBtSec) / sigmaBase), 45, 132);
       return {
         latestSF: null,
         bestSF: Number(sfBest.toFixed(1)),
@@ -874,7 +879,7 @@ export function computeContinuousDistanceCurve(
   const hasPedigreeText = pedText.trim().length > 2;
   const hasStayerPedigree =
     hasPedigreeText &&
-    /victory gallop|kafkaslı|turbo|özhakan|luxor|mendip|kaneko|smart robin|authorized|sea the stars|galileo|torok/i.test(
+    /victory gallop|kafkaslı|turbo|özhakan|luxor|mendip|kaneko|smart robin|authorized|sea the stars|galileo|torok|scarface|kardeşcan|baba mevlan|karaüzüm|ayabakan|altaha|serhantay|haberkan|kurtoğlu|powerscourt|king david|myboycharlie|dubawi|frankel|shamardal|lope de vega|kingman|churchill/i.test(
       pedText
     );
   const priorPeakDist = hasStayerPedigree ? 1900 : breed === 'Arap' ? 1600 : 1500;
@@ -998,11 +1003,24 @@ export function computeBanisterFitnessFatigue(
 
   const postMonthFit = evaluatePostMonthLayoffState(horse, refDate, race.code);
   const postMonthPeakReady = (postMonthFit.layoffCycleStrength || 0) >= 0.72;
+  const isUnproven60Day =
+    (postMonthFit.daysBeforeToday >= 60 || kgs >= 60) && !postMonthFit.isDinclikSpecialist;
+  const failed60Plus = (postMonthFit.failed60PlusReturns ?? 0) > 0;
   const postMonthFitnessBonus = postMonthPeakReady
     ? Math.round(clamp((postMonthFit.layoffCycleStrength || 0) * 10, 6, 18))
-    : 0;
+    : isUnproven60Day
+      ? failed60Plus
+        ? -18
+        : -13
+      : 0;
 
-  const fitness = Math.round(clamp(28 + fitnessRaw + postMonthFitnessBonus * 0.55, 18, 99));
+  const fitness = Math.round(
+    clamp(
+      28 + fitnessRaw + (postMonthPeakReady ? postMonthFitnessBonus * 0.55 : isUnproven60Day ? -8 : 0),
+      18,
+      99
+    )
+  );
   const fatigue = Math.round(clamp(fatigueRaw, 4, 92));
   const readiness = Math.round(clamp(fitness - fatigue * 0.85 + postMonthFitnessBonus, -35, 95));
 
@@ -1010,7 +1028,7 @@ export function computeBanisterFitnessFatigue(
     ? postMonthPeakReady
       ? 'Artıyor'
       : 'Veri Yok'
-    : kgs >= 30 || postMonthPeakReady
+    : (kgs >= 30 && !isUnproven60Day) || postMonthPeakReady
       ? 'Artıyor'
       : 'Dengeli';
 
@@ -1030,7 +1048,11 @@ export function computeBanisterFitnessFatigue(
   }
 
   let note = 'Dengeli kondisyon ve tazelik profili.';
-  if (kgs >= 45 && hasPreRaceWork) {
+  if (kgs >= 60 && postMonthFit.isDinclikSpecialist) {
+    note = `${kgs}g ara sonrası kariyerinde dinçlik galibiyeti bulunan nadir profil.`;
+  } else if (isUnproven60Day) {
+    note = `${Math.max(kgs, postMonthFit.daysBeforeToday)}g ara sonrası geçmişinde dinçlik galibiyeti yok (geri çekilme/form eksiği riski).`;
+  } else if (kgs >= 45 && hasPreRaceWork) {
     note = `${kgs}g ara sonrası yarış öncesi güncel idmanla taze hazırlanıyor.`;
   } else if (fatigue >= 45 && kgs <= 6) {
     note = `Çok sık yarış (${kgs}g) nedeniyle yorgunluk riski yüksek.`;
@@ -1072,13 +1094,7 @@ function evaluateJockeyPedigreeAndQuality(
   missingDataNotes: string[];
 } {
   const past = horse.pastRaces || [];
-  const normJ = (horse.jockey || '').toLocaleLowerCase('tr-TR').trim();
-  const normLast = normJ.split('.').pop()?.trim() || normJ;
-
-  const withJockey = past.filter((pr) => {
-    const p = (pr.jockey || '').toLocaleLowerCase('tr-TR');
-    return normLast.length >= 3 && p.includes(normLast);
-  });
+  const withJockey = past.filter((pr) => doesJockeyNameMatch(horse.jockey, pr.jockey));
 
   const rawRate =
     withJockey.length > 0
@@ -1118,7 +1134,7 @@ function evaluateJockeyPedigreeAndQuality(
     let pedScore = 52;
     const pedStr = `${horse.father} ${horse.broodmareSire}`.toLocaleLowerCase('tr-TR');
     if (
-      /turbo|kafkaslı|özhakan|victory gallop|luxor|mendip|kaneko|hakeem|native khan|torok|cappucino|tamerinoğlu|berksoy/i.test(
+      /turbo|kafkaslı|özhakan|victory gallop|luxor|mendip|kaneko|hakeem|native khan|torok|cappucino|tamerinoğlu|berksoy|scarface|kardeşcan|baba mevlan|karaüzüm|ayabakan|altaha|serhantay|haberkan|kurtoğlu|powerscourt|king david|myboycharlie|dubawi|frankel|shamardal|lope de vega|into mischief|kingman|churchill|siyah beyaz|bilgin|baba mevlüt/i.test(
         pedStr
       )
     ) {
@@ -1487,22 +1503,30 @@ export function evaluateRaceIntelligence4(
       );
     }
 
-    const kgs = horse.daysSinceLastRace || 0;
-    const kgsSignal =
-      kgs >= 18 && kgs <= 42
-        ? 0.85
-        : kgs >= 12 && kgs <= 17
-          ? 0.45
-          : kgs >= 45 && fitness.workoutLoadTrend === 'Artıyor'
-            ? 0.7
-            : kgs > 0 && kgs <= 5
-              ? -0.75
-              : 0;
     const { preRaceGallops, hasPreRaceWork, latestPreRaceDate } = filterPreRaceGallops(
       horse,
       targetDateYmd,
       24
     );
+    const kgs = Math.max(horse.daysSinceLastRace || 0, postMonth.daysBeforeToday || 0);
+    const kgsSignal =
+      kgs >= 18 && kgs <= 42
+        ? 0.85
+        : kgs >= 12 && kgs <= 17
+          ? 0.45
+          : kgs >= 60
+            ? postMonth.isDinclikSpecialist
+              ? 0.78
+              : (postMonth.failed60PlusReturns ?? 0) > 0
+                ? -1.08
+                : hasPreRaceWork
+                  ? -0.68
+                  : -0.98
+            : kgs >= 45 && fitness.workoutLoadTrend === 'Artıyor'
+              ? 0.55
+              : kgs > 0 && kgs <= 5
+                ? -0.75
+                : 0;
     const hasTinyClockEdge =
       hasPreRaceWork &&
       preRaceGallops.some(
@@ -1673,6 +1697,59 @@ export function evaluateRaceIntelligence4(
       ? Number((((pd.deepCloser - pd.frontRunner) / 100) * 0.55).toFixed(3))
       : 0;
 
+    const rawBtSec = parseTimeSec(horse.bestTime);
+    const adjBestTimeSec =
+      rawBtSec && rawBtSec > 35 ? rawBtSec + (horse.bestTimeDiffHippodrome ? 0.85 : 0) : null;
+
+    const targetDistMeters = race.distanceMeters || 1400;
+    const sameHippoSurfDistRuns = pastRacesList.filter((pr) => {
+      const prCity = normalizeHippodromeCityKey(pr.city);
+      const cityMatches = Boolean(
+        todayCityKey &&
+          prCity &&
+          (prCity === todayCityKey ||
+            prCity.includes(todayCityKey.slice(0, 4)) ||
+            todayCityKey.includes(prCity.slice(0, 4)))
+      );
+      const distMatches = Math.abs((pr.distance || targetDistMeters) - targetDistMeters) <= 250;
+      return cityMatches && pr.surfaceType === todaySurfNorm && distMatches;
+    });
+    let courseMasteryLogit = 0;
+    if (sameHippoSurfDistRuns.length >= 2) {
+      const nRuns = sameHippoSurfDistRuns.length;
+      const wins = sameHippoSurfDistRuns.filter((r) => r.position === 1).length;
+      const top3 = sameHippoSurfDistRuns.filter((r) => r.position >= 1 && r.position <= 3).length;
+      courseMasteryLogit = clamp(
+        (wins / nRuns - 0.14) * 0.28 + (top3 / nRuns - 0.36) * 0.16,
+        -0.1,
+        0.18
+      );
+    } else if (pastRacesList.length === 0 && surfStatMatch && surfStatMatch.starts >= 3) {
+      const firstsCount = Number.isFinite(surfStatMatch.firsts) ? surfStatMatch.firsts : 0;
+      const placeRatePct = Number.isFinite(surfStatMatch.placeRate) ? surfStatMatch.placeRate : 0;
+      const shrunkWin = (firstsCount + 0.5) / (surfStatMatch.starts + 4);
+      const shrunkPlace =
+        ((surfStatMatch.starts * placeRatePct) / 100 + 1.2) /
+        (surfStatMatch.starts + 4);
+      courseMasteryLogit = clamp(
+        (shrunkWin - 0.12) * 0.32 + (shrunkPlace - 0.33) * 0.16,
+        -0.09,
+        0.14
+      );
+    }
+
+    const equipCloseSynergyLogit =
+      eqDiff.added.length > 0 &&
+      pastRacesList.length > 0 &&
+      pastRacesList[0].position >= 1 &&
+      pastRacesList[0].position <= 5 &&
+      (pastRacesList[0].position <= 3 ||
+        (pastRacesList[0].secondsBehindWinner !== null &&
+          pastRacesList[0].secondsBehindWinner !== undefined &&
+          pastRacesList[0].secondsBehindWinner <= 1.4))
+        ? 0.09
+        : 0;
+
     return {
       horse,
       breed: resolveCanonicalBreed(`${race.type} ${race.groupInfo}`, horse.age, horse.breed || raceBreed),
@@ -1682,17 +1759,24 @@ export function evaluateRaceIntelligence4(
       fitness,
       jq,
       surfaceMoistureFit,
+      energyBalance,
+      adjBestTimeSec,
+      courseMasteryLogit,
+      equipCloseSynergyLogit,
       galopSignal,
       workoutReadiness,
       workJockeySignal: workJockeyEval.signal,
       hasKosuGormePlusForm,
       hasConditionSynergy,
+      hasClassDrop: classDropBoost >= 0.25,
+      hasEquipmentSwitch: eqDiff.changed,
       effWeightNow,
       runningStyle,
       estimatedPacePer100m,
       dna,
       paceBeta,
       hippoBenchSignal: hippoBench.combinedSignal,
+      hippoBenchClosingDelta: hippoBench.avgClosing100Delta,
       postMonth,
       postMonthStepBoost,
       calendarProfile,
@@ -1716,7 +1800,10 @@ export function evaluateRaceIntelligence4(
     };
   });
 
-  // Compute AGF-free Group Balance Factor (Dengeli Grup tespiti: close speed/rating/handicap field)
+  // Compute AGF-free Group Balance Factor & Average Field Weight
+  const avgFieldWeight =
+    perHorseFundamental.reduce((s, x) => s + (x.effWeightNow || 56), 0) /
+    Math.max(1, perHorseFundamental.length);
   const validSpeedScores = perHorseFundamental.map((x) => x.speedClassScore);
   const meanSpeedScore =
     validSpeedScores.reduce((a, b) => a + b, 0) / Math.max(1, validSpeedScores.length);
@@ -1795,6 +1882,21 @@ export function evaluateRaceIntelligence4(
   const synWeightMult = clamp(wSyn5 / avgNonAgfW, 0.72, 1.38);
   const paceWeightMult = clamp((wForm5 * 0.45 + wSyn5 * 0.55) / avgNonAgfW, 0.75, 1.32);
 
+  const validBestTimeSecs = perHorseFundamental
+    .map((x) => x.adjBestTimeSec)
+    .filter((v): v is number => v !== null && Number.isFinite(v) && v > 35)
+    .sort((a, b) => a - b);
+  const medianBestTimeSec =
+    validBestTimeSecs.length >= 3
+      ? validBestTimeSecs[Math.floor(validBestTimeSecs.length / 2)]
+      : null;
+
+  const frontRunnerVals = perHorseFundamental
+    .map((x) => (x.pd.known ? x.pd.frontRunner : 0))
+    .sort((a, b) => b - a);
+  const maxFrontRunner = frontRunnerVals[0] ?? 0;
+  const secondFrontRunner = frontRunnerVals[1] ?? 0;
+
   const preCombined = perHorseFundamental.map((item, idx) => {
     const fVec = fundamentalVectors[idx];
     const condLogit = scoreConditionalLogit(fVec, condWeights);
@@ -1844,19 +1946,121 @@ export function evaluateRaceIntelligence4(
       (isElitePostLayoffCycle ? 0.16 * kosuGormeMult : 0) +
       item.hippoBenchSignal * hippoBenchWeight * 0.28 +
       trajectoryBoost +
-      calendarEdgeLogit;
+      calendarEdgeLogit +
+      item.equipCloseSynergyLogit;
 
     const runnerHasHistory =
       (item.horse.pastRaces?.length || 0) > 0 || (item.horse.gallops?.length || 0) > 0;
-    const dqEvidenceScale = runnerHasHistory
+    const aiLearnBoost = evaluateAiLearningBoostForHorse(
+      item.horse,
+      race,
+      context.aiLearningMemory,
+      {
+        avgWeight: avgFieldWeight,
+        avgHp: avgFieldHp,
+        avgSon20: avgFieldSon20,
+        isHandicapRace,
+        isHotPace: paceRegime === 'Sert',
+        runningStyle: item.runningStyle,
+        hasClassDrop: item.hasClassDrop,
+        hasEquipmentSwitch: item.hasEquipmentSwitch,
+        postMonthStepBoost: item.postMonthStepBoost,
+      }
+    );
+
+    // Pure AGF-free Handicap Weight Physics Compensation (lightweight relief vs heavy burden)
+    let handicapWeightLogit = 0;
+    if (isHandicapRace) {
+      const weightEdge = avgFieldWeight - item.effWeightNow;
+      if (item.effWeightNow <= 54.5 && weightEdge >= 1.5) {
+        handicapWeightLogit = clamp(weightEdge * 0.045 + (item.effWeightNow <= 53.2 ? 0.04 : 0), 0.06, 0.22);
+      } else if (item.effWeightNow >= 59.5 && -weightEdge >= 2.5) {
+        handicapWeightLogit = -clamp((-weightEdge - 1.5) * 0.03, 0.03, 0.13);
+      }
+    }
+
+    // Cross-field Best Time peer comparison (especially sharp pre-enrichment, also reinforces history)
+    let bestTimePeerLogit = 0;
+    if (medianBestTimeSec !== null && item.adjBestTimeSec !== null) {
+      const rawBtEdge = clamp(
+        ((medianBestTimeSec - item.adjBestTimeSec) / Math.max(0.85, item.sf.sigmaSec)) * 0.08,
+        -0.14,
+        0.14
+      );
+      bestTimePeerLogit = (item.horse.pastRaces?.length || 0) > 0 ? rawBtEdge * 0.65 : rawBtEdge;
+    }
+
+    // Start Gate / Draw Bias vs Distance & Field Size (AGF-free)
+    let drawGateLogit = 0;
+    const distMetersNow = race.distanceMeters || 1400;
+    const gateNo = item.horse.startGate || 0;
+    if (distMetersNow <= 1450 && active.length >= 9 && gateNo > 0) {
+      if (gateNo <= 4) {
+        const earlySpeed = item.pd.known ? item.pd.frontRunner + item.pd.earlyPresser * 0.6 : 0;
+        drawGateLogit = earlySpeed >= 35 ? 0.09 : 0.04;
+      } else if (gateNo >= 11 && active.length >= 11) {
+        const isCloser = item.pd.known && item.pd.deepCloser >= 34;
+        drawGateLogit = isCloser ? -0.02 : -0.09;
+      }
+    } else if (distMetersNow >= 1900 && active.length >= 11 && gateNo >= 12) {
+      const isCloser = item.pd.known && item.pd.deepCloser >= 34;
+      drawGateLogit = isCloser ? 0 : -0.04;
+    }
+
+    // Tactical Pace Regime Payoff (AGF-free)
+    let paceTacticalLogit = 0;
+    if (item.pd.known) {
+      if (paceRegime === 'Sert') {
+        if (item.pd.frontRunner >= 44 && item.pd.deepCloser <= 25) {
+          paceTacticalLogit = -0.11;
+        } else if (
+          item.pd.deepCloser >= 34 &&
+          ((item.energyBalance !== null && item.energyBalance >= 0.12) ||
+            item.hippoBenchClosingDelta >= 0.03)
+        ) {
+          paceTacticalLogit = 0.12;
+        }
+      } else if (paceRegime === 'Yavaş') {
+        if (
+          item.pd.frontRunner >= 40 &&
+          item.pd.frontRunner === maxFrontRunner &&
+          maxFrontRunner >= Math.max(22, secondFrontRunner * 1.45)
+        ) {
+          paceTacticalLogit = 0.13;
+        }
+      }
+    }
+
+    const effectiveGapDays = Math.max(item.horse.daysSinceLastRace || 0, item.postMonth?.daysBeforeToday || 0);
+    const isUnproven60Day = effectiveGapDays >= 60 && !item.postMonth?.isDinclikSpecialist;
+    const failed60Plus = (item.postMonth?.failed60PlusReturns ?? 0) > 0;
+    const longLayoffRustLogit = isUnproven60Day
+      ? failed60Plus
+        ? -0.58
+        : item.galopSignal >= 0.55
+          ? -0.36
+          : -0.48
+      : 0;
+
+    const baseDqScale = runnerHasHistory
       ? clamp(0.76 + (item.dna.dataQualityScore - 48) / 220, 0.72, 1.02)
       : fieldFundHistoryCoverage >= 0.35
         ? 0.56
         : 0.44;
+    const dqEvidenceScale = clamp(baseDqScale + aiLearnBoost.sparseHistoryScaleBonus, 0.44, 1.04);
 
     const fundamentalLogit = Number(
       (
-        (handFundamental * fundWeight + condLogit * clogitWeight + evidenceSynergyBoost) *
+        (handFundamental * fundWeight +
+          condLogit * clogitWeight +
+          evidenceSynergyBoost +
+          handicapWeightLogit +
+          bestTimePeerLogit +
+          drawGateLogit +
+          item.courseMasteryLogit +
+          paceTacticalLogit +
+          longLayoffRustLogit +
+          aiLearnBoost.logitBoost) *
         dqEvidenceScale
       ).toFixed(4)
     );
@@ -1938,18 +2142,26 @@ export function evaluateRaceIntelligence4(
     const postLayoffSafGucLift = Math.round(
       Math.min(16, (item.postMonth?.layoffCycleStrength || 0) * 8.5 * (groupBalanceFactor >= 1 ? 1.08 : 0.85))
     );
+    const effGapModelB = Math.max(item.horse.daysSinceLastRace || 0, item.postMonth?.daysBeforeToday || 0);
+    const isUnproven60DayModelB = effGapModelB >= 60 && !item.postMonth?.isDinclikSpecialist;
+    const failed60PlusModelB = (item.postMonth?.failed60PlusReturns ?? 0) > 0;
+
     const safGucScore = Math.round(
       clamp(
         26 +
           Math.pow(Math.max(0.2, fundamentalWinProbPct) / Math.max(14, maxFundProbPct * 1.05), 0.56) * 48 +
           (item.dna.dynamicPower - 50) * 0.34 +
           postLayoffSafGucLift +
-          (fundamentalRank === 1 ? 3 : fundamentalRank === 2 ? 1 : 0),
+          (fundamentalRank === 1 ? 3 : fundamentalRank === 2 ? 1 : 0) -
+          (isUnproven60DayModelB ? (failed60PlusModelB ? 11 : 8) : 0),
         12,
         99
       )
     );
-    const centeredMarketLogit = clamp(item.marketLogit - meanMarketLogit, -1.75, 1.75);
+    const centeredMarketLogit =
+      isHandicapRace || isBalancedGroup
+        ? clamp(item.marketLogit - meanMarketLogit, -1.12, 1.48)
+        : clamp(item.marketLogit - meanMarketLogit, -1.75, 1.75);
 
     const hasPastOrGallop =
       (item.horse.pastRaces?.length || 0) > 0 || (item.horse.gallops?.length || 0) > 0;
@@ -1983,7 +2195,7 @@ export function evaluateRaceIntelligence4(
     }
 
     let underdogLift = 0;
-    if (isLowAgf && evidenceCount >= 2 && hasSubstantiveForm) {
+    if (isLowAgf && !isUnproven60DayModelB && evidenceCount >= 2 && hasSubstantiveForm) {
       const fundEdgeRatio = clamp((fundamentalWinProbPct - item.impliedWinProbPct) / 14, 0, 1.15);
       const pillarStrength =
         (item.hasKosuGormePlusForm ? 0.32 * kosuGormeMult : 0) +
@@ -1994,9 +2206,11 @@ export function evaluateRaceIntelligence4(
         (fundamentalRank <= 2 && hasPastOrGallop ? 0.18 : 0);
       const historyConfidenceMult = hasPastOrGallop
         ? 0.92
-        : item.rawAgf > 0 && item.rawAgf < 4.0
-          ? 0.14
-          : 0.28;
+        : isHandicapRace && item.effWeightNow <= 54.5
+          ? 0.44
+          : item.rawAgf > 0 && item.rawAgf < 4.0
+            ? 0.14
+            : 0.28;
       underdogLift = clamp(pillarStrength * surpFactor * historyConfidenceMult, 0, underdogMaxLift);
     }
 
@@ -2007,6 +2221,7 @@ export function evaluateRaceIntelligence4(
     if (isChalkFav && chalkFactor > 0) {
       const overBetGap = Math.max(0, item.impliedWinProbPct - fundamentalWinProbPct);
       const fatigueOrHeavy =
+        isUnproven60DayModelB ||
         (item.effWeightNow >= 60.5 && item.speedClassScore < 68) ||
         (item.horse.daysSinceLastRace > 0 && item.horse.daysSinceLastRace <= 5 && item.fitness.fatigue >= 44) ||
         item.sf.trendSlope <= -1.4 ||
@@ -2018,15 +2233,18 @@ export function evaluateRaceIntelligence4(
           overBetGap >= 11
             ? ((overBetGap - 8.0) / 36) * 0.42 * (modelFragile || fatigueOrHeavy ? 1.0 : 0.45)
             : 0;
+        const layoffFragilityBoost = isUnproven60DayModelB ? (failed60PlusModelB ? 0.36 : 0.28) : 0;
         chalkPenalty = clamp(
-          (gapPenalty + (fatigueOrHeavy ? 0.38 : 0)) * chalkFactor,
+          (gapPenalty + (fatigueOrHeavy ? 0.34 : 0) + layoffFragilityBoost) * chalkFactor,
           0,
-          chalkMaxPenalty
+          chalkMaxPenalty + (isUnproven60DayModelB ? 0.18 : 0)
         );
       } else if (!hasPastOrGallop && overBetGap >= 18 && modelFragile && item.trajectory.score <= -0.35) {
         chalkFragile = true;
         chalkPenalty = clamp(((overBetGap - 15) / 45) * 0.18 * chalkFactor, 0, 0.22);
       }
+    } else if (isUnproven60DayModelB) {
+      chalkPenalty = failed60PlusModelB ? 0.28 : 0.18;
     }
 
     const agfTrend = computeHistoricalAgfTrend(

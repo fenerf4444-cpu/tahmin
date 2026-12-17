@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>Derbi Arena — GLB hareket demosu</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d1626; color: #fff; font: 14px system-ui, sans-serif; overflow: hidden; touch-action: none; }
+  #hud { position: fixed; left: 0; right: 0; top: 0; padding: 10px 14px; background: linear-gradient(#0d1626cc, #0d162600); }
+  #ctl { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 8px; justify-content: center; padding: 12px 10px calc(12px + env(safe-area-inset-bottom)); background: #0d1626d9; }
+  #ctl { flex-wrap: nowrap; } button { flex: 1; font: 700 13px system-ui; color: #fff; border: 0; border-radius: 18px; padding: 16px 4px; min-width: 0; background: linear-gradient(#3b82f6, #1d4ed8); box-shadow: 0 4px 0 #1e3a8a; }
+  button:active { transform: translateY(3px); box-shadow: 0 1px 0 #1e3a8a; }
+  #whip { background: linear-gradient(#fbbf24, #f59e0b); box-shadow: 0 4px 0 #b45309; color: #1a1a1a; }
+  #rein { background: linear-gradient(#22c55e, #15803d); box-shadow: 0 4px 0 #14532d; }
+  .note { opacity: .7; font-size: 12px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud"><b>Derbi Arena — hareket demosu</b> · <span id="st">yükleniyor…</span><div class="note">Kurgusal demo. TJK ile resmî bağlantısı olmayan bağımsız simülasyon.</div></div>
+<div id="ctl">
+  <button id="slow">◀ Yavaş</button><button id="rein">DİZGİN</button><button id="fast">Hızlı ▶</button><button id="whip">KIRBAÇ</button><button id="cam">Kamera</button><button id="tired">Yorgun</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { HorseController } from './HorseController.js';
+
+const HORSE = new URLSearchParams(location.search).get('horse') ?? '../derbi_at_jokey_mobil.glb';
+const VENUE = new URLSearchParams(location.search).get('venue') ?? '../derbi_hipodrom_mobil.glb';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9cc6ea);
+scene.fog = new THREE.Fog(0x9cc6ea, 250, 900);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x667755, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 300 });
+scene.add(sun, sun.target);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000);
+
+// Pist yolu (hipodrom ile hizalı): ev düzlüğü z = +R, viraj merkezleri x = ±S/2
+const S = 450, R = 129;
+const L = 2 * S + 2 * Math.PI * R;
+function pointAtU(u, off) {
+  u = ((u % L) + L) % L;
+  const half = S / 2, arc = Math.PI * R;
+  if (u < S) return { x: -half + u, z: R + off, h: 0 };
+  if (u < S + arc) { const th = (u - S) / R, r = R + off; return { x: half + r * Math.sin(th), z: r * Math.cos(th), h: -th }; }
+  if (u < 2 * S + arc) return { x: half - (u - S - arc), z: -R - off, h: Math.PI };
+  const th = (u - 2 * S - arc) / R, r = R + off;
+  return { x: -half - r * Math.sin(th), z: -r * Math.cos(th), h: Math.PI - th };
+}
+
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+const [venue, horse] = await Promise.all([loader.loadAsync(VENUE), loader.loadAsync(HORSE)]);
+scene.add(venue.scene);
+// start kapıları yarış koridorunda durur: demoda gizle (oyunda yalnızca yarışın kapısını gösterin)
+for (const n of ['start_gate_1200', 'start_gate_1600', 'start_gate_2000']) { const g = venue.scene.getObjectByName(n); if (g) g.visible = false; }
+
+const meta = horse.scene.userData.derbiArena ?? horse.scene.children[0]?.userData.derbiArena ?? (await (await fetch(HORSE.replace(/(_mobil)?\.glb$/, '.meta.json'))).json());
+const runners = [];
+for (let i = 0; i < 6; i++) {
+  const m = SkeletonUtils.clone(horse.scene);
+  m.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
+  scene.add(m);
+  const ctl = new HorseController(m, horse.animations, meta);
+  runners.push({ m, ctl, u: 60 - i * 3.5, lane: 1.5 + i * 1.6, v: 0, target: 15 + (i % 3) * 0.6, player: i === 0 });
+}
+const P = runners[0];
+let rein = false, tired = false, camMode = 0;
+const st = document.getElementById('st');
+let steps = 0;
+P.ctl.onFootfall(() => steps++);
+const hold = (id, on, off) => { const b = document.getElementById(id); b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); };
+hold('rein', () => (rein = true), () => (rein = false));
+document.getElementById('fast').onclick = () => (P.target = Math.min(18.5, P.target + 1.5));
+document.getElementById('slow').onclick = () => (P.target = Math.max(0, P.target - 3));
+document.getElementById('whip').onclick = () => { if (P.ctl.whip()) P.boost = 1.6; };
+document.getElementById('cam').onclick = () => (camMode = (camMode + 1) % 3);
+document.getElementById('tired').onclick = () => { tired = !tired; P.target = tired ? 3.6 : 15; };
+addEventListener('keydown', (e) => { if (e.code === 'Space') document.getElementById('whip').click(); if (e.code === 'ArrowUp') document.getElementById('fast').click(); if (e.code === 'ArrowDown') rein = true; if (e.code === 'KeyC') camMode = (camMode + 1) % 3; });
+addEventListener('keyup', (e) => { if (e.code === 'ArrowDown') rein = false; });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+const clock = new THREE.Clock();
+const camPos = new THREE.Vector3(), look = new THREE.Vector3();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(0.05, clock.getDelta());
+  for (const r of runners) {
+    const tgt = r.player ? (rein ? Math.min(r.target, 13.5) : r.target) + (r.boost ?? 0) : r.target;
+    r.boost = Math.max(0, (r.boost ?? 0) - dt * 1.1);
+    r.v += (tgt - r.v) * (1 - Math.exp(-dt * 1.4));
+    r.u += r.v * dt;
+    const p = pointAtU(r.u, r.lane);
+    r.m.position.set(p.x, 0, p.z);
+    r.m.rotation.y = -p.h + Math.PI / 2; // model +Z ileri → yön h
+    r.ctl.update(dt, r.v, { rein: r.player && rein, tired: r.player && tired, sprint: r.v > 16.8 });
+  }
+  const p = pointAtU(P.u, P.lane), fx = Math.cos(p.h), fz = Math.sin(p.h);
+  if (camMode === 0) camPos.set(p.x - fx * 7 + fz * 2.5, 3.0, p.z - fz * 7 - fx * 2.5);
+  else if (camMode === 1) camPos.set(p.x + fz * 7, 1.6, p.z - fx * 7);
+  else camPos.set(p.x + fx * 6 - fz * 3, 1.2, p.z + fz * 6 + fx * 3);
+  camera.position.lerp(camPos, 1 - Math.exp(-dt * 5));
+  look.set(p.x + fx * 1.5, 1.2, p.z + fz * 1.5);
+  camera.lookAt(look);
+  sun.position.set(p.x + 40, 80, p.z + 30);
+  sun.target.position.set(p.x, 0, p.z);
+  st.textContent = `${(P.v * 3.6).toFixed(0)} km/s · ${P.ctl.current} · adım ${steps}`;
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

@@ -18,6 +18,7 @@ import {
   IntelligenceContext,
   lookupEmpiricalEntityStat,
 } from './raceIntelligence';
+import { evaluateAiLearningBoostForHorse } from './aiLearningService';
 import { buildParamStoreFromSettings } from './selfcal/registry';
 import {
   buildHippodromeSurfaceBenchmarks,
@@ -142,10 +143,20 @@ function getSurfaceTypeNormalized(surface: string): 'KUM' | 'ÇİM' | 'SENTETİK
  * Normalize a past race time to speed-per-100m adjusted for distance, surface parity & track variant (going).
  */
 function getNormalizedPacePer100m(past: PastRace, targetDistance: number, targetSurface: string): number | null {
-  if (!past.speedPer100m || past.position <= 0 || past.position > 12) return null;
-  if (past.speedPer100m < 5.0 || past.speedPer100m > 9.0) return null;
+  if (past.position <= 0 || past.position > 12) return null;
+  let pace = past.speedPer100m || 0;
+  if (
+    (!pace || pace < 5.0 || pace > 9.0) &&
+    typeof past.winnerTimeSeconds === 'number' &&
+    past.winnerTimeSeconds > 35 &&
+    past.secondsBehindWinner !== null &&
+    past.secondsBehindWinner !== undefined &&
+    past.distance >= 800
+  ) {
+    pace = (past.winnerTimeSeconds + Math.max(0, past.secondsBehindWinner)) / (past.distance / 100);
+  }
+  if (!pace || pace < 5.0 || pace > 9.0) return null;
 
-  let pace = past.speedPer100m;
   const distDiff100 = (targetDistance - past.distance) / 100;
   pace += distDiff100 * 0.044;
 
@@ -161,9 +172,14 @@ function getNormalizedPacePer100m(past: PastRace, targetDistance: number, target
   if (cond.includes('ağır') || cond.includes('çok nemli')) pace -= 0.17;
   else if (cond.includes('nemli') || cond.includes('yumuşak')) pace -= 0.075;
 
-  // Small position penalty adjustment (horses finishing well back likely ran wide or eased)
-  if (past.position > 5) {
-    pace += (past.position - 5) * 0.015;
+  // Position penalty only when finish margin is unknown or clearly beaten (> 1.2s), halved on late breaks
+  const farMargin =
+    past.secondsBehindWinner === null ||
+    past.secondsBehindWinner === undefined ||
+    past.secondsBehindWinner > 1.2;
+  if (past.position > 5 && farMargin) {
+    const rawPenalty = (past.position - 5) * 0.015;
+    pace += past.lateBreak ? rawPenalty * 0.5 : rawPenalty;
   }
 
   return pace;
@@ -423,12 +439,36 @@ export function scoreRaceHorses(
     if (h.bestTime) {
       const btSec = parseRaceTimeToSeconds(h.bestTime);
       if (btSec && todayDist >= 800) {
-        const btPer100 = btSec / (todayDist / 100);
-        if (btPer100 >= 5.2 && btPer100 <= 8.5) {
-          weightedPaces.push({
-            pace: h.bestTimeDiffHippodrome ? btPer100 + 0.04 : btPer100,
-            w: weightedPaces.length > 0 ? 0.18 : 0.65,
-          });
+        const descClean = (h.bestTimeDesc || '').replace(/\b\d{1,2}\.\d{1,2}\.\d{2,4}\b/g, ' ');
+        const descDistMatch = descClean.match(
+          /\b(800|900|1000|1100|1200|1300|1400|1500|1600|1700|1800|1900|2000|2100|2200|2400|2600|2800|3000|3200)\s*(?:m\b|metre\b)?/i
+        );
+        const parsedDescDist = descDistMatch ? parseInt(descDistMatch[1], 10) : null;
+        const impliedPer100Today = btSec / (todayDist / 100);
+        const useDescDist =
+          parsedDescDist !== null &&
+          Math.abs(parsedDescDist - todayDist) > 50 &&
+          (impliedPer100Today < 5.2 || impliedPer100Today > 8.5 || Boolean(descDistMatch));
+        const refDist = useDescDist && parsedDescDist ? parsedDescDist : todayDist;
+        let btPer100 = btSec / (refDist / 100);
+        if (btPer100 >= 5.0 && btPer100 <= 8.8) {
+          if (refDist !== todayDist) {
+            btPer100 += ((todayDist - refDist) / 100) * 0.044;
+          }
+          const descSurf = getSurfaceTypeNormalized(descClean);
+          const todaySurf = getSurfaceTypeNormalized(race.surface);
+          if (descSurf !== 'DİĞER' && todaySurf !== 'DİĞER' && descSurf !== todaySurf) {
+            if (descSurf === 'KUM' && todaySurf === 'ÇİM') btPer100 -= 0.18;
+            else if (descSurf === 'ÇİM' && todaySurf === 'KUM') btPer100 += 0.18;
+            else if (descSurf === 'SENTETİK' && todaySurf === 'ÇİM') btPer100 -= 0.08;
+            else if (descSurf === 'ÇİM' && todaySurf === 'SENTETİK') btPer100 += 0.08;
+          }
+          if (btPer100 >= 5.2 && btPer100 <= 8.5) {
+            weightedPaces.push({
+              pace: h.bestTimeDiffHippodrome ? btPer100 + 0.04 : btPer100,
+              w: weightedPaces.length > 0 ? 0.18 : 0.65,
+            });
+          }
         }
       }
     }
@@ -820,6 +860,15 @@ export function scoreRaceHorses(
       }
     }
 
+    const hiddenCloseEfforts = last3.filter((r) => {
+      if (r.position < 5) return false;
+      const sbw = r.secondsBehindWinner;
+      if (sbw === null || sbw === undefined || !Number.isFinite(sbw)) return false;
+      const pastTier = inferRaceClassTier(`${r.raceClass} ${r.group}`);
+      const tougherClass = pastTier >= todayClassTier + 1.0 || (avgHp > 0 && (r.fieldAvgHp || 0) >= avgHp + 6);
+      return sbw <= 1.15 || (tougherClass && sbw <= 1.40);
+    });
+
     if (closeMarginStarts.length > 0) {
       const bestMarginRace = closeMarginStarts[0];
       const bonus = bestMarginRace.position >= 4 ? 0.13 : 0.08;
@@ -837,6 +886,12 @@ export function scoreRaceHorses(
           `Son startlarında kazananla çok yakın farkla (${bestMarginRace.margin}) ${bestMarginRace.position}. bitirdi`
         );
       }
+    } else if (hiddenCloseEfforts.length > 0) {
+      const hidden = hiddenCloseEfforts[0];
+      formRatio = Math.min(1, formRatio + 0.09);
+      insights.push(
+        `Kâğıtta ${hidden.position}. görünse de kazananın sadece ${hidden.secondsBehindWinner?.toFixed(2)} sn gerisinde gizli form sergiledi`
+      );
     }
 
     if (lateBreakRecoveries.length > 0) {
@@ -1035,22 +1090,35 @@ export function scoreRaceHorses(
                 ? `${postMonthState.layoffDays}g uzun ara sonrası ilk ${postMonthState.runsAfterMonthBreak + 1} koşu penceresinde İlk-5 / yakın derece ile geldi`
                 : `${postMonthState.layoffDays}g (1+ ay) ara sonrası ${postMonthState.runsAfterMonthBreak}. koşusunu tamamladı — nefesini açıp ritim kazanıyor`
         );
+      } else if (kgs >= 60 && !postMonthState.isDinclikSpecialist) {
+        const hasFailed60 = (postMonthState.failed60PlusReturns ?? 0) > 0;
+        layoffRatio = hasFailed60
+          ? 0.20
+          : hasPostBreakSharpGallop
+            ? 0.38
+            : hasGallops
+              ? 0.28
+              : 0.20;
+        restCycleLabel = hasFailed60 ? '60+g Riskli Ara (Başarısız)' : '60+g Ara (Dinçlik Yok)';
+        layoffNote = hasFailed60
+          ? `${kgs}g uzun aradan dönüyor; önceki 60+g ara dönüşünde başarılı olamadı`
+          : `${kgs}g aradan dönüyor; geçmişte uzun ara (dinçlik) galibiyeti bulunmuyor`;
       } else if (kgs >= 30) {
         if (hasPostBreakSharpGallop) {
-          layoffRatio = kgs >= 60 ? 0.80 : 0.86;
+          layoffRatio = 0.86;
           isLayoffTarget = true;
-          restCycleLabel = kgs >= 60 ? 'Uzun Ara + İdmanlı' : '1+ Ay Ara + İdmanlı';
+          restCycleLabel = '1+ Ay Ara + İdmanlı';
           layoffNote = `${kgs} günlük ara sonrası güncel idmanla diri dönüyor`;
           insights.push(
             `${kgs} günlük (~${Math.max(1, Math.floor(kgs / 30))} ay) ara döneminde yarış öncesi idmanla diri hazırlandı`
           );
         } else if (hasGallops || hasSmartMoneyEdge) {
-          layoffRatio = kgs >= 60 ? 0.60 : 0.72;
-          restCycleLabel = kgs >= 60 ? 'Uzun Ara Dönüşü' : '1+ Ay Ara Dönüşü';
+          layoffRatio = 0.72;
+          restCycleLabel = '1+ Ay Ara Dönüşü';
           layoffNote = `${kgs} günlük aradan dönüyor`;
         } else {
-          layoffRatio = kgs >= 60 ? 0.34 : 0.46;
-          restCycleLabel = kgs >= 60 ? 'Uzun Ara Dönüşü' : '1+ Ay Ara Dönüşü';
+          layoffRatio = 0.46;
+          restCycleLabel = '1+ Ay Ara Dönüşü';
           layoffNote = `${kgs} gündür start almadı`;
         }
       } else if (isFreshRestWindow) {
@@ -1104,15 +1172,26 @@ export function scoreRaceHorses(
         layoffRatio = strongQuick ? 0.80 : 0.50;
         restCycleLabel = strongQuick ? 'Formda Hızlı Dönüş' : 'Sık Koşmuş';
         layoffNote = strongQuick ? `Kısa arada (${kgs}g) formunu koruyarak hızlı dönüyor` : `Kısa arayla (${kgs}g) yeniden start alıyor`;
+      } else if (kgs >= 60 && postMonthState.isDinclikSpecialist) {
+        layoffRatio = hasPostBreakSharpGallop ? 0.96 : 0.90;
+        isLayoffTarget = true;
+        isRestedPrepPeak = true;
+        restCycleLabel = postMonthState.label;
+        layoffNote = `${kgs}g ara dönüşü · kariyerde dinçlik galibiyeti kanıtlı`;
+      } else if (kgs >= 60) {
+        const hasFailed60 = (postMonthState.failed60PlusReturns ?? 0) > 0;
+        layoffRatio = hasFailed60 ? 0.20 : hasPostBreakSharpGallop ? 0.38 : hasGallops ? 0.28 : 0.20;
+        restCycleLabel = hasFailed60 ? '60+g Riskli Ara (Başarısız)' : '60+g Ara (Dinçlik Yok)';
+        layoffNote = `${kgs}g aradan dönüyor; dinçlik yarışı galibiyeti verisi yok`;
       } else if (kgs >= 30) {
         if (hasPostBreakSharpGallop) {
-          layoffRatio = kgs >= 60 ? 0.78 : 0.85;
+          layoffRatio = 0.85;
           isLayoffTarget = true;
-          restCycleLabel = kgs >= 60 ? 'Uzun Ara + İdmanlı' : '1+ Ay Ara + İdmanlı';
+          restCycleLabel = '1+ Ay Ara + İdmanlı';
           layoffNote = `${kgs}g dinlenme arasından keskin idmanlarla diri dönüyor`;
         } else {
-          layoffRatio = hasSmartMoneyEdge ? 0.60 : kgs >= 60 ? 0.36 : 0.48;
-          restCycleLabel = kgs >= 60 ? 'Uzun Ara Dönüşü' : '1+ Ay Ara Dönüşü';
+          layoffRatio = hasSmartMoneyEdge ? 0.60 : 0.48;
+          restCycleLabel = '1+ Ay Ara Dönüşü';
           layoffNote = `${kgs} günlük dinlenme arasından dönüyor`;
         }
       } else if (kgs > 0 && kgs < 5) {
@@ -1260,7 +1339,10 @@ export function scoreRaceHorses(
     let hasStrongHpEdge = false;
 
     if (horse.handicap > 0 && avgHp > 0) {
-      const zHp = (horse.handicap - avgHp) / hpStd;
+      const rawZHp = (horse.handicap - avgHp) / hpStd;
+      // In Handicap races, lower HP is compensated by lighter weight; do not double-penalize <= 54.5kg runners
+      const zHp =
+        isHandicapRace && effectiveWeight <= 54.5 && rawZHp < 0 ? rawZHp * 0.32 : rawZHp;
       const zEff = (horseHpEff - avgHpEff) / hpEffStd;
       const combinedHpZ = isHandicapRace
         ? zHp * 0.35 + zEff * 0.65
@@ -1315,11 +1397,22 @@ export function scoreRaceHorses(
     if (horse.apprenticeAllowance >= 2 && (isHandicapRace || horse.handicap >= avgHp - 3)) {
       weightPart = Math.min(1, weightPart + 0.07);
     }
+    const hasBasicReadinessForLight =
+      horse.handicap === 0 ||
+      horse.handicap >= avgHp - 18 ||
+      hasHistory ||
+      hasGallops ||
+      horse.son20 >= avgSon20 * 0.85 ||
+      /kg|sk|db|k|t/i.test(horse.equipment || '');
     const isLightweightEdge =
-      (isHandicapRace && (weightDelta >= 2.0 || (effectiveWeight <= 54.0 && avgWeight >= 55.5)) && (horse.handicap === 0 || horse.handicap >= avgHp - 5)) ||
-      (!isHandicapRace && weightDelta >= 2.2 && (horse.handicap >= avgHp || winsInSon6 >= 1 || horse.son20 >= avgSon20 + 1.5));
+      (isHandicapRace &&
+        (weightDelta >= 1.8 || (effectiveWeight <= 54.5 && avgWeight >= 55.2)) &&
+        hasBasicReadinessForLight) ||
+      (!isHandicapRace &&
+        weightDelta >= 2.2 &&
+        (horse.handicap >= avgHp || winsInSon6 >= 1 || horse.son20 >= avgSon20 + 1.5));
     if (isLightweightEdge) {
-      weightPart = Math.min(1, weightPart + 0.09);
+      weightPart = Math.min(1, weightPart + (isHandicapRace && effectiveWeight <= 54.0 ? 0.12 : 0.09));
       insights.push(
         `Nitelikli hafif siklet avantajı (${effectiveWeight.toFixed(1)} kg · grup ort. ${avgWeight.toFixed(1)} kg)`
       );
@@ -1331,6 +1424,22 @@ export function scoreRaceHorses(
         hasWeightDrop = true;
         weightPart = Math.min(1, weightPart + 0.22);
         insights.push(`Son koşusuna göre ${weightDrop.toFixed(1)} kg siklet avantajı`);
+      }
+    }
+    if (!hasWeightDrop && pastRaces.length > 0) {
+      const placedSameSurf = pastRaces.filter(
+        (r) => r.surfaceType === targetSurfaceNorm && r.position >= 1 && r.position <= 3 && r.weight > 0
+      );
+      if (placedSameSurf.length > 0) {
+        const bestProvenKg = Math.max(...placedSameSurf.map((r) => r.weight));
+        const provenWeightDrop = bestProvenKg - effectiveWeight;
+        if (provenWeightDrop >= 2.0) {
+          hasWeightDrop = true;
+          weightPart = Math.min(1, weightPart + 0.14);
+          insights.push(
+            `Bu pistte tabela yaptığı siklete (${bestProvenKg} kg) göre ${provenWeightDrop.toFixed(1)} kg daha hafif`
+          );
+        }
       }
     }
 
@@ -1389,12 +1498,16 @@ export function scoreRaceHorses(
         sAcc += distTop3 * 0.22;
       }
 
-      const normJockey = horse.jockey.replace(/\s+/g, '').toLowerCase();
-      const jockeyWins = pastRaces.filter((r) => {
-        const pLast = r.jockey.split('.').pop()?.toLowerCase() || '';
-        return pLast.length >= 3 && normJockey.includes(pLast) && r.position <= 2;
-      }).length;
-      sAcc += Math.min(0.14, jockeyWins * 0.07);
+      const sameJockeyPast = pastRaces.filter((r) => doesJockeyNameMatch(horse.jockey, r.jockey));
+      const jockeyWins = sameJockeyPast.filter((r) => r.position === 1).length;
+      const jockeyTop2 = sameJockeyPast.filter((r) => r.position >= 1 && r.position <= 2).length;
+      const jockeyTop3 = sameJockeyPast.filter((r) => r.position >= 1 && r.position <= 3).length;
+      sAcc += Math.min(0.14, jockeyTop2 * 0.07);
+      if (jockeyWins >= 1 || jockeyTop3 >= 2) {
+        insights.push(
+          `Bugünkü jokeyi ${horse.jockey} ile geçmişte ${jockeyWins} birincilik, ${jockeyTop3} ilk-3 uyumu`
+        );
+      }
 
       if (frontRunnerCount === 1 && runningStyle === 'Kaçak') {
         sAcc += 0.11;
@@ -1693,6 +1806,50 @@ export function scoreRaceHorses(
       learnedWeightSignalBoost = Number(Math.max(-3.6, Math.min(3.6, rawLearnedDelta)).toFixed(2));
     }
 
+    const aiLearningEval = evaluateAiLearningBoostForHorse(horse, race, options.aiLearningMemory, {
+      avgWeight,
+      avgHp,
+      avgSon20,
+      isHandicapRace,
+      isHotPace: frontRunnerCount >= 3 || intel.paceRegime === 'Sert',
+      runningStyle,
+      hasClassDrop: isClassDrop,
+      hasEquipmentSwitch,
+      postMonthStepBoost: postMonthState.layoffCycleStrength,
+    });
+    if (aiLearningEval.insights.length > 0) {
+      insights.push(...aiLearningEval.insights);
+    }
+
+    const effectiveTodayGap = Math.max(kgs, postMonthState.daysBeforeToday || 0);
+    const isUnprovenLongLayoff = effectiveTodayGap >= 60 && !postMonthState.isDinclikSpecialist;
+    const hasFailedLongLayoff = (postMonthState.failed60PlusReturns ?? 0) > 0;
+    const longLayoffPenaltyPts = isUnprovenLongLayoff
+      ? hasFailedLongLayoff
+        ? 9.5
+        : hasPostBreakSharpGallop
+          ? 6.5
+          : 8.2
+      : 0;
+    const longLayoffWarning =
+      effectiveTodayGap >= 60
+        ? postMonthState.isDinclikSpecialist
+          ? `Dinçlik Uzmanı (${effectiveTodayGap}g Ara): Geçmişte uzun ara sonrası kazanma kanıtı mevcut.`
+          : hasFailedLongLayoff
+            ? `Uzun Ara Riski (${effectiveTodayGap}g): 60+ gündür koşmuyor; geçmişte dinçlik galibiyeti yok ve önceki uzun ara dönüşünde başarısız olmuş (geri çekilme/tedavi/form eksiği riski).`
+            : `Uzun Ara Riski (${effectiveTodayGap}g): 60+ gündür koşmuyor; geçmişte uzun aradan sonra dinçlik galibiyeti yok (geri çekilme/tedavi/form eksiği riski).`
+        : undefined;
+    const longLayoffSeverity: ScoreBreakdown['longLayoffSeverity'] =
+      effectiveTodayGap >= 60
+        ? postMonthState.isDinclikSpecialist
+          ? 'dinclik'
+          : 'risk'
+        : undefined;
+
+    if (longLayoffWarning && longLayoffSeverity === 'risk') {
+      insights.unshift(longLayoffWarning);
+    }
+
     const rawTotalLegacy =
       agfScore +
       formScore +
@@ -1704,6 +1861,8 @@ export function scoreRaceHorses(
       precisionDelta +
       postLayoffCycleAlgoBoost +
       learnedWeightSignalBoost +
+      aiLearningEval.scoreDelta -
+      longLayoffPenaltyPts +
       agfTrend.scoreContribution * 0.85;
     const v1LegacyScore = Math.max(5, Math.min(99, Math.round(rawTotalLegacy)));
 
@@ -1726,8 +1885,10 @@ export function scoreRaceHorses(
                 (horseIntel.safGucScore - 50) * 0.14 +
                 (v1LegacyScore - 50) * 0.14 +
                 horseIntel.calibratedDetail.calibrationDeltaPts * 0.12 +
-                postLayoffCycleAlgoBoost * 0.34 +
+                postLayoffCycleAlgoBoost * 0.24 +
                 learnedWeightSignalBoost * 0.55 +
+                aiLearningEval.scoreDelta * 0.65 -
+                longLayoffPenaltyPts * 0.72 +
                 (horseIntel.reconciliationTag === 'Değerli Sürpriz'
                   ? 2.2
                   : horseIntel.reconciliationTag === 'Onaylı Favori'
@@ -1753,7 +1914,9 @@ export function scoreRaceHorses(
                   (horseIntel.top4ProbPct / 100) * 10) *
                   0.42 +
                 trajectory.score * 4.2 +
-                postLayoffCycleAlgoBoost * 0.28 +
+                postLayoffCycleAlgoBoost * 0.22 +
+                aiLearningEval.scoreDelta * 0.68 -
+                longLayoffPenaltyPts * 0.75 +
                 (horseIntel.reconciliationTag === 'Değerli Sürpriz' ? 3.0 : 0) -
                 (horseIntel.reconciliationTag === 'Şişmiş Favori Riski' ? 2.5 : 0)
             )
@@ -1873,16 +2036,13 @@ export function scoreRaceHorses(
       }
     }
 
-    const normJockeyName = horse.jockey.replace(/\s+/g, '').toLowerCase();
-    const jockeySameSurfRuns = pastRaces.filter((r) => {
-      const pLast = r.jockey.split('.').pop()?.toLowerCase() || '';
-      return pLast.length >= 3 && normJockeyName.includes(pLast) && r.surfaceType === targetSurfaceNorm;
-    });
+    const jockeySameSurfRuns = pastRaces.filter(
+      (r) => doesJockeyNameMatch(horse.jockey, r.jockey) && r.surfaceType === targetSurfaceNorm
+    );
     const jockeySameSurfTop3 = jockeySameSurfRuns.filter((r) => r.position >= 1 && r.position <= 3).length;
-    const jockeyAllWins = pastRaces.filter((r) => {
-      const pLast = r.jockey.split('.').pop()?.toLowerCase() || '';
-      return pLast.length >= 3 && normJockeyName.includes(pLast) && r.position === 1;
-    }).length;
+    const jockeyAllWins = pastRaces.filter(
+      (r) => doesJockeyNameMatch(horse.jockey, r.jockey) && r.position === 1
+    ).length;
     const trainerNote =
       empTrainer && empTrainer.starts >= 3
         ? ` Antrenör ${horse.trainer} son 20g %${empTrainer.top3RatePct.toFixed(0)} tabela (${empTrainer.starts} koşu).`
@@ -1945,6 +2105,14 @@ export function scoreRaceHorses(
     } else if (recentLongBreakDays >= 30 && racesSinceLongBreak <= 3) {
       layoffDetailParts.push(
         `${recentLongBreakDays} günlük (~${Math.max(1, Math.floor(recentLongBreakDays / 30))} ay) ara sonrası ${racesSinceLongBreak}. koşusunda yarış görerek açıldı; kademeli formuyla piste çıkıyor.`
+      );
+    } else if (kgs >= 60) {
+      layoffDetailParts.push(
+        `${kgs} gündür yarış koşmadı (geri çekilme, tedavi veya dinlenme süreci olabilir); geçmiş kariyerinde uzun ara sonrası dinçlik galibiyeti bulunmuyor${
+          hasPostBreakSharpGallop
+            ? ', güncel idmanı olsa da yarış nefesi riski ön planda tutulmalı.'
+            : ' ve yarış nefesi eksik görünüyor.'
+        }`
       );
     } else if (kgs >= 30) {
       layoffDetailParts.push(
@@ -2038,6 +2206,8 @@ export function scoreRaceHorses(
       },
       postMonthStateLabel: postMonthState.label,
       postMonthCycleTag: postMonthState.cyclePatternTag,
+      longLayoffWarning,
+      longLayoffSeverity,
       hippoBenchmarkNote,
       standardDeltaPer100m: hippoBench.avgSpeedDeltaPer100,
       son800DeltaPer100m: hippoBench.avgSon800Delta,

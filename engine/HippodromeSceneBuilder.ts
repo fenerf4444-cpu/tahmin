@@ -8,6 +8,14 @@ import {
   SurfaceType,
   WeatherType,
 } from '../types/game';
+import { loadDerbiVenueTemplate } from './DerbiAssetLoader';
+import {
+  cloudSky,
+  createCrowd,
+  CrowdHandle,
+  enhanceVenueSurfaces,
+  HoofDust,
+} from './DerbiVenueDetail';
 import {
   createAdBoardTexture,
   createDistanceMarkerTexture,
@@ -27,15 +35,27 @@ export interface HippodromeSceneBundle {
   finishLinePos: THREE.Vector3;
   finishLineHeading: number;
   gateDoors: THREE.Group[];
+  emitHoofDust: (
+    x: number,
+    z: number,
+    heading: number,
+    v: number,
+    surface: string,
+    wet: boolean,
+    n?: number
+  ) => void;
   updateWeatherAndEffects: (
     dt: number,
     horses: HorseSimState[],
     focusPos: THREE.Vector3,
     gateOpened: boolean,
     dynamicWeather?: DynamicWeatherState,
-    isReplay?: boolean
+    isReplay?: boolean,
+    viewportHeightPx?: number
   ) => void;
   setQuality: (q: GraphicsQuality) => void;
+  resetGate: () => void;
+  applyWeatherPreset: (weather: WeatherType) => void;
   dispose: () => void;
 }
 
@@ -226,6 +246,11 @@ export function buildHippodromeScene(params: {
   };
 
   const scene = new THREE.Scene();
+  const proceduralStaticGroup = new THREE.Group();
+  scene.add(proceduralStaticGroup);
+  let disposedScene = false;
+  let glbRoot: THREE.Group | null = null;
+  const glbFloodLampMats: THREE.MeshStandardMaterial[] = [];
 
   // Mandatory studio reflection environment via RoomEnvironment
   if (!renderer.getContext().isContextLost()) {
@@ -238,10 +263,94 @@ export function buildHippodromeScene(params: {
     pmremGenerator.dispose();
   }
 
-  const palette = getWeatherPalette(weather, hippo);
-  scene.background = new THREE.Color(palette.skyColor);
+  let palette = getWeatherPalette(weather, hippo);
+  let activeWeather = weather;
+  const skyCache = new Map<string, THREE.CanvasTexture>();
+  const useCloudPanorama = (w: WeatherType) =>
+    w === 'sunny' || w === 'partly_cloudy' || w === 'windy' || w === 'night';
+  const getCloudPanoramaTex = (isNight: boolean): THREE.CanvasTexture => {
+    const key = isNight ? 'night' : 'day';
+    let t = skyCache.get(key);
+    if (!t) {
+      t = cloudSky(isNight);
+      skyCache.set(key, t);
+      disposables.push(t);
+    }
+    return t;
+  };
+  scene.background = useCloudPanorama(weather)
+    ? getCloudPanoramaTex(palette.isNight)
+    : new THREE.Color(palette.skyColor);
   scene.fog = new THREE.FogExp2(palette.fogColor, palette.fogDensity);
   renderer.toneMappingExposure = palette.exposure;
+
+  const getSkyZenithHex = (w: WeatherType): string => {
+    switch (w) {
+      case 'night':
+        return '#040812';
+      case 'sunset':
+        return '#362d59';
+      case 'heavy_rain':
+        return '#2c3947';
+      case 'light_rain':
+        return '#415263';
+      case 'foggy':
+        return '#94a3b8';
+      case 'overcast':
+        return '#64748b';
+      case 'partly_cloudy':
+        return '#3b82c4';
+      case 'windy':
+        return '#2e6da4';
+      case 'sunny':
+      default:
+        return '#2563a8';
+    }
+  };
+
+  const skyUniforms = {
+    uTopColor: { value: new THREE.Color(getSkyZenithHex(weather)) },
+    uHorizonColor: { value: new THREE.Color(palette.skyColor) },
+    uSunColor: { value: new THREE.Color(palette.sunColor) },
+    uSunDir: { value: new THREE.Vector3(...palette.sunPos).normalize() },
+    uSunGlow: { value: weather === 'sunset' ? 0.55 : weather === 'sunny' ? 0.25 : 0.06 },
+  };
+  const skyDomeGeo = trackGeo(new THREE.SphereGeometry(950, 28, 16));
+  const skyDomeMat = trackMat(
+    new THREE.ShaderMaterial({
+      uniforms: skyUniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTopColor;
+        uniform vec3 uHorizonColor;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunDir;
+        uniform float uSunGlow;
+        varying vec3 vWorldDir;
+        void main() {
+          float h = clamp(vWorldDir.y, 0.0, 1.0);
+          float blend = pow(h, 0.52);
+          vec3 sky = mix(uHorizonColor, uTopColor, blend);
+          float sunDot = max(0.0, dot(normalize(vWorldDir), normalize(uSunDir)));
+          sky += uSunColor * pow(sunDot, 10.0) * uSunGlow;
+          gl_FragColor = vec4(sky, 1.0);
+        }
+      `,
+    })
+  );
+  const skyDome = new THREE.Mesh(skyDomeGeo, skyDomeMat);
+  skyDome.frustumCulled = false;
+  skyDome.visible = !useCloudPanorama(weather);
+  scene.add(skyDome);
 
   // Lighting Rig (Key + Hemisphere + subtle Rim)
   const keyLight = new THREE.DirectionalLight(palette.sunColor, palette.sunIntensity);
@@ -296,7 +405,7 @@ export function buildHippodromeScene(params: {
   const outerGround = new THREE.Mesh(outerGroundGeo, outerGroundMat);
   outerGround.position.y = -0.06;
   outerGround.receiveShadow = true;
-  scene.add(outerGround);
+  proceduralStaticGroup.add(outerGround);
 
   // ---------------- DYNAMIC GROUND WEAR & DEEPENING TRACK SHADER ----------------
   // Wear texture dimensions: W=192 across track width (0=inside rail, 1=outside rail),
@@ -469,7 +578,7 @@ export function buildHippodromeScene(params: {
   // Higher-tessellation track ribbon (560 rings x 14 lateral segments across lanes) so vertex displacement is crisp
   const segments = 560;
   const acrossSegs = 14;
-  const halfW = hippo.trackWidth * 0.5;
+  const halfW = (track.effectiveTrackWidth ?? hippo.trackWidth) * 0.5;
   const ribbonPositions: number[] = [];
   const ribbonUvs: number[] = [];
   const ribbonWearUvs: number[] = [];
@@ -478,12 +587,12 @@ export function buildHippodromeScene(params: {
   for (let i = 0; i <= segments; i++) {
     const frac = i / segments;
     const s = frac * track.lapLength;
-    const c = track.sampleCenterline(s);
+    const c = track.sampleSurfaceCenterline(s);
     const bankOuter = track.getTurnBankFactor(s) * 0.28;
 
     for (let j = 0; j <= acrossSegs; j++) {
       const aFrac = j / acrossSegs; // 0 = inside rail, 1 = outside rail
-      const latOffset = -halfW + aFrac * hippo.trackWidth;
+      const latOffset = -halfW + aFrac * (halfW * 2);
       const px = c.x + c.normalX * latOffset;
       const pz = c.z + c.normalZ * latOffset;
       const py = aFrac * bankOuter;
@@ -514,7 +623,7 @@ export function buildHippodromeScene(params: {
   trackRibbonGeo.computeVertexNormals();
   const trackMesh = new THREE.Mesh(trackRibbonGeo, trackMatPbr);
   trackMesh.receiveShadow = true;
-  scene.add(trackMesh);
+  proceduralStaticGroup.add(trackMesh);
 
   // Groomed Outer & Inner Maintenance Verge Strips so the racing corridor separates sharply
   const buildVergeStrip = (latStart: number, latEnd: number, mat: THREE.Material) => {
@@ -522,7 +631,7 @@ export function buildHippodromeScene(params: {
     const idx: number[] = [];
     for (let i = 0; i <= segments; i++) {
       const s = (i / segments) * track.lapLength;
-      const c = track.sampleCenterline(s);
+      const c = track.sampleSurfaceCenterline(s);
       const bankY = latStart > 0 ? track.getTurnBankFactor(s) * 0.28 : 0;
       pos.push(c.x + c.normalX * latStart, bankY - 0.015, c.z + c.normalZ * latStart);
       pos.push(c.x + c.normalX * latEnd, bankY - 0.015, c.z + c.normalZ * latEnd);
@@ -540,7 +649,7 @@ export function buildHippodromeScene(params: {
     geo.computeVertexNormals();
     const m = new THREE.Mesh(geo, mat);
     m.receiveShadow = true;
-    scene.add(m);
+    proceduralStaticGroup.add(m);
   };
 
   const vergeMat = trackMat(
@@ -558,8 +667,8 @@ export function buildHippodromeScene(params: {
   const stampHoofWear = (distanceMeters: number, lane: number, isSprinting: boolean, isCorner: boolean) => {
     const arcS = track.raceDistanceToArcS(distanceMeters);
     const lapFrac = ((arcS / track.lapLength) % 1 + 1) % 1;
-    const lateral = track.laneToLateralOffset(lane);
-    const acrossFrac = Math.max(0.02, Math.min(0.98, (lateral + halfW) / hippo.trackWidth));
+    const lateral = track.laneToLocalLateralOffset(lane);
+    const acrossFrac = Math.max(0.02, Math.min(0.98, (lateral + halfW) / (halfW * 2)));
 
     const cx = Math.floor(acrossFrac * (WEAR_W - 1));
     const cy = Math.floor(lapFrac * (WEAR_H - 1));
@@ -601,7 +710,7 @@ export function buildHippodromeScene(params: {
 
     for (let i = 0; i < railPostCount; i++) {
       const s = (i / railPostCount) * track.lapLength;
-      const c = track.sampleCenterline(s);
+      const c = track.sampleSurfaceCenterline(s);
       const bankY = yBase > 0 ? track.getTurnBankFactor(s) * yBase : 0;
       const px = c.x + c.normalX * radialOffset;
       const pz = c.z + c.normalZ * radialOffset;
@@ -626,7 +735,7 @@ export function buildHippodromeScene(params: {
     posts.computeBoundingSphere();
     topBars.computeBoundingSphere();
     lowBars.computeBoundingSphere();
-    scene.add(posts, topBars, lowBars);
+    proceduralStaticGroup.add(posts, topBars, lowBars);
   };
 
   buildRailRing(-halfW - 0.45, 0);
@@ -645,11 +754,11 @@ export function buildHippodromeScene(params: {
     );
     const mat = trackMat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5 }));
     const board = new THREE.Mesh(adBoardGeo, mat);
-    const distOut = halfW + 2.3;
+    const distOut = hippo.trackWidth * 0.5 + 2.3;
     board.position.set(c.x + c.normalX * distOut, 0.65, c.z + c.normalZ * distOut);
     board.rotation.y = -c.headingRad;
     board.castShadow = true;
-    scene.add(board);
+    proceduralStaticGroup.add(board);
   }
 
   // Distance Furlong Markers (800m, 600m, 400m, 300m, 200m, 100m before finish) on BOTH track sides
@@ -660,7 +769,7 @@ export function buildHippodromeScene(params: {
   for (const distMark of [800, 600, 400, 300, 200, 100]) {
     if (distMark >= track.raceDistance) continue;
     const sMark = track.raceDistanceToArcS(track.raceDistance - distMark);
-    const c = track.sampleCenterline(sMark);
+    const c = track.sampleSurfaceCenterline(sMark);
     const accent =
       distMark === 100
         ? '#ef4444'
@@ -689,13 +798,13 @@ export function buildHippodromeScene(params: {
       const radial = pl.sideSign * (halfW + 1.15);
       const pole = new THREE.Mesh(poleGeo, whiteRailMat);
       pole.position.set(c.x + c.normalX * radial, pl.yBase, c.z + c.normalZ * radial);
-      scene.add(pole);
+      proceduralStaticGroup.add(pole);
 
       const signBoard = new THREE.Mesh(signGeo, signMat);
       signBoard.position.set(pole.position.x, pl.yBase + 2.95, pole.position.z);
       signBoard.rotation.y = -c.headingRad;
       signBoard.castShadow = true;
-      scene.add(signBoard);
+      proceduralStaticGroup.add(signBoard);
     }
   }
 
@@ -703,9 +812,9 @@ export function buildHippodromeScene(params: {
   const toteSample = track.sampleCenterline(track.straightLength * 0.45);
   const toteGroup = new THREE.Group();
   toteGroup.position.set(
-    toteSample.x - toteSample.normalX * (halfW + 14),
+    toteSample.x - toteSample.normalX * (hippo.trackWidth * 0.5 + 14),
     0,
-    toteSample.z - toteSample.normalZ * (halfW + 14)
+    toteSample.z - toteSample.normalZ * (hippo.trackWidth * 0.5 + 14)
   );
   toteGroup.rotation.y = -toteSample.headingRad;
   const toteLegGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.28, 3.2, 8));
@@ -729,10 +838,10 @@ export function buildHippodromeScene(params: {
   );
   toteScreen.position.set(0, 5.2, 0);
   toteGroup.add(toteScreen);
-  scene.add(toteGroup);
+  proceduralStaticGroup.add(toteGroup);
 
   // Iconic Finish Post, Overhead Finish Arch Banner & Photo Finish Mirror Tower at finishArcS
-  const finishSample = track.sampleCenterline(track.finishArcS);
+  const finishSample = track.sampleSurfaceCenterline(track.finishArcS);
   const finishLinePos = new THREE.Vector3(finishSample.x, 0, finishSample.z);
 
   const finishTowerMat = trackMat(
@@ -794,7 +903,7 @@ export function buildHippodromeScene(params: {
   // Overhead Finish Arch Crossbeam & Banner (above track at y=5.7m)
   const bannerTex = createFinishBannerTexture(hippo.name, hippo.adBoardColors[1]);
   const finishBanner = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.48, 1.65, hippo.trackWidth + 2.6)),
+    trackGeo(new THREE.BoxGeometry(0.48, 1.65, halfW * 2 + 2.6)),
     trackMat(
       new THREE.MeshStandardMaterial({
         map: bannerTex,
@@ -810,7 +919,7 @@ export function buildHippodromeScene(params: {
 
   const finishMatTex = createFinishLineMatTexture(maxAniso);
   const lineStrip = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(1.45, hippo.trackWidth + 0.4)),
+    trackGeo(new THREE.PlaneGeometry(1.45, halfW * 2 + 0.4)),
     trackMat(
       new THREE.MeshBasicMaterial({
         map: finishMatTex,
@@ -835,10 +944,10 @@ export function buildHippodromeScene(params: {
     finishBanner,
     lineStrip
   );
-  scene.add(finishArch);
+  proceduralStaticGroup.add(finishArch);
 
-  // Starting Gate Stalls at startArcS (raceDistance = 0)
-  const startSample = track.sampleCenterline(track.raceDistanceToArcS(0));
+  // Starting Gate Stalls at startArcS (raceDistance = 0) centered on active Turf or Dirt track
+  const startSample = track.sampleSurfaceCenterline(track.raceDistanceToArcS(0));
   const gateGroup = new THREE.Group();
   gateGroup.position.set(startSample.x, 0, startSample.z);
   gateGroup.rotation.y = -startSample.headingRad;
@@ -854,7 +963,7 @@ export function buildHippodromeScene(params: {
   );
 
   const gateTopBeam = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.46, 0.22, hippo.trackWidth + 2.4)),
+    trackGeo(new THREE.BoxGeometry(0.46, 0.22, halfW * 2 + 2.4)),
     gateMetalMat
   );
   gateTopBeam.position.set(0, 4.28, 0);
@@ -863,7 +972,7 @@ export function buildHippodromeScene(params: {
 
   // Overhead Crimson Canopy Fascia & Starter Beacon Stand
   const gateFascia = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.14, 0.24, hippo.trackWidth + 2.5)),
+    trackGeo(new THREE.BoxGeometry(0.14, 0.24, halfW * 2 + 2.5)),
     gateRedTrimMat
   );
   gateFascia.position.set(0.28, 4.30, 0);
@@ -894,14 +1003,14 @@ export function buildHippodromeScene(params: {
   const stallNumGeo = trackGeo(new THREE.PlaneGeometry(0.56, 0.46));
 
   for (let l = 0; l <= hippo.laneCount; l++) {
-    const lat = track.laneToLateralOffset(l - 0.5);
+    const lat = track.laneToLocalLateralOffset(l - 0.5);
     const divider = new THREE.Mesh(stallDividerGeo, gateMetalMat);
     divider.position.set(-0.6, 1.35, lat);
     divider.castShadow = true;
     gateGroup.add(divider);
 
     if (l < hippo.laneCount) {
-      const centerLat = track.laneToLateralOffset(l);
+      const centerLat = track.laneToLocalLateralOffset(l);
 
       // Overhead numbered gate plaque facing approaching camera (1..N)
       const numCanvas = document.createElement('canvas');
@@ -1013,21 +1122,28 @@ export function buildHippodromeScene(params: {
       pondGroup.add(bloom);
     }
 
-    scene.add(pondGroup);
+    proceduralStaticGroup.add(pondGroup);
   }
 
   // Grandstand Architecture (unique per Hippodrome)
   const grandstandGroup = buildGrandstand(hippo, track, trackGeo, trackMat);
-  scene.add(grandstandGroup);
+  proceduralStaticGroup.add(grandstandGroup);
 
   // Floodlight Towers
-  buildFloodlightTowers(hippo, track, palette.isNight, scene, trackGeo, trackMat);
+  const floodLampMat = buildFloodlightTowers(
+    hippo,
+    track,
+    palette.isNight,
+    proceduralStaticGroup,
+    trackGeo,
+    trackMat
+  );
 
   // Instanced Crowd Spectators
-  buildCrowdInstanced(hippo, track, scene, trackGeo, trackMat);
+  buildCrowdInstanced(hippo, track, proceduralStaticGroup, trackGeo, trackMat);
 
   // Surrounding Environment: Trees & Distant Horizon Hills/City
-  buildEnvironmentProps(hippo, track, scene, trackGeo, trackMat);
+  buildEnvironmentProps(hippo, track, proceduralStaticGroup, trackGeo, trackMat);
 
   // Wind-animated Stadium Flags along Home Stretch & Inner Rail
   const flagUniforms = { uTime: { value: 0 }, uWind: { value: weather === 'windy' || weather === 'heavy_rain' ? 1.85 : 1.0 } };
@@ -1088,7 +1204,7 @@ export function buildHippodromeScene(params: {
   if (flagCloths.instanceColor) flagCloths.instanceColor.needsUpdate = true;
   flagPoles.computeBoundingSphere();
   flagCloths.computeBoundingSphere();
-  scene.add(flagPoles, flagCloths);
+  proceduralStaticGroup.add(flagPoles, flagCloths);
 
   // Wind-swaying Turf Grass Tufts along infield & outer verge (InstancedMesh + GPU wind shader)
   if (params.quality !== 'low') {
@@ -1131,7 +1247,7 @@ export function buildHippodromeScene(params: {
     const gCol = new THREE.Color();
     for (let i = 0; i < bladeCount; i++) {
       const s = (i / bladeCount) * track.lapLength + (i % 3) * 1.4;
-      const c = track.sampleCenterline(s);
+      const c = track.sampleSurfaceCenterline(s);
       const innerSide = i % 2 === 0 ? -1 : 1;
       const lat = innerSide * (halfW + 1.1 + ((i * 7) % 19) * 0.12);
       gDummy.position.set(c.x + c.normalX * lat, -0.02, c.z + c.normalZ * lat);
@@ -1145,7 +1261,94 @@ export function buildHippodromeScene(params: {
     grassInst.instanceMatrix.needsUpdate = true;
     if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
     grassInst.computeBoundingSphere();
-    scene.add(grassInst);
+    proceduralStaticGroup.add(grassInst);
+  }
+
+  // Animated Grandstand Crowd + Physical Hoof Dust Particles (Derbi Arena v1.3)
+  const targetCrowdCount = isSoftwareGl
+    ? 360
+    : params.quality === 'low'
+      ? 600
+      : params.quality === 'high'
+        ? 1200
+        : 1800;
+  let crowdHandle: CrowdHandle | null = null;
+  const hoofDust = new HoofDust(params.quality === 'low' ? 360 : 700);
+  scene.add(hoofDust.points);
+
+  // Load Derbi Arena derbi_hipodrom_mobil.glb stadium asynchronously and enhance surfaces
+  if (track.useGlbStadium) {
+    loadDerbiVenueTemplate()
+      .then((template) => {
+        if (disposedScene) return;
+        enhanceVenueSurfaces(template.materials, params.quality === 'low' ? 256 : 512);
+        const clone = template.scene.clone(true);
+        const hideStaticCrowd = targetCrowdCount > 0;
+        clone.traverse((obj) => {
+          if (obj.name.startsWith('start_gate_')) {
+            // Procedural stall gate (gateGroup) handles exact distances & both dirt/turf cleanly
+            obj.visible = false;
+            return;
+          }
+          if (hideStaticCrowd && /^crowd_\d+$/i.test(obj.name)) {
+            obj.visible = false;
+            return;
+          }
+          if ((obj as THREE.Mesh).isMesh) {
+            const mesh = obj as THREE.Mesh;
+            const n = mesh.name.toLowerCase();
+            if (
+              n.includes('track_') ||
+              n.includes('ground') ||
+              n.includes('infield') ||
+              n.includes('verge') ||
+              n.includes('finish_line')
+            ) {
+              mesh.receiveShadow = true;
+            } else {
+              mesh.receiveShadow = true;
+              if (
+                n.includes('stand') ||
+                n.includes('roof') ||
+                n.includes('post') ||
+                n.includes('tower') ||
+                n.includes('tree') ||
+                n.includes('banner')
+              ) {
+                mesh.castShadow = true;
+              }
+            }
+
+            const replaceLampMat = (m: THREE.Material): THREE.Material => {
+              if (m && m.name === 'floodlight_lamp' && (m as THREE.MeshStandardMaterial).emissive) {
+                const clonedMat = m.clone() as THREE.MeshStandardMaterial;
+                clonedMat.emissive.set(palette.isNight ? '#fef3c7' : '#334155');
+                clonedMat.emissiveIntensity = palette.isNight ? 3.5 : 0.1;
+                glbFloodLampMats.push(clonedMat);
+                disposables.push(clonedMat);
+                return clonedMat;
+              }
+              return m;
+            };
+            if (Array.isArray(mesh.material)) {
+              mesh.material = mesh.material.map(replaceLampMat);
+            } else if (mesh.material) {
+              mesh.material = replaceLampMat(mesh.material);
+            }
+          }
+        });
+        glbRoot = clone;
+        proceduralStaticGroup.visible = false;
+        scene.add(glbRoot);
+
+        if (targetCrowdCount > 0 && !crowdHandle) {
+          crowdHandle = createCrowd(targetCrowdCount, 42);
+          scene.add(crowdHandle.mesh);
+        }
+      })
+      .catch(() => {
+        // Keep proceduralStaticGroup visible as resilient fallback if GLB fails to load
+      });
   }
 
   // Pooled Surface Particle System (Dirt dust / Turf divots / Mud splashes)
@@ -1185,34 +1388,6 @@ export function buildHippodromeScene(params: {
     scale: 1,
   }));
   let pCursor = 0;
-
-  // Pooled Hoof Dust Cloud Puffs (soft atmospheric trail behind galloping hooves)
-  const dustCount = params.quality === 'low' ? 70 : 160;
-  const dustGeo = trackGeo(new THREE.SphereGeometry(0.18, 6, 5));
-  const dustMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: surface === 'dirt' ? '#d6c2a3' : palette.isWet ? '#64748b' : '#b7c4aa',
-      transparent: true,
-      opacity: palette.isWet ? 0.16 : 0.22,
-      depthWrite: false,
-    })
-  );
-  const dustMesh = new THREE.InstancedMesh(dustGeo, dustMat, dustCount);
-  dustMesh.frustumCulled = false;
-  scene.add(dustMesh);
-
-  const dState = Array.from({ length: dustCount }, () => ({
-    x: 0,
-    y: -50,
-    z: 0,
-    vx: 0,
-    vy: 0,
-    vz: 0,
-    life: 0,
-    maxLife: 0.75,
-    scale: 1,
-  }));
-  let dCursor = 0;
 
   // Dynamic Rain / Drizzle Particle System (active even on dynamic mid-race drizzle)
   const maxRainCount = weather === 'heavy_rain' ? 1600 : params.quality === 'low' ? 450 : 850;
@@ -1306,33 +1481,6 @@ export function buildHippodromeScene(params: {
     mistLayers.push({ mesh, baseX: bx, baseZ: bz, speed: 1.5 + (i % 3) * 0.7 });
   }
 
-  // Conditioning Sweat/Breath Vapor Pool (Kondisyon / Nefes Buharı)
-  const vaporCount = params.quality === 'low' ? 60 : 120;
-  const vaporGeo = trackGeo(new THREE.SphereGeometry(0.11, 6, 6));
-  const vaporMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: '#e2e8f0',
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-    })
-  );
-  const vaporMesh = new THREE.InstancedMesh(vaporGeo, vaporMat, vaporCount);
-  vaporMesh.frustumCulled = false;
-  scene.add(vaporMesh);
-
-  const vState = Array.from({ length: vaporCount }, () => ({
-    x: 0,
-    y: -50,
-    z: 0,
-    vx: 0,
-    vy: 0,
-    vz: 0,
-    life: 0,
-    maxLife: 0.8,
-    scale: 1,
-  }));
-  let vCursor = 0;
   let elapsedVisualTime = 0;
 
   const dummyP = new THREE.Object3D();
@@ -1346,16 +1494,30 @@ export function buildHippodromeScene(params: {
     focusPos: THREE.Vector3,
     gateOpened: boolean,
     dynamicWeather?: DynamicWeatherState,
-    isReplay = false
+    isReplay = false,
+    viewportHeightPx = 720
   ) => {
     elapsedVisualTime += dt;
     flagUniforms.uTime.value = elapsedVisualTime;
+
+    if (crowdHandle) {
+      let maxProg = 0;
+      for (let i = 0; i < horses.length; i++) {
+        const d = horses[i]?.distance ?? 0;
+        if (d > maxProg) maxProg = d;
+      }
+      const frac = Math.min(1, maxProg / Math.max(1, track.raceDistance));
+      const excite = !gateOpened ? 0.28 : frac > 0.78 ? 0.65 + (frac - 0.78) * 1.6 : 0.35 + frac * 0.35;
+      crowdHandle.update(elapsedVisualTime, Math.min(1, excite));
+    }
+
+    hoofDust.update(dt, Math.max(240, viewportHeightPx) * 0.78);
 
     const drizzle = dynamicWeather?.drizzleIntensity ?? (palette.isWet ? 0.6 : 0);
     const sunGlare = dynamicWeather?.sunGlareIntensity ?? 0;
     const mist = dynamicWeather?.mistDensity ?? 0;
     const wetness = dynamicWeather?.trackWetness ?? (palette.isWet ? 1.0 : 0);
-    flagUniforms.uWind.value = (weather === 'windy' || weather === 'heavy_rain' ? 1.85 : 1.0) + drizzle * 0.6;
+    flagUniforms.uWind.value = (activeWeather === 'windy' || activeWeather === 'heavy_rain' ? 1.85 : 1.0) + drizzle * 0.6;
 
     // Live track ground shader & particle wetness uniforms
     const trackShader = trackMatPbr.userData.shader;
@@ -1366,12 +1528,8 @@ export function buildHippodromeScene(params: {
     }
     if (surface === 'turf') {
       particleMat.color.set(wetness > 0.35 ? '#201e14' : '#3d3422');
-      dustMat.color.set(wetness > 0.35 ? '#94a3b8' : '#b7c4aa');
-      dustMat.opacity = wetness > 0.35 ? 0.22 : 0.24;
     } else if (surface === 'dirt') {
       particleMat.color.set(wetness > 0.35 ? '#432d18' : '#a88057');
-      dustMat.color.set(wetness > 0.35 ? '#8f7961' : '#d6c2a3');
-      dustMat.opacity = wetness > 0.35 ? 0.18 : 0.28;
     }
 
     // Dynamic lighting, exposure & fog density
@@ -1402,6 +1560,8 @@ export function buildHippodromeScene(params: {
       }
     }
 
+    skyDome.position.set(focusPos.x, 0, focusPos.z);
+
     keyLight.position.set(
       focusPos.x + palette.sunPos[0] * 0.55,
       palette.sunPos[1] * 0.75,
@@ -1424,11 +1584,12 @@ export function buildHippodromeScene(params: {
       const minDist = horses.reduce((minD, h) => Math.min(minD, h.distance), Infinity);
       if (minDist > 7 && gateClearProgress < 1) {
         gateClearProgress = Math.min(1, gateClearProgress + dt * 2.5);
-        const slideDist = gateClearProgress * (hippo.trackWidth + 28);
+        const slideDist = gateClearProgress * (halfW * 2 + 24);
+        const slideDir = track.surface === 'turf' ? -1 : 1;
         gateGroup.position.set(
-          startSample.x + startSample.normalX * slideDist,
+          startSample.x + startSample.normalX * slideDist * slideDir,
           0,
-          startSample.z + startSample.normalZ * slideDist
+          startSample.z + startSample.normalZ * slideDist * slideDir
         );
         if (gateClearProgress >= 1) {
           gateGroup.visible = false;
@@ -1483,41 +1644,17 @@ export function buildHippodromeScene(params: {
         p.scale = (surface === 'dirt' ? 1.5 : 0.95) * (isBoosting ? 1.4 : 1.0);
       }
 
-      // Spawn soft trailing hoof dust cloud puffs
-      const dustChance = (isBoosting ? 0.62 : 0.28) * (surface === 'dirt' ? 1.35 : 0.9);
+      const dustChance = (isBoosting ? 0.38 : 0.16) * (surface === 'dirt' ? 1.2 : 0.75);
       if (Math.random() < dustChance) {
-        const dp = dState[dCursor];
-        dCursor = (dCursor + 1) % dustCount;
-        const backX = -Math.cos(h.headingRad);
-        const backZ = -Math.sin(h.headingRad);
-        dp.x = h.worldX + backX * 1.05 + (Math.random() - 0.5) * 0.55;
-        dp.y = h.worldY + 0.16;
-        dp.z = h.worldZ + backZ * 1.05 + (Math.random() - 0.5) * 0.55;
-        dp.vx = backX * (1.5 + Math.random() * 2.0) + (Math.random() - 0.5) * 0.8;
-        dp.vy = 0.45 + Math.random() * 0.7;
-        dp.vz = backZ * (1.5 + Math.random() * 2.0) + (Math.random() - 0.5) * 0.8;
-        dp.maxLife = surface === 'dirt' ? 0.95 : 0.65;
-        dp.life = dp.maxLife;
-        dp.scale = (surface === 'dirt' ? 1.7 : 1.1) * (isBoosting ? 1.35 : 1.0);
-      }
-
-      // Horse conditioning breath & sweat vapor emission when exerted or in misty/wet air
-      const exertion = Math.max(0, (62 - h.stamina) / 50);
-      const vaporChance = (exertion * 0.38 + (isBoosting ? 0.16 : 0)) * (0.35 + mist + drizzle * 0.6);
-      if (Math.random() < vaporChance) {
-        const vp = vState[vCursor];
-        vCursor = (vCursor + 1) % vaporCount;
-        const fwdX = Math.cos(h.headingRad);
-        const fwdZ = Math.sin(h.headingRad);
-        vp.x = h.worldX + fwdX * 1.15 + (Math.random() - 0.5) * 0.35;
-        vp.y = h.worldY + 1.55 + Math.random() * 0.25;
-        vp.z = h.worldZ + fwdZ * 1.15 + (Math.random() - 0.5) * 0.35;
-        vp.vx = -fwdX * 1.2 + (Math.random() - 0.5) * 0.6;
-        vp.vy = 0.75 + Math.random() * 0.7;
-        vp.vz = -fwdZ * 1.2 + (Math.random() - 0.5) * 0.6;
-        vp.maxLife = 0.75;
-        vp.life = vp.maxLife;
-        vp.scale = 0.7 + exertion * 0.85;
+        hoofDust.emit(
+          h.worldX,
+          h.worldZ,
+          h.headingRad,
+          h.speedMs,
+          surface,
+          wetness > 0.35,
+          isBoosting ? 2 : 1
+        );
       }
     }
     if (wearDirty) {
@@ -1543,46 +1680,6 @@ export function buildHippodromeScene(params: {
       particleMesh.setMatrixAt(i, dummyP.matrix);
     }
     particleMesh.instanceMatrix.needsUpdate = true;
-
-    for (let i = 0; i < dustCount; i++) {
-      const dp = dState[i];
-      if (dp.life > 0) {
-        dp.life -= dt;
-        dp.x += dp.vx * dt;
-        dp.y += dp.vy * dt;
-        dp.z += dp.vz * dt;
-        const lifeFrac = dp.life / dp.maxLife;
-        const puffScale = (1.6 - lifeFrac * 0.7) * dp.scale * Math.sin(lifeFrac * Math.PI);
-        dummyP.position.set(dp.x, Math.max(0.08, dp.y), dp.z);
-        dummyP.scale.setScalar(Math.max(0.01, puffScale));
-      } else {
-        dummyP.position.set(0, -100, 0);
-        dummyP.scale.setScalar(0.01);
-      }
-      dummyP.updateMatrix();
-      dustMesh.setMatrixAt(i, dummyP.matrix);
-    }
-    dustMesh.instanceMatrix.needsUpdate = true;
-
-    for (let i = 0; i < vaporCount; i++) {
-      const vp = vState[i];
-      if (vp.life > 0) {
-        vp.life -= dt;
-        vp.x += vp.vx * dt;
-        vp.y += vp.vy * dt;
-        vp.z += vp.vz * dt;
-        const lifeFrac = vp.life / vp.maxLife;
-        const expand = (1.5 - lifeFrac * 0.7) * vp.scale;
-        dummyP.position.set(vp.x, vp.y, vp.z);
-        dummyP.scale.setScalar(Math.max(0.01, expand * Math.sin(lifeFrac * Math.PI)));
-      } else {
-        dummyP.position.set(0, -100, 0);
-        dummyP.scale.setScalar(0.01);
-      }
-      dummyP.updateMatrix();
-      vaporMesh.setMatrixAt(i, dummyP.matrix);
-    }
-    vaporMesh.instanceMatrix.needsUpdate = true;
 
     const activeRain = drizzle > 0.04 || palette.rainCount > 0;
     rainPoints.visible = activeRain;
@@ -1623,6 +1720,63 @@ export function buildHippodromeScene(params: {
     }
   };
 
+  const resetGate = () => {
+    gateOpenProgress = 0;
+    gateClearProgress = 0;
+    gateGroup.visible = true;
+    gateGroup.position.set(startSample.x, 0, startSample.z);
+    gateGroup.rotation.y = -startSample.headingRad;
+    for (let i = 0; i < gateDoors.length; i++) {
+      gateDoors[i].rotation.y = 0;
+    }
+    lastWearStride.clear();
+    wearData.fill(0);
+    wearTex.needsUpdate = true;
+  };
+
+  const applyWeatherPreset = (nextWeather: WeatherType) => {
+    activeWeather = nextWeather;
+    palette = getWeatherPalette(nextWeather, hippo);
+    const showClouds = useCloudPanorama(nextWeather);
+    scene.background = showClouds
+      ? getCloudPanoramaTex(palette.isNight)
+      : new THREE.Color(palette.skyColor);
+    skyDome.visible = !showClouds;
+    scene.fog = new THREE.FogExp2(palette.fogColor, palette.fogDensity);
+    renderer.toneMappingExposure = palette.exposure;
+
+    skyUniforms.uTopColor.value.set(getSkyZenithHex(nextWeather));
+    skyUniforms.uHorizonColor.value.set(palette.skyColor);
+    skyUniforms.uSunColor.value.set(palette.sunColor);
+    skyUniforms.uSunDir.value.set(...palette.sunPos).normalize();
+    skyUniforms.uSunGlow.value =
+      nextWeather === 'sunset' ? 0.55 : nextWeather === 'sunny' ? 0.25 : 0.06;
+
+    keyLight.color.set(palette.sunColor);
+    keyLight.intensity = palette.sunIntensity;
+    hemiLight.color.set(palette.hemiSky);
+    hemiLight.groundColor.set(palette.hemiGround);
+    hemiLight.intensity = palette.hemiIntensity;
+    fillLight.color.set(palette.isNight ? '#60a5fa' : '#cbdcf7');
+    fillLight.intensity = palette.isNight ? 0.42 : 0.54;
+    rimLight.color.set(palette.isNight ? '#93c5fd' : '#fff4e0');
+    glareMat.color.set(palette.sunColor);
+
+    floodLampMat.emissive.set(palette.isNight ? '#fef3c7' : '#334155');
+    floodLampMat.emissiveIntensity = palette.isNight ? 3.5 : 0.1;
+    for (const lampMat of glbFloodLampMats) {
+      lampMat.emissive.set(palette.isNight ? '#fef3c7' : '#334155');
+      lampMat.emissiveIntensity = palette.isNight ? 3.5 : 0.1;
+    }
+
+    rainPoints.visible = palette.rainCount > 0;
+    rainMat.opacity = palette.rainCount > 0 ? 0.55 : 0;
+    const trackShader = trackMatPbr.userData.shader;
+    if (trackShader) {
+      trackShader.uniforms.uIsWet.value = palette.isWet ? 1.0 : 0.0;
+    }
+  };
+
   return {
     scene,
     keyLight,
@@ -1630,9 +1784,26 @@ export function buildHippodromeScene(params: {
     finishLinePos,
     finishLineHeading: finishSample.headingRad,
     gateDoors,
+    emitHoofDust: (x, z, heading, v, surf, wet, n = 3) => {
+      hoofDust.emit(x, z, heading, v, surf, wet, n);
+    },
     updateWeatherAndEffects,
     setQuality,
+    resetGate,
+    applyWeatherPreset,
     dispose: () => {
+      disposedScene = true;
+      if (crowdHandle) {
+        scene.remove(crowdHandle.mesh);
+        crowdHandle.dispose();
+        crowdHandle = null;
+      }
+      scene.remove(hoofDust.points);
+      hoofDust.dispose();
+      if (glbRoot) {
+        scene.remove(glbRoot);
+        glbRoot = null;
+      }
       disposables.forEach((d) => d.dispose());
     },
   };
@@ -1747,7 +1918,7 @@ function buildFloodlightTowers(
   hippo: HippodromeConfig,
   track: TrackGeometryEngine,
   isNight: boolean,
-  scene: THREE.Scene,
+  targetGroup: THREE.Object3D,
   trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
   trackMat: <T extends THREE.Material>(m: T) => T
 ) {
@@ -1780,14 +1951,15 @@ function buildFloodlightTowers(
     head.position.set(0, 26, -0.5);
     head.rotation.x = 0.45;
     tower.add(pole, head);
-    scene.add(tower);
+    targetGroup.add(tower);
   }
+  return lampMat;
 }
 
 function buildCrowdInstanced(
   hippo: HippodromeConfig,
   track: TrackGeometryEngine,
-  scene: THREE.Scene,
+  targetGroup: THREE.Object3D,
   trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
   trackMat: <T extends THREE.Material>(m: T) => T
 ) {
@@ -1819,13 +1991,13 @@ function buildCrowdInstanced(
   inst.instanceMatrix.needsUpdate = true;
   if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
   inst.computeBoundingSphere();
-  scene.add(inst);
+  targetGroup.add(inst);
 }
 
 function buildEnvironmentProps(
   hippo: HippodromeConfig,
   track: TrackGeometryEngine,
-  scene: THREE.Scene,
+  targetGroup: THREE.Object3D,
   trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
   trackMat: <T extends THREE.Material>(m: T) => T
 ) {
@@ -1855,7 +2027,7 @@ function buildEnvironmentProps(
         : trackGeo(new THREE.ConeGeometry(w, h, 9));
     const mesh = new THREE.Mesh(geo, hillMat);
     mesh.position.set(Math.cos(ang) * rx, h * 0.44, Math.sin(ang) * rz);
-    scene.add(mesh);
+    targetGroup.add(mesh);
   }
 
   const treeCount = 130;
@@ -1933,7 +2105,7 @@ function buildEnvironmentProps(
   if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
   trunks.computeBoundingSphere();
   crowns.computeBoundingSphere();
-  scene.add(trunks, crowns);
+  targetGroup.add(trunks, crowns);
 }
 
 const hippodromeMenuIconCache = new Map<string, string>();

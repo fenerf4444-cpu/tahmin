@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   Archive,
   ArrowUpRight,
   Award,
   Bot,
+  Brain,
   CalendarDays,
   CheckCircle2,
   Cloud,
@@ -22,10 +24,13 @@ import {
   Target,
   Ticket,
   Timer,
+  TrendingUp,
   Trophy,
   Tv,
+  Zap,
 } from 'lucide-react';
 import {
+  AiLearningMemoryState,
   ArchivedRacePrediction,
   GanyanBotCacheEntry,
   Hippodrome,
@@ -34,6 +39,10 @@ import {
   SimulatedRaceResult,
   WinningCouponRecord,
 } from '../types';
+import {
+  buildRaceLearningKey,
+  computeDeterministicPostRaceDiagnostics,
+} from '../services/aiLearningService';
 import SocialCouponShareModal, {
   formatTlCurrency,
   ShareableCouponData,
@@ -64,6 +73,10 @@ interface ResultsPanelProps {
   ganyanBotCache?: Record<string, GanyanBotCacheEntry>;
   requestedSubTab?: ResultsSubTab;
   requestedSubTabNonce?: number;
+  aiLearningMemory?: AiLearningMemoryState;
+  aiLearningBusyKey?: string | null;
+  aiLearningError?: string | null;
+  onAnalyzeRaceAutopsy?: (raceIndex: number) => void;
 }
 
 type ResultsSubTab = 'bulletin' | 'simulation' | 'winning' | 'archive';
@@ -94,6 +107,10 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
   ganyanBotCache = {},
   requestedSubTab,
   requestedSubTabNonce = 0,
+  aiLearningMemory,
+  aiLearningBusyKey,
+  aiLearningError,
+  onAnalyzeRaceAutopsy,
 }) => {
   const [subTab, setSubTab] = useState<ResultsSubTab>(requestedSubTab || 'bulletin');
   const [shareCoupon, setShareCoupon] = useState<ShareableCouponData | null>(null);
@@ -199,6 +216,18 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
       top1Hit: Boolean(winnerHorse && top1Pred && winnerHorse.id === top1Pred.id),
     };
   }, [activeBulletinRace, activeSim, showAllBulletinRows]);
+
+  const activeLearnKey = activeBulletinRace
+    ? buildRaceLearningKey(hippodrome, activeBulletinRace.number)
+    : '';
+  const deterministicDiag = useMemo(() => {
+    if (!activeBulletinRace || !bulletinTableData?.hasOfficial) return null;
+    return computeDeterministicPostRaceDiagnostics(activeBulletinRace, hippodrome);
+  }, [activeBulletinRace, bulletinTableData?.hasOfficial, hippodrome]);
+  const activeAutopsy = activeLearnKey
+    ? aiLearningMemory?.autopsies?.[activeLearnKey] || null
+    : null;
+  const isAutopsyBusy = Boolean(activeLearnKey && aiLearningBusyKey === activeLearnKey);
 
   // Archive metadata & filters (1-year history: raceArchives + ganyanBotCache)
   const botArchiveEntries = useMemo(() => {
@@ -511,48 +540,6 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
       {/* SUB-TAB 1: BÜLTEN STİLİNDE SONUÇLAR */}
       {subTab === 'bulletin' && activeBulletinRace && bulletinTableData && (
         <div className="space-y-4">
-          {/* Race Selector Bar */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap py-0.5">
-            {hippodrome.races.map((race, rIdx) => {
-              const isSelected = activeRaceIdx === rIdx;
-              const isOffDone = race.hasOfficialResults;
-              const isSimDone = Boolean(simResultsMap[`${hippodrome.date}_${hippodrome.key}_${race.number}`]);
-              return (
-                  <button
-                    key={`res-race-pill-${race.number}-${rIdx}`}
-                    type="button"
-                    onClick={() => {
-                      setBulletinRaceIdx(rIdx);
-                      onSyncRaceIndex?.(rIdx);
-                    }}
-                    className={`min-h-[38px] px-3 rounded-xl font-mono text-xs font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition ${
-                      isSelected ? 'neu-btn-accent' : 'neu-btn text-slate-700'
-                    }`}
-                  >
-                  <span>
-                    {race.number}. Koşu · {race.time}
-                  </span>
-                  {isOffDone && (
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        isSelected ? 'bg-emerald-300' : 'bg-emerald-600'
-                      }`}
-                      title="Resmi TJK sonucu mevcut"
-                    />
-                  )}
-                  {!isOffDone && isSimDone && (
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        isSelected ? 'bg-amber-300' : 'bg-amber-500'
-                      }`}
-                      title="Simülasyon sonucu mevcut"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
           {/* TJK Bulletin Style Race Result Table */}
           <section className="neu-card rounded-2xl overflow-hidden">
             <div className="bg-slate-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
@@ -785,6 +772,216 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
             )}
           </section>
 
+          {/* AI Post-Race Surprise Autopsy & Continuous Learning Section */}
+          {bulletinTableData.hasOfficial && deterministicDiag && (
+            <section className="neu-card rounded-2xl overflow-hidden border border-slate-300/70">
+              <div className="px-4 py-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white flex flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0 flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
+                    <Brain className="w-4.5 h-4.5" strokeWidth={2.2} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-sm font-extrabold truncate">
+                        Yapay Zeka Sonuç Analizi &amp; Öz-Öğrenme
+                      </h3>
+                      <span
+                        className={`text-[10px] font-mono font-extrabold px-2 py-0.5 rounded-md ${
+                          deterministicDiag.surpriseSeverity === 'MAJOR'
+                            ? 'bg-rose-500 text-white'
+                            : deterministicDiag.surpriseSeverity === 'MODERATE'
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-emerald-600 text-white'
+                        }`}
+                      >
+                        {deterministicDiag.surpriseSeverity === 'MAJOR'
+                          ? `Büyük Sürpriz · ${deterministicDiag.predictedRankOfWinner}. Tahmin (${deterministicDiag.predictedScoreOfWinner}p) → 1.`
+                          : deterministicDiag.surpriseSeverity === 'MODERATE'
+                            ? `Orta Sürpriz · ${deterministicDiag.predictedRankOfWinner}. Tahmin (${deterministicDiag.predictedScoreOfWinner}p) → 1.`
+                            : `Güçlü Tahmin · ${deterministicDiag.predictedRankOfWinner}. Tahmin (${deterministicDiag.predictedScoreOfWinner}p) → 1.`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5 truncate">
+                      Kazananı neden geride bıraktığımızı teşhis eder ve gelecek tahmin kurallarını AGF&apos;den bağımsız günceller
+                    </p>
+                  </div>
+                </div>
+
+                {onAnalyzeRaceAutopsy && (
+                  <button
+                    type="button"
+                    disabled={isAutopsyBusy}
+                    onClick={() => onAnalyzeRaceAutopsy(activeRaceIdx)}
+                    className="min-h-[36px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs font-extrabold whitespace-nowrap inline-flex items-center gap-1.5 transition shrink-0"
+                  >
+                    {isAutopsyBusy ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>AI Analiz Ediyor...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{activeAutopsy ? 'AI Analizini Yenile' : 'AI ile Analiz Et & Öğret'}</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <div className="p-4 space-y-3.5 text-xs">
+                {aiLearningError && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-rose-800 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                    <span>{aiLearningError}</span>
+                  </div>
+                )}
+
+                {/* Instant Quantitative Findings */}
+                <div className="neu-inset rounded-xl p-3 space-y-1.5">
+                  <div className="text-[11px] font-display font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <Target className="w-3.5 h-3.5 text-rose-600" />
+                    <span>Kantitatif Ön Teşhis (Anlık Saha Verisi)</span>
+                  </div>
+                  <ul className="space-y-1 text-[11.5px] text-slate-700 list-disc pl-4">
+                    {deterministicDiag.findings.map((f, fIdx) => (
+                      <li key={`diag-f-${fIdx}`}>{f}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                {/* Deep AI Post-Race Autopsy Report */}
+                {activeAutopsy && (
+                  <div className="space-y-3">
+                    <div className="neu-card-sm rounded-xl p-3.5 space-y-2 border border-amber-400/40">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-display font-extrabold text-slate-900 text-xs sm:text-sm">
+                          {activeAutopsy.headline}
+                        </span>
+                        {activeAutopsy.model && (
+                          <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-200 text-slate-700">
+                            {activeAutopsy.model}
+                          </span>
+                        )}
+                      </div>
+                      {activeAutopsy.narrativeAnalysis && (
+                        <p className="text-[12px] text-slate-700 leading-relaxed">
+                          {activeAutopsy.narrativeAnalysis}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {activeAutopsy.whyMissed.length > 0 && (
+                        <div className="neu-inset rounded-xl p-3 space-y-1.5">
+                          <div className="text-[11px] font-display font-extrabold text-rose-800 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                            <span>Neden Gözden Kaçtı?</span>
+                          </div>
+                          <ul className="space-y-1 text-[11.5px] text-slate-700 list-disc pl-4">
+                            {activeAutopsy.whyMissed.map((item, idx) => (
+                              <li key={`miss-${idx}`}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {activeAutopsy.winnerHiddenSignals.length > 0 && (
+                        <div className="neu-inset rounded-xl p-3 space-y-1.5">
+                          <div className="text-[11px] font-display font-extrabold text-emerald-800 flex items-center gap-1.5">
+                            <Zap className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Kazananın Gizli Sinyalleri</span>
+                          </div>
+                          <ul className="space-y-1 text-[11.5px] text-slate-700 list-disc pl-4">
+                            {activeAutopsy.winnerHiddenSignals.map((sig, idx) => (
+                              <li key={`sig-${idx}`}>{sig}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Extracted Rule Propagated to Future Predictions */}
+                    {activeAutopsy.learnedRule && (
+                      <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-display font-extrabold text-emerald-950 text-xs flex items-center gap-1.5">
+                            <TrendingUp className="w-4 h-4 text-emerald-700" />
+                            <span>Gelecek Tahminlere Aktarılan Kural: {activeAutopsy.learnedRule.ruleTitle}</span>
+                          </div>
+                          <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white">
+                            Güven %{Math.round((activeAutopsy.learnedRule.confidence || 0.8) * 100)}
+                          </span>
+                        </div>
+                        <p className="text-[11.5px] text-emerald-950/90 leading-relaxed">
+                          {activeAutopsy.learnedRule.futureGuidance}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {activeAutopsy.learnedRule.adjustments.lightweightHandicapBoost > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-white/80 font-mono text-[10px] font-bold text-slate-800">
+                              Hafif Siklet Handikap +{activeAutopsy.learnedRule.adjustments.lightweightHandicapBoost.toFixed(1)}
+                            </span>
+                          )}
+                          {activeAutopsy.learnedRule.adjustments.equipmentChangeBoost > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-white/80 font-mono text-[10px] font-bold text-slate-800">
+                              Takı Değişikliği +{activeAutopsy.learnedRule.adjustments.equipmentChangeBoost.toFixed(1)}
+                            </span>
+                          )}
+                          {activeAutopsy.learnedRule.adjustments.classDropReboundBoost > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-white/80 font-mono text-[10px] font-bold text-slate-800">
+                              Sınıf Düşüşü +{activeAutopsy.learnedRule.adjustments.classDropReboundBoost.toFixed(1)}
+                            </span>
+                          )}
+                          {activeAutopsy.learnedRule.adjustments.hiddenCloseEffortBoost > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-white/80 font-mono text-[10px] font-bold text-slate-800">
+                              Yakın Fark +{activeAutopsy.learnedRule.adjustments.hiddenCloseEffortBoost.toFixed(1)}
+                            </span>
+                          )}
+                          {activeAutopsy.learnedRule.adjustments.closerPaceCollapseBoost > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-white/80 font-mono text-[10px] font-bold text-slate-800">
+                              Sert Tempo Sprinter +{activeAutopsy.learnedRule.adjustments.closerPaceCollapseBoost.toFixed(1)}
+                            </span>
+                          )}
+                          {activeAutopsy.learnedRule.adjustments.sparseHistoryFloorBoost > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-white/80 font-mono text-[10px] font-bold text-slate-800">
+                              Genç/Az Veri Denge +{activeAutopsy.learnedRule.adjustments.sparseHistoryFloorBoost.toFixed(1)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Active Global AI Learning Memory Footer */}
+                {aiLearningMemory && aiLearningMemory.totalRacesAnalyzed > 0 && (
+                  <div className="pt-2 border-t border-slate-300/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span className="font-semibold text-slate-800">
+                      Aktif Öz-Öğrenme Belleği: {aiLearningMemory.totalRacesAnalyzed} koşu dersi sonraki yarışlara &amp; GanyanBot&apos;a aktif aktarılıyor
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                      {aiLearningMemory.activeAdjustments.lightweightHandicapBoost > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-bold">
+                          HafifKilo:{aiLearningMemory.activeAdjustments.lightweightHandicapBoost.toFixed(1)}
+                        </span>
+                      )}
+                      {aiLearningMemory.activeAdjustments.equipmentChangeBoost > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-bold">
+                          Takı:{aiLearningMemory.activeAdjustments.equipmentChangeBoost.toFixed(1)}
+                        </span>
+                      )}
+                      {aiLearningMemory.activeAdjustments.sparseHistoryFloorBoost > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-bold">
+                          GençTaban:{aiLearningMemory.activeAdjustments.sparseHistoryFloorBoost.toFixed(1)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
           {/* Summary Grid of All Officially Finished Races in Hippodrome */}
           {officialFinishedRaces.length > 0 && (
             <section className="space-y-2.5">
@@ -810,7 +1007,10 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                       key={`sum-off-${race.number}`}
                       type="button"
                       onClick={() => {
-                        if (rIdx >= 0) setBulletinRaceIdx(rIdx);
+                        if (rIdx >= 0) {
+                          setBulletinRaceIdx(rIdx);
+                          onSyncRaceIndex?.(rIdx);
+                        }
                       }}
                       className="neu-card-sm rounded-xl p-3 text-left space-y-2 hover:translate-y-[-1px] transition-all"
                     >

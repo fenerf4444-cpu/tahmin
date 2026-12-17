@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Bot,
   Compass,
+  ExternalLink,
+  Globe,
   Lock,
   SlidersHorizontal,
   Sparkles,
@@ -193,6 +195,43 @@ export const CalibrationChangesCard: React.FC<CalibrationChangesCardProps> = ({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {((ai?.externalInsights && ai.externalInsights.length > 0) ||
+        (ai?.externalSources && ai.externalSources.length > 0)) && (
+        <div className="neu-inset rounded-xl p-3.5 space-y-2 border border-sky-500/25">
+          <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-sky-900">
+            <Globe className="w-4 h-4 text-sky-700 shrink-0" strokeWidth={2.2} />
+            <span>Canlı Dış Kaynak Araştırması &amp; Pist/Hava Bulguları</span>
+          </div>
+          {ai?.externalInsights && ai.externalInsights.length > 0 && (
+            <ul className="space-y-1.5 text-[11.5px] text-slate-700">
+              {ai.externalInsights.map((ins, idx) => (
+                <li key={`ext-ins-${idx}`} className="flex items-start gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-600 mt-1.5 shrink-0" />
+                  <span>{ins}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {ai?.externalSources && ai.externalSources.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-300/50">
+              <span className="text-[10.5px] font-bold text-slate-500 mr-1">Kaynaklar:</span>
+              {ai.externalSources.map((src, idx) => (
+                <a
+                  key={`ext-src-${idx}`}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-600/10 hover:bg-sky-600/20 text-sky-800 text-[10.5px] font-semibold transition-colors"
+                >
+                  <span className="truncate max-w-[180px]">{src.title}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

@@ -1,0 +1,155 @@
+{
+  "version": "1.3",
+  "fps": 30,
+  "clips": [
+    {
+      "name": "idle",
+      "loop": true,
+      "durationSec": 1,
+      "strideHz": 0,
+      "strides": 1,
+      "speedMps": 0,
+      "rootMotion": false,
+      "note": "Ayakta bekleme (kapı / paddock)"
+    },
+    {
+      "name": "walk",
+      "loop": true,
+      "durationSec": 1.046,
+      "strideHz": 0.956,
+      "strides": 1,
+      "speedMps": 1.6,
+      "rootMotion": false,
+      "note": "Yürüyüş, 4 vuruş"
+    },
+    {
+      "name": "trot",
+      "loop": true,
+      "durationSec": 0.6993,
+      "strideHz": 1.43,
+      "strides": 1,
+      "speedMps": 3.8,
+      "rootMotion": false,
+      "note": "Tırıs, çapraz çiftler"
+    },
+    {
+      "name": "canter",
+      "loop": true,
+      "durationSec": 0.5797,
+      "strideHz": 1.725,
+      "strides": 1,
+      "speedMps": 7.5,
+      "rootMotion": false,
+      "note": "Canter, 3 vuruş (sağ lead)"
+    },
+    {
+      "name": "gallop",
+      "loop": true,
+      "durationSec": 0.4439,
+      "strideHz": 2.253,
+      "strides": 1,
+      "speedMps": 15,
+      "rootMotion": false,
+      "note": "Dörtnala (transverse, sağ lead), yarış seyri"
+    },
+    {
+      "name": "gallop_sprint",
+      "loop": true,
+      "durationSec": 0.4265,
+      "strideHz": 2.345,
+      "strides": 1,
+      "speedMps": 17.5,
+      "rootMotion": false,
+      "note": "Son düzlük sprinti: tam adım açıklığı, jokey pompalar"
+    },
+    {
+      "name": "gallop_rein",
+      "loop": true,
+      "durationSec": 0.4551,
+      "strideHz": 2.197,
+      "strides": 1,
+      "speedMps": 13.5,
+      "rootMotion": false,
+      "note": "Dizgin tutma: jokey doğrulur, tempo düşük"
+    },
+    {
+      "name": "gallop_push",
+      "loop": true,
+      "durationSec": 0.8736,
+      "strideHz": 2.289,
+      "strides": 2,
+      "speedMps": 16,
+      "rootMotion": false,
+      "note": "Elle sürme (kırbaç hakkı bitince)"
+    },
+    {
+      "name": "gallop_whip",
+      "loop": false,
+      "durationSec": 0.8666,
+      "strideHz": 2.308,
+      "strides": 2,
+      "speedMps": 16.5,
+      "rootMotion": false,
+      "note": "Kırbaç: kol kalkar → geriye savrulur → dizgine döner (0.55 sn)"
+    },
+    {
+      "name": "cooldown_trot_tired",
+      "loop": true,
+      "durationSec": 1.4184,
+      "strideHz": 1.41,
+      "strides": 2,
+      "speedMps": 3.6,
+      "rootMotion": false,
+      "note": "Finiş sonrası yorgun tırıs, baş aşağı"
+    },
+    {
+      "name": "walk_tired",
+      "loop": true,
+      "durationSec": 1.0638,
+      "strideHz": 0.94,
+      "strides": 1,
+      "speedMps": 1.5,
+      "rootMotion": false,
+      "note": "Yorgun yürüyüş (soğuma sonu)"
+    }
+  ],
+  "footfallPhases": {
+    "walk": [
+      0.25,
+      0.75,
+      0,
+      0.5
+    ],
+    "trot": [
+      0,
+      0.5,
+      0.5,
+      0
+    ],
+    "canter": [
+      0.3,
+      0.56,
+      0,
+      0.3
+    ],
+    "gallop": [
+      0.3,
+      0.42,
+      0,
+      0.12
+    ]
+  },
+  "legOrder": [
+    "fl",
+    "fr",
+    "rl",
+    "rr"
+  ],
+  "armRig": true,
+  "bones": {
+    "upper": "jockey_arm_upper_R",
+    "fore": "jockey_arm_fore_R",
+    "hand": "jockey_hand_R",
+    "whip": "jockey_whip"
+  }
+}

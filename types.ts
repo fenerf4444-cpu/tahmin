@@ -597,6 +597,8 @@ export interface ScoreBreakdown {
   };
   postMonthStateLabel?: string; // 1+ Month (>=30g) progressive layoff tracker label
   postMonthCycleTag?: string;   // Cycle tag (DINCLIK_UZMANI, POST_45_2ND, POST_45_3RD, POST_45_PEAK_WINNER, etc.)
+  longLayoffWarning?: string;   // Upfront alert for >=60d layoff lacking proven Dinçlik win (or confirmed Dinçlik note)
+  longLayoffSeverity?: 'risk' | 'dinclik';
   hippoBenchmarkNote?: string;  // Hippodrome+Surface+Breed+Distance normalized speed/S800/S600 summary
   standardDeltaPer100m?: number | null;
   son800DeltaPer100m?: number | null;
@@ -1058,6 +1060,8 @@ export interface AiCalibrationSyncReport {
   strategySummary: string;
   emphasisDirections: string[];
   humanIntuitionNotes?: string[];
+  externalInsights?: string[];
+  externalSources?: Array<{ title: string; url: string }>;
   knobChangesSummary: string;
   riskNote?: string;
   appliedVsQuantitative: boolean;
@@ -1718,4 +1722,82 @@ export interface LockedAltiliTemplateRecord {
   lastScratchUpdatedAtMs?: number;
   scratchSwaps?: LockedAltiliScratchSwapEntry[];
   templates: LockedAltiliTemplateItem[];
+}
+
+export type AiPostRacePatternTag =
+  | 'LIGHTWEIGHT_HANDICAP'
+  | 'CLASS_DROP_REBOUND'
+  | 'EQUIPMENT_SWITCH'
+  | 'HIDDEN_CLOSE_EFFORT'
+  | 'PACE_COLLAPSE_CLOSER'
+  | 'SPARSE_HISTORY_DEVELOPING'
+  | 'OTHER';
+
+export interface AiPostRaceAdjustments {
+  lightweightHandicapBoost: number;   // 0..5
+  classDropReboundBoost: number;      // 0..5
+  equipmentChangeBoost: number;       // 0..5
+  hiddenCloseEffortBoost: number;     // 0..5
+  closerPaceCollapseBoost: number;    // 0..5
+  sparseHistoryFloorBoost: number;    // 0..5
+}
+
+export interface AiPostRaceLessonRule {
+  ruleId: string;
+  raceKey: string;
+  raceDate: string;
+  city: string;
+  raceNumber: number;
+  raceType: string;
+  surface: string;
+  distanceMeters: number;
+  winnerName: string;
+  winnerStartNumber: string;
+  winnerGanyan: number;
+  winnerAgfPct: number;
+  predictedRank: number;
+  predictedScore: number;
+  patternTag: AiPostRacePatternTag;
+  ruleTitle: string;
+  missedReasonSummary: string;
+  futureGuidance: string;
+  adjustments: AiPostRaceAdjustments;
+  confidence: number; // 0..1
+  createdAtMs: number;
+}
+
+export interface RacePostRaceAutopsy {
+  raceKey: string;
+  raceDate: string;
+  hippoKey: string;
+  city: string;
+  hippodromeName: string;
+  raceNumber: number;
+  raceLabel: string;
+  winnerStartNumber: string;
+  winnerName: string;
+  winnerWeight: number;
+  winnerHandicap: number;
+  winnerGanyan: number;
+  winnerAgfPct: number;
+  predictedRank: number;
+  predictedScore: number;
+  top1PredictedName: string;
+  surpriseSeverity: 'LOW' | 'MODERATE' | 'MAJOR';
+  headline: string;
+  whyMissed: string[];
+  winnerHiddenSignals: string[];
+  narrativeAnalysis: string;
+  learnedRule: AiPostRaceLessonRule;
+  model?: string;
+  analyzedAtMs: number;
+}
+
+export interface AiLearningMemoryState {
+  version: number;
+  updatedAtMs: number;
+  totalRacesAnalyzed: number;
+  activeAdjustments: AiPostRaceAdjustments;
+  rules: AiPostRaceLessonRule[];
+  autopsies: Record<string, RacePostRaceAutopsy>;
 }

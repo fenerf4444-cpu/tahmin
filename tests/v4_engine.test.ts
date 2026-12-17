@@ -230,3 +230,52 @@ test('V4 Test 3: detectWinningCouponsForHippodrome evaluates 6/6 winners against
   assert.ok(ekoHit, 'Expected 6/6 hit on frozen Ekonomik template');
   assert.equal(ekoHit.payoutTl, 24500);
 });
+
+test('V4 Test 4: applyScratchOnlyReplacements and hydration handle legacy server picks schema and missing horses arrays safely', () => {
+  const hippo = makeSixRaceHippo('20261207', '15:00');
+  const legacyServerShape = {
+    lockKey: '20261207_istanbul_first',
+    dateStr: '20261207',
+    hippoKey: 'istanbul',
+    hippodromeName: 'İstanbul Veliefendi',
+    window: 'first',
+    windowLabel: 'Altılı Ganyan',
+    firstRaceTime: '15:00',
+    firstRaceUtcMs: 1796644800000,
+    lockTriggerUtcMs: 1796630400000,
+    lockedAtMs: 1796630500000,
+    templates: [
+      {
+        id: 'ekonomik',
+        title: 'Ekonomik',
+        styleTag: 'Dengeli',
+        combinationCount: 2,
+        legs: [
+          {
+            raceNumber: 1,
+            raceTime: '15:00',
+            distanceMeters: 1400,
+            surfaceLabel: 'Kum',
+            isBanko: true,
+            picks: [{ horseId: '101', startNumber: '1', horseName: 'AT_1_1', score: 96, role: 'Tek' }],
+          },
+          { raceNumber: 2, raceTime: '15:30', surfaceLabel: 'Kum', isBanko: false },
+          { raceNumber: 3, raceTime: '16:00', surfaceLabel: 'Kum', isBanko: false, picks: [{ horseId: '301', startNumber: '1', horseName: 'AT_3_1', score: 89, role: 'Favori' }] },
+          { raceNumber: 4, raceTime: '16:30', surfaceLabel: 'Kum', isBanko: true, picks: [{ horseId: '401', startNumber: '1', horseName: 'AT_4_1', score: 95, role: 'Tek' }] },
+          { raceNumber: 5, raceTime: '17:00', surfaceLabel: 'Kum', isBanko: false, picks: [{ horseId: '501', startNumber: '1', horseName: 'AT_5_1', score: 90, role: 'Favori' }] },
+          { raceNumber: 6, raceTime: '17:30', surfaceLabel: 'Kum', isBanko: false, picks: [{ horseId: '601', startNumber: '1', horseName: 'AT_6_1', score: 93, role: 'Favori' }] },
+        ],
+      },
+    ],
+  } as unknown as LockedAltiliTemplateRecord;
+
+  const res = applyScratchOnlyReplacements(legacyServerShape, hippo);
+  assert.equal(res.changed, false);
+  assert.equal(res.record.templates[0].legs[0].horses[0].name, 'AT_1_1');
+  assert.deepEqual(res.record.templates[0].legs[1].horses, []);
+
+  const hydrated = hydrateLockedTemplatesForHippodrome(hippo, res.record);
+  assert.equal(hydrated.length, 1);
+  assert.equal(hydrated[0].legs[0].horses[0].horse.startNumber, '1');
+});
+

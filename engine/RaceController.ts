@@ -5,6 +5,7 @@ import {
   RaceResultSummary,
 } from '../types/game';
 import {
+  AiCommentaryPack,
   CommentaryEngine,
   SpatialAudioEngine,
 } from './AudioEngine';
@@ -25,6 +26,7 @@ export class RaceController {
   private lastRhythmSeq = 0;
   private lastSprintSeq = 0;
   private lastReinSeq = 0;
+  private lastPushSeq = 0;
   private lastContactSeq = 0;
   private lastWeatherSeq = 0;
   private lastPhotoProxSeq = 0;
@@ -48,7 +50,7 @@ export class RaceController {
     this.commentary = new CommentaryEngine();
     this.commentary.attachAudioEngine(this.audio);
     this.commentary.enabled = params.settings.commentaryEnabled;
-    this.commentary.voiceEnabled = false;
+    this.commentary.voiceEnabled = params.settings.commentaryVoiceEnabled;
     this.commentary.onCommentary = params.onCommentary;
     this.commentary.onSpeakingChange = (speaking) => this.audio.setCommentaryDucking(speaking);
     this.commentary.onVoiceError = params.onVoiceError;
@@ -57,8 +59,12 @@ export class RaceController {
   public syncSettings(settings: GameSettings, muted: boolean) {
     this.audio.setVolumes(settings.masterVolume, settings.crowdVolume, muted);
     this.commentary.enabled = settings.commentaryEnabled;
-    this.commentary.voiceEnabled = false;
+    this.commentary.voiceEnabled = settings.commentaryVoiceEnabled && !muted;
     void this.preloadTriggered;
+  }
+
+  public setAiCommentaryPack(pack: AiCommentaryPack | null) {
+    this.commentary.setAiCommentaryPack(pack);
   }
 
   public stepFixed(
@@ -92,10 +98,14 @@ export class RaceController {
       }
     }
 
-    // 2b. Interactive Rein ("Dizgin") crisp cue
+    // 2b. Interactive Rein ("Dizgin") & Hand-Push ("SÜR") cues
     if (this.sim.events.playerReinSeq !== this.lastReinSeq) {
       this.lastReinSeq = this.sim.events.playerReinSeq;
       this.audio.playReinCue();
+    }
+    if (this.sim.events.playerPushSeq !== this.lastPushSeq) {
+      this.lastPushSeq = this.sim.events.playerPushSeq;
+      this.audio.playJockeyUrgeCue('chase_urge', 0.88);
     }
 
     // 3. Sprint whoosh, whip crack, saddle creak, snort, jockey drive cue & commentary

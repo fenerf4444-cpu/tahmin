@@ -134,6 +134,7 @@ interface GanyanBotPanelProps {
   onUserGeminiApiKeyChange?: (key: string) => void;
   isAdmin?: boolean;
   raceArchives?: ArchivedRacePrediction[];
+  onNavigateTab?: (tab: 'program' | 'dashboard' | 'results') => void;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -362,6 +363,7 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
   onUserGeminiApiKeyChange,
   isAdmin = false,
   raceArchives = [],
+  onNavigateTab,
 }) => {
   const [internalBotMode, setInternalBotMode] = useState<'altili' | 'race'>('altili');
   const [internalAltiliWindow, setInternalAltiliWindow] = useState<'first' | 'second'>('second');
@@ -2048,16 +2050,43 @@ const GanyanBotPanel: React.FC<GanyanBotPanelProps> = ({
 
         {/* Busy Banner */}
         {busy && (
-          <div className="neu-card rounded-2xl p-3.5 sm:p-4 flex items-center gap-3">
-            <span className="w-5 h-5 rounded-full border-2 border-rose-600 border-t-transparent animate-spin shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-bold text-slate-900">
-                {statusMsg || 'GanyanBot derin analiz yürütüyor...'}
-              </div>
-              <div className="text-[11px] text-slate-600">
-                Başka sekmeye geçseniz de analiz arka planda kesintisiz devam eder.
+          <div className="neu-card rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-5 h-5 rounded-full border-2 border-rose-600 border-t-transparent animate-spin shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-bold text-slate-900">
+                  {statusMsg || 'GanyanBot derin analiz yürütüyor...'}
+                </div>
+                <div className="text-[11px] text-slate-600">
+                  Analiz arka planda kesintisiz sürer; siz bülten, program veya sonuçlarda gezinmeye devam edebilirsiniz.
+                </div>
               </div>
             </div>
+            {onNavigateTab && (
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('program')}
+                  className="neu-btn min-h-[34px] px-3 rounded-xl text-[11px] font-bold text-slate-800 whitespace-nowrap"
+                >
+                  Programı İncele
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('dashboard')}
+                  className="neu-btn min-h-[34px] px-3 rounded-xl text-[11px] font-bold text-slate-800 whitespace-nowrap"
+                >
+                  Altılı &amp; Panel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('results')}
+                  className="neu-btn min-h-[34px] px-3 rounded-xl text-[11px] font-bold text-emerald-800 whitespace-nowrap"
+                >
+                  Sonuçlar
+                </button>
+              </div>
+            )}
           </div>
         )}
 

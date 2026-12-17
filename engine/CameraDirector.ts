@@ -29,6 +29,9 @@ export class CameraDirector {
   private lastActiveMode: CameraMode | null = null;
   private tvAngleTimer = 0;
   private tvSubMode = 0;
+  private lastTvShotKey = '';
+  private tvManualOverrideTimer = 0;
+  private tvStretchActive = false;
   private droneElapsed = 0;
   private shakeTimer = 0;
   private shakeIntensity = 0;
@@ -40,7 +43,36 @@ export class CameraDirector {
     this.currentRoll = 0;
     this.droneElapsed = 0;
     this.lastActiveMode = null;
+    this.lastTvShotKey = '';
+    this.tvManualOverrideTimer = 0;
+    this.tvStretchActive = false;
+    this.tvAngleTimer = 5.4;
+    this.tvSubMode = 0;
     this.initialized = true;
+  }
+
+  public cycleTvAngle(): number {
+    this.mode = 'tv';
+    this.tvSubMode = (this.tvSubMode + 1) % 4;
+    this.tvAngleTimer = 6.8;
+    this.tvManualOverrideTimer = 6.8;
+    return this.tvSubMode;
+  }
+
+  public getTvAngleLabel(): string {
+    if (this.tvStretchActive && this.tvManualOverrideTimer <= 0) {
+      return 'Düzlük';
+    }
+    switch (this.tvSubMode) {
+      case 0:
+        return 'Dış Tele';
+      case 1:
+        return 'Ön 3/4';
+      case 2:
+        return 'Kule';
+      default:
+        return 'İç Ray';
+    }
   }
 
   public triggerShake(intensity = 0.16, duration = 0.28) {
@@ -70,7 +102,7 @@ export class CameraDirector {
     const finFwdZ = Math.sin(finishLineHeading);
     const finRightX = -finFwdZ;
     const finRightZ = finFwdX;
-    const halfW = track.config.trackWidth * 0.5;
+    const halfW = (track.effectiveTrackWidth ?? track.config.trackWidth) * 0.5;
 
     // Project leader lateral lane offset onto finish cross-axis so camera tracks tight across lanes
     const dx = leader.worldX - finishLinePos.x;
@@ -181,6 +213,7 @@ export class CameraDirector {
 
     // Respect the selected camera mode across the entire track, including last 100m 360° replay
     const activeMode: CameraMode = this.mode;
+    let currentTvShotKey = '';
 
     if (activeMode === 'follow' || activeMode === 'sprint') {
       // Hero Takip + Dinamik Geniş Açı (at silüeti ve yanındaki rakipler net ve sinematik kadrajda)
@@ -312,18 +345,22 @@ export class CameraDirector {
       posDamp = 34;
       lookDamp = 28;
     } else if (activeMode === 'tv') {
-      // Telephoto Stadium TV Broadcast Director: crisp broadcast compression framing runners & finish duels
+      // Telephoto Stadium TV Broadcast Director: crisp director cuts + smooth fluid-head telephoto duel tracking
+      if (this.tvManualOverrideTimer > 0) {
+        this.tvManualOverrideTimer = Math.max(0, this.tvManualOverrideTimer - dt);
+      }
       this.tvAngleTimer -= dt;
       if (this.tvAngleTimer <= 0) {
-        this.tvAngleTimer = isPostFinish ? 3.4 : remaining < 350 ? 4.8 : 6.4;
+        this.tvAngleTimer = isPostFinish ? 3.8 : remaining < 380 ? 4.8 : 6.4;
         this.tvSubMode = (this.tvSubMode + 1) % 4;
       }
 
       const partner = player.id !== leader.id ? leader : (runnerUp ?? leader);
-      const midX = (player.worldX + partner.worldX) * 0.5;
-      const midY = (player.worldY + partner.worldY) * 0.5;
-      const midZ = (player.worldZ + partner.worldZ) * 0.5;
       const sep = Math.hypot(partner.worldX - player.worldX, partner.worldZ - player.worldZ);
+      // Weight slightly toward the leader/player duel center for balanced two-horse composition
+      const midX = player.worldX * 0.54 + partner.worldX * 0.46;
+      const midY = player.worldY * 0.54 + partner.worldY * 0.46;
+      const midZ = player.worldZ * 0.54 + partner.worldZ * 0.46;
 
       // Average forward heading without ±PI wrap discontinuity
       let avgFwdX = Math.cos(player.headingRad) + Math.cos(partner.headingRad);
@@ -340,66 +377,79 @@ export class CameraDirector {
       const avgRightZ = avgFwdX;
 
       const aspect = Math.max(0.45, camera.aspect || 1.6);
-      const baseFov = sep > 38 ? 45 : sep > 18 ? 41 : 36;
+      const isPortraitMobile = aspect < 0.85;
+      const inTurn = Math.abs(leader.curvature) > 0.0012 || Math.abs(player.curvature) > 0.0012;
+      const baseFov = (sep > 36 ? 41 : sep > 18 ? 35 : 30) + (isPortraitMobile ? 3.5 : 0);
       const halfVertRad = THREE.MathUtils.degToRad(baseFov * 0.5);
       const halfHorizTan = Math.tan(halfVertRad) * aspect;
       const desiredPullback = THREE.MathUtils.clamp(
-        (sep * 0.74 + 6.4) / Math.max(0.24, halfHorizTan),
-        isPostFinish ? 11.5 : 13.5,
-        54.0
+        (sep * 0.72 + (isPortraitMobile ? 5.8 : 6.8)) / Math.max(0.24, halfHorizTan),
+        isPostFinish ? 11.8 : isPortraitMobile ? 12.6 : 14.8,
+        isPortraitMobile ? 45.0 : 52.0
       );
+      const turnClearanceY = inTurn ? 1.15 : 0;
 
-      _desiredLook.set(midX, midY + 1.35, midZ);
+      const leadOffset = isPostFinish ? 0.8 : 2.85;
+      _desiredLook.set(midX + avgFwdX * leadOffset, midY + 1.38, midZ + avgFwdZ * leadOffset);
       targetFov = baseFov;
-      lookDamp = 7.4;
+      lookDamp = 7.6;
 
-      if (remaining < 240 && !isPostFinish && !isReplay && sep < 28) {
-        // Telephoto Final Stretch Broadcast Crane
+      const useStretchCrane =
+        remaining < 260 &&
+        !isPostFinish &&
+        !isReplay &&
+        sep < 34 &&
+        this.tvManualOverrideTimer <= 0;
+      this.tvStretchActive = useStretchCrane;
+      currentTvShotKey = useStretchCrane ? 'stretch' : `sub_${this.tvSubMode}`;
+
+      if (useStretchCrane) {
+        // Telephoto Final Stretch Broadcast Crane near Finish Post
         const finFwdX = Math.cos(finishLineHeading);
         const finFwdZ = Math.sin(finishLineHeading);
         const finRightX = -finFwdZ;
         const finRightZ = finFwdX;
-        const stretchPull = THREE.MathUtils.clamp(desiredPullback * 1.04, 18.0, 56.0);
+        const stretchPull = THREE.MathUtils.clamp(desiredPullback * 1.04, 18.0, 50.0);
         _desiredPos.set(
-          finishLinePos.x + finFwdX * (stretchPull * 0.56) + finRightX * (stretchPull * 0.78),
-          midY + THREE.MathUtils.clamp(5.2 + stretchPull * 0.22, 4.8, 17.0),
-          finishLinePos.z + finFwdZ * (stretchPull * 0.56) + finRightZ * (stretchPull * 0.78)
+          finishLinePos.x + finFwdX * (stretchPull * 0.5) + finRightX * (stretchPull * 0.82),
+          midY + THREE.MathUtils.clamp(5.2 + stretchPull * 0.21, 5.0, 16.5),
+          finishLinePos.z + finFwdZ * (stretchPull * 0.5) + finRightZ * (stretchPull * 0.82)
         );
-        targetFov = Math.max(35, baseFov - 1);
-        posDamp = 4.6;
+        targetFov = Math.max(29, baseFov - 1.5);
+        posDamp = 4.8;
       } else if (this.tvSubMode === 0) {
         // Outer rail telephoto broadside tracking shot
         _desiredPos.set(
-          midX + avgRightX * (desiredPullback * 0.98) + avgFwdX * (desiredPullback * 0.30),
-          midY + THREE.MathUtils.clamp(4.9 + desiredPullback * 0.22, 4.8, 17.5),
-          midZ + avgRightZ * (desiredPullback * 0.98) + avgFwdZ * (desiredPullback * 0.30)
-        );
-        posDamp = 5.6;
-      } else if (this.tvSubMode === 1) {
-        // Elevated front-three-quarter stadium broadcast shot (clear of gate canopy)
-        _desiredPos.set(
-          midX + avgFwdX * (desiredPullback * 0.74) + avgRightX * (desiredPullback * 0.78),
-          midY + THREE.MathUtils.clamp(5.4 + desiredPullback * 0.24, 5.2, 18.0),
-          midZ + avgFwdZ * (desiredPullback * 0.74) + avgRightZ * (desiredPullback * 0.78)
-        );
-        posDamp = 5.2;
-      } else if (this.tvSubMode === 2) {
-        // High stadium spider-cam broadcast angle
-        _desiredPos.set(
-          midX - avgFwdX * (desiredPullback * 0.44) + avgRightX * (desiredPullback * 0.92),
-          midY + THREE.MathUtils.clamp(6.8 + desiredPullback * 0.26, 6.2, 18.0),
-          midZ - avgFwdZ * (desiredPullback * 0.44) + avgRightZ * (desiredPullback * 0.92)
-        );
-        targetFov = Math.min(46, baseFov + 2);
-        posDamp = 5.0;
-      } else {
-        // Inner-rail sweeping broadcast view
-        _desiredPos.set(
-          midX - avgRightX * (desiredPullback * 0.96) + avgFwdX * (desiredPullback * 0.36),
-          midY + THREE.MathUtils.clamp(4.8 + desiredPullback * 0.21, 4.8, 16.5),
-          midZ - avgRightZ * (desiredPullback * 0.96) + avgFwdZ * (desiredPullback * 0.36)
+          midX + avgRightX * (desiredPullback * 0.98) + avgFwdX * (desiredPullback * 0.36),
+          midY + turnClearanceY + THREE.MathUtils.clamp(4.9 + desiredPullback * 0.20, 4.8, 16.5),
+          midZ + avgRightZ * (desiredPullback * 0.98) + avgFwdZ * (desiredPullback * 0.36)
         );
         posDamp = 5.4;
+      } else if (this.tvSubMode === 1) {
+        // Elevated front-three-quarter stadium telephoto shot
+        _desiredPos.set(
+          midX + avgFwdX * (desiredPullback * 0.78) + avgRightX * (desiredPullback * 0.78),
+          midY + turnClearanceY + THREE.MathUtils.clamp(5.4 + desiredPullback * 0.22, 5.1, 17.0),
+          midZ + avgFwdZ * (desiredPullback * 0.78) + avgRightZ * (desiredPullback * 0.78)
+        );
+        posDamp = 5.1;
+      } else if (this.tvSubMode === 2) {
+        // High stadium spider-cam / crane angle showing full lateral duel lanes
+        _desiredPos.set(
+          midX - avgFwdX * (desiredPullback * 0.42) + avgRightX * (desiredPullback * 0.92),
+          midY + turnClearanceY + THREE.MathUtils.clamp(7.1 + desiredPullback * 0.26, 6.6, 18.0),
+          midZ - avgFwdZ * (desiredPullback * 0.42) + avgRightZ * (desiredPullback * 0.92)
+        );
+        targetFov = Math.min(44, baseFov + 2.0);
+        posDamp = 4.9;
+      } else {
+        // Inner-rail elevated broadcast sweep (keeps rail cleanly below line of sight)
+        _desiredPos.set(
+          midX - avgRightX * (desiredPullback * 0.96) + avgFwdX * (desiredPullback * 0.40),
+          midY + turnClearanceY + THREE.MathUtils.clamp(5.1 + desiredPullback * 0.21, 5.0, 16.2),
+          midZ - avgRightZ * (desiredPullback * 0.96) + avgFwdZ * (desiredPullback * 0.40)
+        );
+        posDamp = 5.3;
       }
     } else {
       // Photo-Finish Wire Camera: crisp tight telephoto frame perpendicular to the Finish Post
@@ -414,13 +464,26 @@ export class CameraDirector {
       lookDamp = 42;
     }
 
+    const tvShotCut =
+      activeMode === 'tv' &&
+      this.lastActiveMode === 'tv' &&
+      typeof currentTvShotKey === 'string' &&
+      this.lastTvShotKey !== '' &&
+      this.lastTvShotKey !== currentTvShotKey;
+    if (activeMode === 'tv' && typeof currentTvShotKey === 'string') {
+      this.lastTvShotKey = currentTvShotKey;
+    } else {
+      this.lastTvShotKey = '';
+    }
+
     const modeSwitched =
-      this.lastActiveMode !== null &&
-      this.lastActiveMode !== activeMode &&
-      !(
-        (this.lastActiveMode === 'follow' || this.lastActiveMode === 'sprint') &&
-        (activeMode === 'follow' || activeMode === 'sprint')
-      );
+      (this.lastActiveMode !== null &&
+        this.lastActiveMode !== activeMode &&
+        !(
+          (this.lastActiveMode === 'follow' || this.lastActiveMode === 'sprint') &&
+          (activeMode === 'follow' || activeMode === 'sprint')
+        )) ||
+      tvShotCut;
     this.lastActiveMode = activeMode;
 
     if (modeSwitched) {

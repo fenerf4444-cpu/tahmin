@@ -38,6 +38,15 @@ export interface DynamicCoatShaderUniforms {
   uWetness: { value: number };
   uTime: { value: number };
   uRimColor: { value: THREE.Color };
+  uCoatRecolorOn: { value: number };
+  uCoatTargetColor: { value: THREE.Color };
+  uCoatBaseColor: { value: THREE.Color };
+}
+
+export interface DynamicSilkShaderUniforms {
+  uSilkRecolorOn: { value: number };
+  uSilkTargetColor: { value: THREE.Color };
+  uSilkBaseColor: { value: THREE.Color };
 }
 
 export interface HorseRig {
@@ -67,6 +76,8 @@ export interface HorseRig {
   coatMaterials: THREE.MeshPhysicalMaterial[];
   coatShaderUniforms: DynamicCoatShaderUniforms[];
   jockeySilkMaterial: THREE.MeshPhysicalMaterial;
+  setHorseColor: (hex: string | null) => void;
+  setSilkColor: (hex: string | null) => void;
   lodGroup?: THREE.LOD;
   updateLod?: (camera: THREE.Camera) => void;
   dispose: () => void;
@@ -358,9 +369,11 @@ function computeDistinctHairHex(coatHex: string, maneHex: string, coat: string):
 function applyDynamicEquineCoatShader(
   mat: THREE.MeshPhysicalMaterial,
   coatHex: string,
-  enableMuscleDisplacement: boolean
+  enableMuscleDisplacement: boolean,
+  allowCustomRecolor = true
 ): DynamicCoatShaderUniforms {
-  const rimTint = new THREE.Color(coatHex).lerp(new THREE.Color('#fff5ea'), 0.24);
+  const baseCol = new THREE.Color(coatHex);
+  const rimTint = baseCol.clone().lerp(new THREE.Color('#fff5ea'), 0.24);
   const uniforms: DynamicCoatShaderUniforms = {
     uStridePhase: { value: 0 },
     uEffort: { value: 0.2 },
@@ -368,10 +381,19 @@ function applyDynamicEquineCoatShader(
     uWetness: { value: 0 },
     uTime: { value: 0 },
     uRimColor: { value: rimTint },
+    uCoatRecolorOn: { value: 0 },
+    uCoatTargetColor: { value: baseCol.clone() },
+    uCoatBaseColor: { value: baseCol.clone() },
   };
 
   mat.customProgramCacheKey = () =>
-    enableMuscleDisplacement ? 'equine_torso_shader_v20' : 'equine_part_shader_v20';
+    enableMuscleDisplacement
+      ? allowCustomRecolor
+        ? 'equine_torso_shader_v21'
+        : 'equine_torso_shader_nomask_v21'
+      : allowCustomRecolor
+        ? 'equine_part_shader_v21'
+        : 'equine_part_shader_nomask_v21';
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStridePhase = uniforms.uStridePhase;
@@ -380,6 +402,9 @@ function applyDynamicEquineCoatShader(
     shader.uniforms.uWetness = uniforms.uWetness;
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uRimColor = uniforms.uRimColor;
+    shader.uniforms.uCoatRecolorOn = uniforms.uCoatRecolorOn;
+    shader.uniforms.uCoatTargetColor = uniforms.uCoatTargetColor;
+    shader.uniforms.uCoatBaseColor = uniforms.uCoatBaseColor;
 
     shader.vertexShader =
       `
@@ -426,6 +451,9 @@ function applyDynamicEquineCoatShader(
       uniform float uSweat;
       uniform float uWetness;
       uniform vec3 uRimColor;
+      uniform float uCoatRecolorOn;
+      uniform vec3 uCoatTargetColor;
+      uniform vec3 uCoatBaseColor;
       varying vec2 vCoatUv;
 
       float eqHash(vec2 p) {
@@ -441,6 +469,15 @@ function applyDynamicEquineCoatShader(
           u.y
         );
       }
+      vec3 eqRecolorLuminance(vec3 c, vec3 target, vec3 base) {
+        float l = dot(c, vec3(0.299, 0.587, 0.114));
+        float lb = max(dot(base, vec3(0.299, 0.587, 0.114)), 0.035);
+        float ratio = clamp(l / lb, 0.0, 2.25);
+        float targetL = dot(target, vec3(0.299, 0.587, 0.114));
+        float darkProtect = 1.0 - smoothstep(0.015, 0.14, targetL);
+        float scaledRatio = mix(ratio, 0.35 + 0.65 * ratio, darkProtect);
+        return clamp(target * scaledRatio, 0.0, 1.0);
+      }
       ` + shader.fragmentShader;
 
     shader.fragmentShader = shader.fragmentShader.replace(
@@ -448,6 +485,19 @@ function applyDynamicEquineCoatShader(
       enableMuscleDisplacement
         ? `
       #include <color_fragment>
+      ${
+        allowCustomRecolor
+          ? `
+      if (uCoatRecolorOn > 0.5) {
+        float cMax = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
+        float cMin = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
+        float isWhiteMarking = smoothstep(0.56, 0.74, cMin) * (1.0 - smoothstep(0.05, 0.14, cMax - cMin));
+        vec3 recolored = eqRecolorLuminance(diffuseColor.rgb, uCoatTargetColor, uCoatBaseColor);
+        diffuseColor.rgb = mix(diffuseColor.rgb, recolored, (1.0 - isWhiteMarking) * uCoatRecolorOn);
+      }
+      `
+          : ''
+      }
       float flankWeight = smoothstep(0.18, 0.85, abs(sin(vCoatUv.y * 6.2831853)));
       float sweatZoneGirth = exp(-pow((vCoatUv.x - 0.44) / 0.09, 2.0)) * flankWeight;
       float sweatZoneFlank = exp(-pow((vCoatUv.x - 0.22) / 0.08, 2.0)) * flankWeight;
@@ -466,6 +516,19 @@ function applyDynamicEquineCoatShader(
       `
         : `
       #include <color_fragment>
+      ${
+        allowCustomRecolor
+          ? `
+      if (uCoatRecolorOn > 0.5) {
+        float cMax = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
+        float cMin = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
+        float isWhiteMarking = smoothstep(0.56, 0.74, cMin) * (1.0 - smoothstep(0.05, 0.14, cMax - cMin));
+        vec3 recolored = eqRecolorLuminance(diffuseColor.rgb, uCoatTargetColor, uCoatBaseColor);
+        diffuseColor.rgb = mix(diffuseColor.rgb, recolored, (1.0 - isWhiteMarking) * uCoatRecolorOn);
+      }
+      `
+          : ''
+      }
       float limbSweatNoise = eqNoise(vec2(vCoatUv.x * 18.0, vCoatUv.y * 28.0));
       float partDamp = clamp(max(uSweat * 0.16 * (0.7 + limbSweatNoise * 0.4), uWetness * 0.26), 0.0, 0.34);
       diffuseColor.rgb *= (1.0 - partDamp);
@@ -511,6 +574,60 @@ function applyDynamicEquineCoatShader(
         + hairSheen * (0.032 + wetGloss * 0.044)
       );
       #include <opaque_fragment>
+      `
+    );
+  };
+
+  return uniforms;
+}
+
+function applyDynamicSilkRecolorShader(
+  mat: THREE.MeshPhysicalMaterial,
+  basePrimaryHex: string,
+  baseSecondaryHex?: string
+): DynamicSilkShaderUniforms {
+  const c1 = new THREE.Color(basePrimaryHex);
+  const c2 = new THREE.Color(baseSecondaryHex || basePrimaryHex);
+  const avgBase = c1.clone().lerp(c2, 0.35);
+  const uniforms: DynamicSilkShaderUniforms = {
+    uSilkRecolorOn: { value: 0 },
+    uSilkTargetColor: { value: c1.clone() },
+    uSilkBaseColor: { value: avgBase },
+  };
+
+  mat.customProgramCacheKey = () => 'jockey_silk_recolor_v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSilkRecolorOn = uniforms.uSilkRecolorOn;
+    shader.uniforms.uSilkTargetColor = uniforms.uSilkTargetColor;
+    shader.uniforms.uSilkBaseColor = uniforms.uSilkBaseColor;
+
+    shader.fragmentShader =
+      `
+      uniform float uSilkRecolorOn;
+      uniform vec3 uSilkTargetColor;
+      uniform vec3 uSilkBaseColor;
+      vec3 jockeySilkRecolor(vec3 c, vec3 target, vec3 base) {
+        float l = dot(c, vec3(0.299, 0.587, 0.114));
+        float lb = max(dot(base, vec3(0.299, 0.587, 0.114)), 0.12);
+        float ratio = clamp(l / lb, 0.22, 1.55);
+        float targetL = dot(target, vec3(0.299, 0.587, 0.114));
+        float darkProtect = 1.0 - smoothstep(0.02, 0.15, targetL);
+        float scaledRatio = mix(ratio, 0.32 + 0.68 * ratio, darkProtect);
+        return clamp(target * scaledRatio, 0.0, 1.0);
+      }
+      ` + shader.fragmentShader;
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `
+      #include <color_fragment>
+      if (uSilkRecolorOn > 0.5) {
+        diffuseColor.rgb = mix(
+          diffuseColor.rgb,
+          jockeySilkRecolor(diffuseColor.rgb, uSilkTargetColor, uSilkBaseColor),
+          uSilkRecolorOn
+        );
+      }
       `
     );
   };
@@ -2478,7 +2595,7 @@ export function buildHorseRig(
       envMapIntensity: 0.16,
     })
   );
-  coatShaderUniforms.push(applyDynamicEquineCoatShader(whiteMarkMat, horse.visuals.coatHex, false));
+  coatShaderUniforms.push(applyDynamicEquineCoatShader(whiteMarkMat, horse.visuals.coatHex, false, false));
 
   const muzzleMat = trackMat(
     new THREE.MeshPhysicalMaterial({
@@ -3261,6 +3378,9 @@ export function buildHorseRig(
       envMapIntensity: 0.22,
     })
   );
+  const silkShaderUniforms: DynamicSilkShaderUniforms[] = [
+    applyDynamicSilkRecolorShader(silkMat, jockey.silkPrimary, jockey.silkSecondary),
+  ];
   const sleeveSilkMat = trackMat(
     new THREE.MeshPhysicalMaterial({
       map: sleeveTex,
@@ -3273,6 +3393,13 @@ export function buildHorseRig(
       sheenColor: new THREE.Color('#ffffff'),
       envMapIntensity: 0.20,
     })
+  );
+  silkShaderUniforms.push(
+    applyDynamicSilkRecolorShader(
+      sleeveSilkMat,
+      jockey.sleeveColor || jockey.silkPrimary,
+      jockey.sleeveSecondary || jockey.silkSecondary
+    )
   );
   const breechesMat = trackMat(
     new THREE.MeshPhysicalMaterial({
@@ -3615,6 +3742,41 @@ export function buildHorseRig(
     coatMaterials: [coatMat, upperLimbCoatMat, headMat, lowerLegMat, whiteMarkMat],
     coatShaderUniforms,
     jockeySilkMaterial: silkMat,
+    setHorseColor: (hex: string | null) => {
+      if (!hex) {
+        coatShaderUniforms.forEach((u) => {
+          u.uCoatRecolorOn.value = 0.0;
+          u.uRimColor.value.copy(coatBaseColor).lerp(new THREE.Color('#fff5ea'), 0.24);
+        });
+        coatMat.sheenColor.copy(coatSheenColor);
+        upperLimbCoatMat.sheenColor.copy(coatSheenColor);
+        headMat.sheenColor.copy(coatSheenColor);
+        return;
+      }
+      const nextColor = new THREE.Color(hex);
+      const nextRim = nextColor.clone().lerp(new THREE.Color('#fff5ea'), 0.24);
+      coatShaderUniforms.forEach((u) => {
+        u.uCoatTargetColor.value.copy(nextColor);
+        u.uCoatRecolorOn.value = 1.0;
+        u.uRimColor.value.copy(nextRim);
+      });
+      coatMat.sheenColor.copy(nextRim);
+      upperLimbCoatMat.sheenColor.copy(nextRim);
+      headMat.sheenColor.copy(nextRim);
+    },
+    setSilkColor: (hex: string | null) => {
+      if (!hex) {
+        silkShaderUniforms.forEach((u) => {
+          u.uSilkRecolorOn.value = 0.0;
+        });
+        return;
+      }
+      const nextSilk = new THREE.Color(hex);
+      silkShaderUniforms.forEach((u) => {
+        u.uSilkTargetColor.value.copy(nextSilk);
+        u.uSilkRecolorOn.value = 1.0;
+      });
+    },
     lodGroup: bodyLod,
     updateLod: (camera: THREE.Camera) => {
       for (let i = 0; i < lodList.length; i++) {

@@ -32,6 +32,7 @@ import {
   recalculateAllPrograms,
   sortHippodromesByClosestTime,
   toTitleCase,
+  warmHorseHistoryCacheFromDb,
 } from './services/tjkService';
 import {
   CalibrationProgressDetail,
@@ -120,6 +121,15 @@ import {
   mergeEmpiricalEntityPriors,
 } from './services/archiveLearningService';
 import {
+  buildRaceLearningKey,
+  fetchServerAiLearningState,
+  loadLocalAiLearningMemory,
+  mergeAiLearningMemory,
+  requestAiPostRaceAutopsy,
+  saveLocalAiLearningMemory,
+} from './services/aiLearningService';
+import {
+  AiLearningMemoryState,
   AlgorithmSettings,
   ArchivedRacePrediction,
   CalibrationReport,
@@ -597,6 +607,10 @@ const App: React.FC = () => {
     }
   }, [uiTheme]);
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
+  const activeTabRef = useRef<AppTab>(activeTab);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
   const [hasChosenHippodrome, setHasChosenHippodrome] = useState<boolean>(true);
   const [ganyanBotCache, setGanyanBotCache] = useState<Record<string, GanyanBotCacheEntry>>(
     loadGanyanBotCache
@@ -611,6 +625,16 @@ const App: React.FC = () => {
   );
   const [ganyanBotJobs, setGanyanBotJobs] = useState<Record<string, GanyanBotJobState>>({});
   const ganyanBotJobsRef = useRef<Record<string, GanyanBotJobState>>({});
+  const [botCompletionNotice, setBotCompletionNotice] = useState<{
+    id: string;
+    kind: 'success' | 'error';
+    title: string;
+    detail: string;
+    targetHippoIdx: number;
+    targetRaceIdx: number;
+    mode: 'altili' | 'race';
+    altiliWindow?: 'first' | 'second';
+  } | null>(null);
   const [ganyanBotConfig, setGanyanBotConfig] = useState<GanyanBotAnalysisConfig>(
     loadGanyanBotConfig
   );
@@ -621,6 +645,18 @@ const App: React.FC = () => {
   const botLearningLedgerRef = useRef<GanyanBotLearningLedger>(EMPTY_BOT_LEARNING_LEDGER);
   const [botLedgerReady, setBotLedgerReady] = useState<boolean>(false);
   const [botLearningStatusMsg, setBotLearningStatusMsg] = useState<string | null>(null);
+
+  // AI Post-Race Autopsy & Continuous Learning Memory
+  const [aiLearningMemory, setAiLearningMemory] = useState<AiLearningMemoryState>(
+    loadLocalAiLearningMemory
+  );
+  const aiLearningMemoryRef = useRef<AiLearningMemoryState>(aiLearningMemory);
+  useEffect(() => {
+    aiLearningMemoryRef.current = aiLearningMemory;
+  }, [aiLearningMemory]);
+  const [aiLearningBusyKey, setAiLearningBusyKey] = useState<string | null>(null);
+  const [aiLearningError, setAiLearningError] = useState<string | null>(null);
+  const autoAnalyzedSurpriseKeysRef = useRef<Set<string>>(new Set());
 
   // V4 Model Registry & Ephemeral Session Credentials (never persisted to browser disk)
   const [modelVersions, setModelVersions] = useState<ModelVersionEntry[]>([]);
@@ -750,6 +786,10 @@ const App: React.FC = () => {
 
   // Horse Detail Modal State
   const [selectedHorseId, setSelectedHorseId] = useState<string | null>(null);
+  const selectedHorseIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedHorseIdRef.current = selectedHorseId;
+  }, [selectedHorseId]);
   const [selectedHorseHistory, setSelectedHorseHistory] = useState<PastRace[]>([]);
   const [selectedHorseStats, setSelectedHorseStats] = useState<SurfaceStat[]>([]);
   const [selectedHorseGallops, setSelectedHorseGallops] = useState<GallopRecord[]>([]);
@@ -806,6 +846,7 @@ const App: React.FC = () => {
     conditionalLogitWeights?: Partial<ConditionalLogitWeights>;
     calibrationStatus?: 'calibrated' | 'research_only';
     modelVersion?: string;
+    aiLearningMemory?: AiLearningMemoryState;
   }>({});
   useEffect(() => {
     intelOverridesRef.current = {
@@ -814,8 +855,15 @@ const App: React.FC = () => {
       conditionalLogitWeights: activeConditionalLogitWeights,
       calibrationStatus: activeModelVersionId ? 'calibrated' : 'research_only',
       modelVersion: activeModelVersionId || 'v4.0',
+      aiLearningMemory,
     };
-  }, [mergedEmpiricalPriors, activeSegmentTemperatures, activeConditionalLogitWeights, activeModelVersionId]);
+  }, [
+    mergedEmpiricalPriors,
+    activeSegmentTemperatures,
+    activeConditionalLogitWeights,
+    activeModelVersionId,
+    aiLearningMemory,
+  ]);
 
   const dataRef = useRef<FullResponse | null>(data);
   useEffect(() => {
@@ -849,7 +897,7 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (activeTab !== 'program') return;
+    if (activeTab === 'game' || activeTab === 'settings') return;
     const centerActiveButton = (container: HTMLDivElement | null) => {
       if (!container) return;
       const activeEl = container.querySelector<HTMLElement>('[data-sticky-active="true"]');
@@ -1372,6 +1420,7 @@ const App: React.FC = () => {
 
     try {
       const todayKey = getDateString(0);
+      void warmHorseHistoryCacheFromDb();
       const cachedSameDayHippos = await loadSameDayBulletinSnapshot(todayKey).catch(() => null);
       if (bootTokenRef.current !== token) return;
       if (cachedSameDayHippos && cachedSameDayHippos.length > 0) {
@@ -1380,6 +1429,28 @@ const App: React.FC = () => {
           dateStr: todayKey,
           hippodromes: cachedSameDayHippos,
         };
+        const restoredInstant = applyLockedHippoOverrides(
+          restoreSameDayLockedHippodromes(sameDayCacheRef.current, lockedHipposRef.current),
+          lockedHipposRef.current
+        );
+        restoredInstant.hippodromes = sortHippodromesByClosestTime(restoredInstant.hippodromes);
+        if (restoredInstant.hippodromes.length > 0) {
+          setData(restoredInstant);
+          if (!userManuallyPickedHippoRef.current && restoredInstant.hippodromes[0]) {
+            setSelectedHippodromeIndex(0);
+            setSelectedRaceIndex(pickClosestUpcomingRaceIndex(restoredInstant.hippodromes[0]));
+          }
+          setHasChosenHippodrome(true);
+          uiOpened = true;
+          setLoading(false);
+          setBgSyncStatus({
+            active: true,
+            phase: 'bulletins',
+            message: 'Canlı TJK bülteni güncelleniyor...',
+            loaded: 0,
+            total: restoredInstant.hippodromes.length,
+          });
+        }
       } else {
         sameDayCacheRef.current = null;
       }
@@ -1841,6 +1912,7 @@ const App: React.FC = () => {
           conditionalLogitWeights: nextCond,
           calibrationStatus: (nextVer ? 'calibrated' : 'research_only') as 'calibrated' | 'research_only',
           modelVersion: nextVer || 'v4.0',
+          aiLearningMemory: aiLearningMemoryRef.current,
         };
         intelOverridesRef.current = nextIntelOverrides;
 
@@ -1914,6 +1986,7 @@ const App: React.FC = () => {
           conditionalLogitWeights: nextCond,
           calibrationStatus: pub.calibrationStatus || (nextVer ? 'calibrated' : 'research_only'),
           modelVersion: nextVer || 'v4.0',
+          aiLearningMemory: aiLearningMemoryRef.current,
         };
         intelOverridesRef.current = nextIntelOverrides;
 
@@ -1995,6 +2068,30 @@ const App: React.FC = () => {
         );
       }
     });
+
+    fetchServerAiLearningState()
+      .then((serverMem) => {
+        if (!active || !serverMem) return;
+        const merged = mergeAiLearningMemory(serverMem, aiLearningMemoryRef.current);
+        aiLearningMemoryRef.current = merged;
+        setAiLearningMemory(merged);
+        saveLocalAiLearningMemory(merged);
+        intelOverridesRef.current = {
+          ...intelOverridesRef.current,
+          aiLearningMemory: merged,
+        };
+        if (merged.totalRacesAnalyzed > 0) {
+          setData((curr) =>
+            curr
+              ? applyLockedHippoOverrides(
+                  recalculateAllPrograms(curr, settingsRef.current, intelOverridesRef.current),
+                  lockedHipposRef.current
+                )
+              : curr
+          );
+        }
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -2196,13 +2293,103 @@ const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [data, publishedCalibSynced]);
 
-  // Persist same-day bulletin in IndexedDB so finished races/predictions stay intact until Turkey midnight
+  // Persist same-day bulletin in IndexedDB (debounced to avoid rapid serialization overhead)
   useEffect(() => {
     if (!data || !data.dateStr || data.dateStr !== getDateString(0) || data.hippodromes.length === 0) {
       return;
     }
-    void saveSameDayBulletinSnapshot(data.dateStr, data.hippodromes);
+    const snapshotDate = data.dateStr;
+    const snapshotHippos = data.hippodromes;
+    const timer = window.setTimeout(() => {
+      void saveSameDayBulletinSnapshot(snapshotDate, snapshotHippos);
+    }, 900);
+    return () => window.clearTimeout(timer);
   }, [data]);
+
+  // Quietly prefetch past race histories for the active race so clicking any horse opens instantaneously
+  useEffect(() => {
+    if (!data || data.hippodromes.length === 0) return;
+    const activeHippo = data.hippodromes[selectedHippodromeIndex];
+    const activeRace = activeHippo?.races?.[selectedRaceIndex];
+    if (!activeHippo || !activeRace) return;
+
+    const missingHorses = activeRace.horses.filter(
+      (h) =>
+        !h.scratched &&
+        h.id &&
+        h.id !== '0' &&
+        /^\d+$/.test(h.id) &&
+        (!h.pastRaces || h.pastRaces.length === 0)
+    );
+    if (missingHorses.length === 0) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const fetchedMap = new Map<string, Awaited<ReturnType<typeof fetchHorseHistoryDetail>>>();
+        let cursor = 0;
+        const worker = async () => {
+          while (!cancelled && cursor < missingHorses.length) {
+            const h = missingHorses[cursor++];
+            try {
+              const detail = await fetchHorseHistoryDetail(h.id);
+              if (
+                !cancelled &&
+                (detail.pastRaces.length > 0 || detail.gallops.length > 0 || detail.surfaceStats.length > 0)
+              ) {
+                fetchedMap.set(h.id, detail);
+              }
+            } catch {
+              // Ignore single-horse prefetch errors silently
+            }
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(3, missingHorses.length) }, () => worker())
+        );
+        if (cancelled || fetchedMap.size === 0) return;
+
+        setData((prev) => {
+          if (!prev) return prev;
+          let changed = false;
+          const nextHippos = prev.hippodromes.map((hippo) => ({
+            ...hippo,
+            races: hippo.races.map((r) => {
+              if (!r.horses.some((hr) => fetchedMap.has(hr.id))) return r;
+              return {
+                ...r,
+                horses: r.horses.map((hr) => {
+                  const detail = fetchedMap.get(hr.id);
+                  if (!detail) return hr;
+                  if ((hr.pastRaces?.length || 0) >= detail.pastRaces.length && hr.pastRaces && hr.pastRaces.length > 0) {
+                    return hr;
+                  }
+                  changed = true;
+                  const racePast = filterPastRacesBeforeRace(
+                    detail.pastRaces,
+                    r.raceDate || hippo.date,
+                    r.code
+                  );
+                  return {
+                    ...hr,
+                    pastRaces: racePast,
+                    surfaceStats: detail.surfaceStats,
+                    gallops: detail.gallops,
+                  };
+                }),
+              };
+            }),
+          }));
+          return changed ? { ...prev, hippodromes: nextHippos } : prev;
+        });
+      })();
+    }, 650);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [data?.dateStr, data?.hippodromes?.length, selectedHippodromeIndex, selectedRaceIndex]);
 
   // Harvest yesterday/latest finished racing day only after background bulletin sync settles
   useEffect(() => {
@@ -2473,6 +2660,86 @@ const App: React.FC = () => {
     }, 3000);
     return () => window.clearTimeout(timer);
   }, [hasLoadedBulletin, data, handleSettingsChange, runBotLearningCheck]);
+
+  // Analyze a finished race (surprise autopsy) via AI and propagate learned AGF-free rules to upcoming races
+  const handleAnalyzeRaceAutopsy = useCallback(
+    async (raceIdx: number, hippoIdxOverride?: number, opts?: { silent?: boolean }) => {
+      const targetHippoIdx =
+        typeof hippoIdxOverride === 'number' ? hippoIdxOverride : selectedHippodromeIndexRef.current;
+      const targetHippo = dataRef.current?.hippodromes?.[targetHippoIdx];
+      const targetRace = targetHippo?.races?.[raceIdx];
+      if (!targetHippo || !targetRace || !raceHasOfficialResults(targetRace)) return;
+
+      const raceKey = buildRaceLearningKey(targetHippo, targetRace.number);
+      if (!opts?.silent) {
+        setAiLearningError(null);
+      }
+      setAiLearningBusyKey(raceKey);
+
+      try {
+        const res = await requestAiPostRaceAutopsy(targetRace, targetHippo, userGeminiApiKey);
+        const mergedMem = mergeAiLearningMemory(res.memory, aiLearningMemoryRef.current);
+        aiLearningMemoryRef.current = mergedMem;
+        setAiLearningMemory(mergedMem);
+        saveLocalAiLearningMemory(mergedMem);
+
+        const nextIntel = {
+          ...intelOverridesRef.current,
+          aiLearningMemory: mergedMem,
+        };
+        intelOverridesRef.current = nextIntel;
+
+        setData((curr) =>
+          curr
+            ? applyLockedHippoOverrides(
+                recalculateAllPrograms(curr, settingsRef.current, nextIntel),
+                lockedHipposRef.current
+              )
+            : curr
+        );
+      } catch (err: any) {
+        if (!opts?.silent) {
+          setAiLearningError(err?.message || 'AI sonuç analizi şu an tamamlanamadı.');
+        }
+      } finally {
+        setAiLearningBusyKey((curr) => (curr === raceKey ? null : curr));
+      }
+    },
+    [userGeminiApiKey]
+  );
+
+  // Automatic surprise detection when official TJK results arrive: analyze upset races in background
+  useEffect(() => {
+    if (!hasLoadedBulletin || !data?.hippodromes?.length) return;
+    const candidates: Array<{ hippoIdx: number; raceIdx: number; raceKey: string }> = [];
+
+    data.hippodromes.forEach((h, hIdx) => {
+      h.races.forEach((r, rIdx) => {
+        if (!raceHasOfficialResults(r)) return;
+        const raceKey = buildRaceLearningKey(h, r.number);
+        if (aiLearningMemoryRef.current.autopsies[raceKey]) return;
+        if (autoAnalyzedSurpriseKeysRef.current.has(raceKey)) return;
+
+        const active = (r.horses || []).filter((hs) => !hs.scratched);
+        const winner = active.find((hs) => hs.officialResult?.rank === 1);
+        if (!winner) return;
+        const byPred = [...active].sort((a, b) => b.predictionScore - a.predictionScore);
+        const predRank = byPred.findIndex((hs) => hs.id === winner.id) + 1;
+        const gny = winner.officialResult?.ganyan || winner.ganyan || 0;
+        if (predRank >= 5 || (predRank >= 4 && gny >= 8.0)) {
+          candidates.push({ hippoIdx: hIdx, raceIdx: rIdx, raceKey });
+        }
+      });
+    });
+
+    if (candidates.length === 0) return;
+    const first = candidates[0];
+    autoAnalyzedSurpriseKeysRef.current.add(first.raceKey);
+    const timer = window.setTimeout(() => {
+      void handleAnalyzeRaceAutopsy(first.raceIdx, first.hippoIdx, { silent: true });
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [hasLoadedBulletin, data, handleAnalyzeRaceAutopsy]);
 
   // Fetch official TJK race results and reveal the table's "Sonuç" column when clicked
   const handleFetchOfficialResults = useCallback(
@@ -3218,6 +3485,7 @@ const App: React.FC = () => {
           prevTab === 'altili' ||
           prevTab === 'ganyanbot' ||
           prevTab === 'results' ||
+          prevTab === 'winning' ||
           prevTab === 'program'
         ) {
           return prevTab;
@@ -3248,11 +3516,13 @@ const App: React.FC = () => {
     [calibrationReport, activeModelVersionId, enrichHippodromeAllRaces, autoLockSecondaryHippodrome]
   );
 
-  // Open Horse Detail Modal with real TJK past race history & gallops
+  // Open Horse Detail Modal with instant cached/progressive TJK past race history & gallops
   const handleHorseClick = useCallback(async (horse: Horse, raceIdxOverride?: number) => {
     if (!horse || !horse.id) return;
+    const clickedHorseId = horse.id;
     setModalRaceIndex(typeof raceIdxOverride === 'number' ? raceIdxOverride : null);
-    setSelectedHorseId(horse.id);
+    setSelectedHorseId(clickedHorseId);
+    selectedHorseIdRef.current = clickedHorseId;
     setIsModalOpen(true);
 
     const activeHippo = dataRef.current?.hippodromes?.[selectedHippodromeIndex];
@@ -3261,55 +3531,94 @@ const App: React.FC = () => {
     const targetDate = targetRace?.raceDate || activeHippo?.date;
     const targetCode = targetRace?.code;
 
+    const applyHistoryToData = (detail: Awaited<ReturnType<typeof fetchHorseHistoryDetail>>) => {
+      if (detail.pastRaces.length === 0 && detail.gallops.length === 0) return;
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          hippodromes: prev.hippodromes.map((hippo) => ({
+            ...hippo,
+            races: hippo.races.map((r) => {
+              if (!r.horses.some((h) => h.id === clickedHorseId)) return r;
+              const racePast = filterPastRacesBeforeRace(
+                detail.pastRaces,
+                r.raceDate || hippo.date,
+                r.code
+              );
+              return {
+                ...r,
+                horses: r.horses.map((h) =>
+                  h.id === clickedHorseId
+                    ? {
+                        ...h,
+                        pastRaces: racePast,
+                        surfaceStats: detail.surfaceStats,
+                        gallops: detail.gallops,
+                      }
+                    : h
+                ),
+              };
+            }),
+          })),
+        };
+      });
+    };
+
     if (horse.pastRaces && horse.pastRaces.length > 0) {
       setSelectedHorseHistory(filterPastRacesBeforeRace(horse.pastRaces, targetDate, targetCode));
       setSelectedHorseStats(horse.surfaceStats || []);
       setSelectedHorseGallops(horse.gallops || []);
       setModalLoading(false);
+      // Silently upgrade with margin/HP/son800 details if not yet enriched
+      void fetchHorseHistoryDetail(clickedHorseId, {
+        progressive: true,
+        onEnriched: (enriched) => {
+          if (selectedHorseIdRef.current === clickedHorseId) {
+            setSelectedHorseHistory(
+              filterPastRacesBeforeRace(enriched.pastRaces, targetDate, targetCode)
+            );
+            setSelectedHorseStats(enriched.surfaceStats);
+            setSelectedHorseGallops(enriched.gallops);
+          }
+          applyHistoryToData(enriched);
+        },
+      });
       return;
     }
 
     setModalLoading(true);
     try {
-      const detail = await fetchHorseHistoryDetail(horse.id);
-      const filteredPast = filterPastRacesBeforeRace(detail.pastRaces, targetDate, targetCode);
-      setSelectedHorseHistory(filteredPast);
-      setSelectedHorseStats(detail.surfaceStats);
-      setSelectedHorseGallops(detail.gallops);
-      if (detail.pastRaces.length > 0 || detail.gallops.length > 0) {
-        setData((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            hippodromes: prev.hippodromes.map((hippo) => ({
-              ...hippo,
-              races: hippo.races.map((r) => {
-                if (!r.horses.some((h) => h.id === horse.id)) return r;
-                const racePast = filterPastRacesBeforeRace(detail.pastRaces, r.raceDate || hippo.date, r.code);
-                return {
-                  ...r,
-                  horses: r.horses.map((h) =>
-                    h.id === horse.id
-                      ? {
-                          ...h,
-                          pastRaces: racePast,
-                          surfaceStats: detail.surfaceStats,
-                          gallops: detail.gallops,
-                        }
-                      : h
-                  ),
-                };
-              }),
-            })),
-          };
-        });
+      const detail = await fetchHorseHistoryDetail(clickedHorseId, {
+        progressive: true,
+        onEnriched: (enriched) => {
+          if (selectedHorseIdRef.current === clickedHorseId) {
+            setSelectedHorseHistory(
+              filterPastRacesBeforeRace(enriched.pastRaces, targetDate, targetCode)
+            );
+            setSelectedHorseStats(enriched.surfaceStats);
+            setSelectedHorseGallops(enriched.gallops);
+          }
+          applyHistoryToData(enriched);
+        },
+      });
+      if (selectedHorseIdRef.current === clickedHorseId) {
+        const filteredPast = filterPastRacesBeforeRace(detail.pastRaces, targetDate, targetCode);
+        setSelectedHorseHistory(filteredPast);
+        setSelectedHorseStats(detail.surfaceStats);
+        setSelectedHorseGallops(detail.gallops);
       }
+      applyHistoryToData(detail);
     } catch {
-      setSelectedHorseHistory([]);
-      setSelectedHorseStats([]);
-      setSelectedHorseGallops([]);
+      if (selectedHorseIdRef.current === clickedHorseId) {
+        setSelectedHorseHistory([]);
+        setSelectedHorseStats([]);
+        setSelectedHorseGallops([]);
+      }
     } finally {
-      setModalLoading(false);
+      if (selectedHorseIdRef.current === clickedHorseId) {
+        setModalLoading(false);
+      }
     }
   }, [selectedHippodromeIndex, selectedRaceIndex]);
 
@@ -3488,6 +3797,16 @@ const App: React.FC = () => {
           raceArchivesRef.current,
           ganyanBotCacheRef.current
         );
+        const parseJsonTextSafe = (rawText: string) => {
+          const trimmed = String(rawText || '').trim();
+          if (!trimmed) return null;
+          try {
+            return JSON.parse(trimmed) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        };
+
         const response = await fetch('/api/ganyanbot/analyze', {
           method: 'POST',
           headers: botHeaders,
@@ -3505,10 +3824,77 @@ const App: React.FC = () => {
           }),
         });
 
-        const json = await response.json().catch(() => null);
-        if (!response.ok || !json?.success || !json?.result) {
+        const initialText = await response.text().catch(() => '');
+        let json = parseJsonTextSafe(initialText);
+
+        if (!response.ok && response.status !== 202) {
           throw new Error(
-            json?.error || `GanyanBot analiz yanıtı alınamadı (HTTP ${response.status}).`
+            (typeof json?.error === 'string' && json.error) ||
+              `GanyanBot analiz servisi hata döndürdü (HTTP ${response.status}).`
+          );
+        }
+
+        if ((response.status === 202 || json?.status === 'pending') && typeof json?.jobId === 'string') {
+          const jobId = json.jobId;
+          const startedMs = Date.now();
+          let consecutiveNetworkFails = 0;
+
+          while (true) {
+            await new Promise((resolve) => setTimeout(resolve, 1800));
+            const elapsedSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+            setJob({
+              statusMsg:
+                mode === 'altili'
+                  ? `GanyanBot ${latestHippo.name} ${windowLabel} analizini işliyor (${elapsedSec}sn) — uygulamada gezinmeye devam edebilirsiniz...`
+                  : `GanyanBot ${latestHippo.name} ${targetRace?.number || 1}. koşuyu sıralıyor (${elapsedSec}sn) — uygulamada gezinmeye devam edebilirsiniz...`,
+            });
+
+            if (elapsedSec > 210) {
+              throw new Error('GanyanBot analizi zaman aşımına uğradı. Lütfen tekrar deneyin.');
+            }
+
+            let pollRes: Response;
+            try {
+              pollRes = await fetch(`/api/ganyanbot/job/${encodeURIComponent(jobId)}`);
+              consecutiveNetworkFails = 0;
+            } catch {
+              consecutiveNetworkFails += 1;
+              if (consecutiveNetworkFails >= 4) {
+                throw new Error('GanyanBot analiz durumuna bağlanılamadı. Lütfen tekrar deneyin.');
+              }
+              continue;
+            }
+
+            const pollText = await pollRes.text().catch(() => '');
+            const pollJson = parseJsonTextSafe(pollText);
+            if (!pollJson) {
+              consecutiveNetworkFails += 1;
+              if (consecutiveNetworkFails >= 4) {
+                throw new Error('GanyanBot durum yanıtı çözümlenemedi. Lütfen tekrar deneyin.');
+              }
+              continue;
+            }
+
+            if (pollJson.status === 'pending') {
+              continue;
+            }
+            if (pollJson.status === 'failed' || !pollRes.ok) {
+              throw new Error(
+                (typeof pollJson.error === 'string' && pollJson.error) ||
+                  `GanyanBot analiz yanıtı alınamadı (HTTP ${pollRes.status}).`
+              );
+            }
+            if (pollJson.status === 'completed' && pollJson.result) {
+              json = pollJson;
+              break;
+            }
+          }
+        }
+
+        if (!json || !json.success || !json.result) {
+          throw new Error(
+            (typeof json?.error === 'string' && json.error) ||
+              'GanyanBot analiz yanıtı boş veya geçersiz döndü. Lütfen tekrar deneyin.'
           );
         }
 
@@ -3520,7 +3906,7 @@ const App: React.FC = () => {
                 dateStr: latestHippo.date,
                 hippoKey: latestHippo.key,
                 hippodromeName: latestHippo.name,
-                generatedAt: json.generatedAt || Date.now(),
+                generatedAt: typeof json.generatedAt === 'number' ? json.generatedAt : Date.now(),
                 windowLabel,
                 usedModel: typeof json.model === 'string' ? json.model : undefined,
                 locked: true,
@@ -3534,7 +3920,7 @@ const App: React.FC = () => {
                 dateStr: latestHippo.date,
                 hippoKey: latestHippo.key,
                 hippodromeName: latestHippo.name,
-                generatedAt: json.generatedAt || Date.now(),
+                generatedAt: typeof json.generatedAt === 'number' ? json.generatedAt : Date.now(),
                 raceNumber: targetRace.number,
                 usedModel: typeof json.model === 'string' ? json.model : undefined,
                 locked: true,
@@ -3571,15 +3957,40 @@ const App: React.FC = () => {
         }
 
         setJob({ busy: false, statusMsg: '', errorMsg: null });
+        if (activeTabRef.current !== 'ganyanbot') {
+          setBotCompletionNotice({
+            id: `done_${Date.now()}`,
+            kind: 'success',
+            title: 'GanyanBot Analizi Tamamlandı',
+            detail: `${latestHippo.name} · ${jobLabel} tahmini hazır.`,
+            targetHippoIdx,
+            targetRaceIdx,
+            mode,
+            altiliWindow,
+          });
+        }
       } catch (err: unknown) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'GanyanBot analizi sırasında beklenmeyen bir hata oluştu.';
         setJob({
           busy: false,
           statusMsg: '',
-          errorMsg:
-            err instanceof Error
-              ? err.message
-              : 'GanyanBot analizi sırasında beklenmeyen bir hata oluştu.',
+          errorMsg: message,
         });
+        if (activeTabRef.current !== 'ganyanbot') {
+          setBotCompletionNotice({
+            id: `err_${Date.now()}`,
+            kind: 'error',
+            title: 'GanyanBot Analizi Tamamlanamadı',
+            detail: message,
+            targetHippoIdx,
+            targetRaceIdx,
+            mode,
+            altiliWindow,
+          });
+        }
       }
     },
     []
@@ -3635,6 +4046,17 @@ const App: React.FC = () => {
     },
     [currentRaceStarKey]
   );
+
+  const handleGoHome = useCallback(() => {
+    setCalibModalHippoIdx(null);
+    setIsMobileSimPickerOpen(false);
+    setIsModalOpen(false);
+    setIsSimOpen(false);
+    setActiveTab('dashboard');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
 
   // Top 3 Candidates: 1. Aday, 2. Aday, and 3. Aday = Sürpriz Adayı!
   const top3Picks = useMemo(() => {
@@ -3774,42 +4196,51 @@ const App: React.FC = () => {
         />
       )}
 
-      {/* Compact Mobile / Desktop Header */}
-      <header className="pt-1.5 sm:pt-4 px-2 sm:px-6">
-        <div className="max-w-7xl mx-auto neu-card rounded-2xl px-2.5 sm:px-5 py-2 sm:py-3 space-y-1.5 sm:space-y-2">
-          {/* ROW 1: Brand + Date/Weather (left) & Compact Actions (right) */}
+      {/* Compact Mobile / Desktop Header (hidden in dedicated 3D Game Mode) */}
+      {activeTab !== 'game' && (
+      <header className="pt-0 md:pt-4 px-0 md:px-6">
+        <div className="max-w-7xl mx-auto neu-card rounded-none md:rounded-2xl border-x-0 md:border-x px-2.5 sm:px-5 py-1.5 sm:py-3 space-y-1.5 sm:space-y-2">
+          {/* ROW 1: Brand + Date/Weather (left) & Compact Actions + Top-Right Home Logo (right) */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
-              <GanyanRadarLogo
-                size={32}
-                className="w-7 h-7 sm:w-9 sm:h-9 shrink-0 drop-shadow-sm"
-              />
-              <div className="min-w-0">
-                <span className="font-display text-[15px] sm:text-lg font-extrabold tracking-tight whitespace-nowrap block shrink-0 leading-tight">
-                  <span className="text-slate-900">Ganyan</span>
-                  <span className="text-rose-600">Radar</span>
-                </span>
-                {/* Mobile ultra-compact date/weather subline */}
-                <div className="flex lg:hidden items-center gap-1 text-[10px] text-slate-600 whitespace-nowrap leading-none">
-                  <span>
-                    {new Date().toLocaleDateString('tr-TR', {
-                      day: 'numeric',
-                      month: 'short',
-                    })}
+              <button
+                type="button"
+                onClick={handleGoHome}
+                title="Ana Sayfaya Dön"
+                aria-label="GanyanRadar Ana Sayfa"
+                className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 text-left rounded-xl px-1 py-0.5 -ml-1 hover:bg-slate-200/55 active:scale-[0.98] transition cursor-pointer"
+              >
+                <GanyanRadarLogo
+                  size={32}
+                  className="w-7 h-7 sm:w-9 sm:h-9 shrink-0 drop-shadow-sm"
+                />
+                <div className="min-w-0">
+                  <span className="font-display text-[15px] sm:text-lg font-extrabold tracking-tight whitespace-nowrap block shrink-0 leading-tight">
+                    <span className="text-slate-900">Ganyan</span>
+                    <span className="text-rose-600">Radar</span>
                   </span>
-                  {currentHippodrome.weather && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <WeatherTrackBadge
-                        weather={currentHippodrome.weather}
-                        compact={true}
-                        showTrackConditions={false}
-                        className="text-[10px]"
-                      />
-                    </>
-                  )}
+                  {/* Mobile ultra-compact date/weather subline */}
+                  <div className="flex lg:hidden items-center gap-1 text-[10px] text-slate-600 whitespace-nowrap leading-none">
+                    <span>
+                      {new Date().toLocaleDateString('tr-TR', {
+                        day: 'numeric',
+                        month: 'short',
+                      })}
+                    </span>
+                    {currentHippodrome.weather && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <WeatherTrackBadge
+                          weather={currentHippodrome.weather}
+                          compact={true}
+                          showTrackConditions={false}
+                          className="text-[10px]"
+                        />
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
+              </button>
 
               <div className="hidden xl:flex items-center gap-2 text-[11.5px] text-slate-600 whitespace-nowrap neu-inset-sm px-2.5 py-1 rounded-xl shrink-0">
                 <span>
@@ -3874,6 +4305,20 @@ const App: React.FC = () => {
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={handleGoHome}
+                  title="Ana Sayfaya Dön"
+                  aria-label="Ana Sayfaya Dön"
+                  className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1.5 ${
+                    activeTab === 'dashboard'
+                      ? 'neu-btn-active'
+                      : 'neu-btn text-slate-800 hover:text-rose-700'
+                  }`}
+                >
+                  <GanyanRadarLogo size={20} className="w-5 h-5" />
+                  <span className="hidden lg:inline">Ana Sayfa</span>
+                </button>
               </nav>
 
               {/* Mobile Slim Utility Cluster (Simüle + 3D + Kalibre + Ayarlar + Yenile in 1 compact row) */}
@@ -3900,9 +4345,7 @@ const App: React.FC = () => {
                   }}
                   aria-label="3D Oyun"
                   title="3D Oyun"
-                  className={`min-h-[32px] px-2 rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 ${
-                    activeTab === 'game' ? 'neu-btn-active' : 'neu-btn text-emerald-700'
-                  }`}
+                  className="min-h-[32px] px-2 rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 neu-btn text-emerald-700"
                 >
                   <Gamepad2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.1} />
                   <span>3D</span>
@@ -3930,282 +4373,89 @@ const App: React.FC = () => {
                 >
                   <RefreshCw className="w-3.5 h-3.5" strokeWidth={2.1} />
                 </button>
-              </div>
-            </div>
-          </div>
-
-          {/* ROW 2: Primary Mode Tabs + Compact Hippodrome Strip */}
-          <div
-            className={
-              activeTab === 'program'
-                ? 'hidden md:block pt-2 border-t border-slate-300/60'
-                : 'pt-1.5 sm:pt-2 border-t border-slate-300/60 space-y-1.5 sm:space-y-2'
-            }
-          >
-            <div className="hidden md:flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <MapPin className="w-3.5 h-3.5 text-rose-600" strokeWidth={2.2} />
-                <span>
-                  {activeTab === 'program'
-                    ? `Bülten · ${orderedHippodromeEntries.length} Hipodrom`
-                    : `Aktif Hipodromlar (${orderedHippodromeEntries.length})`}
-                </span>
-              </div>
-
-              {/* Primary Mode Tabs */}
-              <nav
-                aria-label="Ana Görünümler"
-                className="flex items-center gap-1.5 shrink-0"
-              >
-                {(
-                  [
-                    { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
-                    { id: 'program', label: 'Program', Icon: CalendarDays },
-                    { id: 'altili', label: 'Altılı Tahmin', Icon: Ticket },
-                  ] as Array<{ id: AppTab; label: string; Icon: React.ElementType }>
-                ).map(({ id, label, Icon }) => (
-                  <button
-                    key={`primary-${id}`}
-                    type="button"
-                    onClick={() => {
-                      if (id !== 'dashboard') setHasChosenHippodrome(true);
-                      setCalibModalHippoIdx(null);
-                      setActiveTab(id);
-                    }}
-                    className={`min-h-[34px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all inline-flex items-center gap-1.5 ${
-                      activeTab === id
-                        ? 'neu-btn-active'
-                        : 'neu-btn text-slate-700'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
-                    <span>{label}</span>
-                  </button>
-                ))}
                 <button
                   type="button"
-                  onClick={() => {
-                    setHasChosenHippodrome(true);
-                    setCalibModalHippoIdx(null);
-                    setActiveTab('winning');
-                  }}
-                  className={`min-h-[34px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition-all inline-flex items-center gap-1.5 ${
-                    activeTab === 'winning'
-                      ? 'neu-btn-active'
-                      : 'neu-btn text-amber-800 hover:text-amber-950'
+                  onClick={handleGoHome}
+                  aria-label="Ana Sayfaya Dön"
+                  title="Ana Sayfaya Dön"
+                  className={`w-[32px] h-[32px] rounded-lg flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
+                    activeTab === 'dashboard' ? 'neu-btn-active' : 'neu-btn'
                   }`}
                 >
-                  <Trophy className="w-3.5 h-3.5 shrink-0 text-amber-600" strokeWidth={2.2} />
-                  <span>
-                    Tutanlar{winningCoupons.length > 0 ? ` (${winningCoupons.length})` : ''}
-                  </span>
+                  <GanyanRadarLogo size={20} className="w-5 h-5" />
                 </button>
-              </nav>
+              </div>
             </div>
-
-            {/* Mobile horizontal hippodrome selector (hidden in Program where sticky bar renders it) */}
-            {activeTab !== 'program' && (
-            <div className="flex md:hidden items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-              {orderedHippodromeEntries.map(({ hippo: h, idx }) => {
-                const activeHippo =
-                  hasChosenHippodrome &&
-                  selectedHippodromeIndex === idx &&
-                  (activeTab === 'dashboard' ||
-                    activeTab === 'altili' ||
-                    activeTab === 'ganyanbot' ||
-                    activeTab === 'results');
-                const isHippoLocked = Boolean(lockedHipposMap[`${h.date}_${h.key}`]);
-                const hippoWeatherVis = h.weather ? resolveWeatherVisual(h.weather) : null;
-                const mobDisplayName = h.name.replace(/\s+Hipodromu$/i, '').trim() || h.name;
-                const firstRaceTime = String(h.races?.[0]?.time || '').trim();
-                return (
-                  <button
-                    key={`mob-${h.key}-${idx}`}
-                    type="button"
-                    onClick={() => handleSelectHippodromeEntry(idx, false)}
-                    className={`min-h-[30px] px-2.5 py-0.5 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 ${
-                      activeHippo ? 'neu-btn-active' : 'neu-btn text-slate-700'
-                    }`}
-                  >
-                    <MapPin
-                      className={`w-3 h-3 shrink-0 ${
-                        activeHippo ? 'text-rose-400' : 'text-slate-400'
-                      }`}
-                      strokeWidth={2.2}
-                    />
-                    <span>{mobDisplayName}</span>
-                    {firstRaceTime && (
-                      <span
-                        className={`font-mono text-[9.5px] tabular-nums ${
-                          activeHippo ? 'text-slate-200' : 'text-slate-500'
-                        }`}
-                      >
-                        {firstRaceTime}
-                      </span>
-                    )}
-                    {isHippoLocked && (
-                      <Lock
-                        className={`w-2.5 h-2.5 shrink-0 ${
-                          activeHippo ? 'text-emerald-300' : 'text-emerald-600'
-                        }`}
-                        strokeWidth={2.4}
-                        aria-label="Kilitli"
-                      />
-                    )}
-                    {hippoWeatherVis && (
-                      <hippoWeatherVis.Icon
-                        className={`w-3 h-3 shrink-0 ${
-                          activeHippo ? 'text-amber-300' : hippoWeatherVis.colorClass
-                        }`}
-                        strokeWidth={2.2}
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-            )}
-
-            {/* Desktop symmetrical uniform grid for hippodromes (hidden in Program where sticky bar renders it) */}
-            {activeTab !== 'program' && (
-            <div className="hidden md:grid grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-1.5">
-              {orderedHippodromeEntries.map(({ hippo: h, idx, domestic }) => {
-                const activeHippo =
-                  hasChosenHippodrome &&
-                  selectedHippodromeIndex === idx &&
-                  (activeTab === 'dashboard' ||
-                    activeTab === 'altili' ||
-                    activeTab === 'ganyanbot' ||
-                    activeTab === 'results');
-                const isHippoLocked = Boolean(lockedHipposMap[`${h.date}_${h.key}`]);
-                const hippoWeatherVis = h.weather ? resolveWeatherVisual(h.weather) : null;
-                const displayName = h.name.replace(/\s+Hipodromu$/i, '').trim() || h.name;
-                const firstRaceTime = String(h.races?.[0]?.time || '').trim();
-                return (
-                  <button
-                    key={`desk-${h.key}-${idx}`}
-                    type="button"
-                    onClick={() => handleSelectHippodromeEntry(idx, false)}
-                    title={firstRaceTime ? `${h.name} · İlk Koşu ${firstRaceTime}` : h.name}
-                    className={`w-full min-h-[34px] px-2.5 py-1 rounded-xl text-xs font-bold transition-all flex items-center justify-between gap-1.5 min-w-0 ${
-                      activeHippo ? 'neu-btn-active' : 'neu-btn text-slate-700 hover:text-slate-900'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 min-w-0">
-                      <MapPin
-                        className={`w-3 h-3 shrink-0 ${
-                          activeHippo
-                            ? 'text-rose-400'
-                            : domestic
-                              ? 'text-rose-600'
-                              : 'text-slate-400'
-                        }`}
-                        strokeWidth={2.2}
-                      />
-                      <span className="truncate">{displayName}</span>
-                    </span>
-                    <span className="flex items-center gap-1 shrink-0">
-                      {firstRaceTime && (
-                        <span
-                          className={`font-mono text-[10px] font-semibold tabular-nums ${
-                            activeHippo ? 'text-slate-200' : 'text-slate-500'
-                          }`}
-                        >
-                          {firstRaceTime}
-                        </span>
-                      )}
-                      {isHippoLocked && (
-                        <Lock
-                          className={`w-3 h-3 shrink-0 ${
-                            activeHippo ? 'text-emerald-300' : 'text-emerald-600'
-                          }`}
-                          strokeWidth={2.4}
-                          aria-label="Kilitli"
-                        />
-                      )}
-                      {hippoWeatherVis && (
-                        <hippoWeatherVis.Icon
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            activeHippo ? 'text-amber-300' : hippoWeatherVis.colorClass
-                          }`}
-                          strokeWidth={2.2}
-                          aria-label={hippoWeatherVis.label}
-                        />
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            )}
           </div>
 
-          {/* ROW 3: Active Hippodrome's Races Strip (Symmetrical Desktop Race Selector, non-Program tabs) */}
-          {activeTab !== 'program' &&
-            hasChosenHippodrome &&
-            currentHippodrome &&
-            currentHippodrome.races.length > 0 &&
-            activeTab !== 'game' && (
-              <div className="hidden md:grid grid-cols-4 lg:grid-cols-8 gap-1.5 pt-2 border-t border-slate-300/60">
-                {currentHippodrome.races.map((r, rIdx) => {
-                  const isActiveRace = selectedRaceIndex === rIdx;
-                  const isOfficial = Boolean(
-                    r.hasOfficialResults || r.horses.some((h) => Boolean(h.officialResult))
-                  );
-                  const isSim = Boolean(
-                    simResultsMap[`${currentHippodrome.date}_${currentHippodrome.key}_${r.number}`]
-                  );
-                  return (
-                    <button
-                      key={`hdr-race-${r.number}-${rIdx}`}
-                      type="button"
-                      onClick={() => {
-                        setSelectedRaceIndex(rIdx);
-                        if (activeTab === 'settings') {
-                          setActiveTab('program');
-                        }
-                      }}
-                      className={`min-h-[34px] px-2 rounded-lg font-mono text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center justify-center gap-1.5 tabular-nums ${
-                        isActiveRace
-                          ? 'neu-btn-active'
-                          : 'neu-btn text-slate-700 hover:text-slate-900'
-                      }`}
-                      title={`${r.number}. Koşu · ${r.time} (${r.distance} ${r.surfaceLabel})`}
-                    >
-                      <span>
-                        {r.number}.K · {r.time}
-                      </span>
-                      {isOfficial ? (
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isActiveRace ? 'bg-emerald-400' : 'bg-emerald-600'
-                          }`}
-                          aria-label="Resmi sonuç var"
-                        />
-                      ) : isSim ? (
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isActiveRace ? 'bg-amber-300' : 'bg-amber-500'
-                          }`}
-                          aria-label="Simüle edildi"
-                        />
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+          {/* ROW 2: Primary Mode Tabs (Desktop) */}
+          <div className="hidden md:flex items-center justify-between gap-3 pt-2 border-t border-slate-300/60">
+            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <MapPin className="w-3.5 h-3.5 text-rose-600" strokeWidth={2.2} />
+              <span>Bülten · {orderedHippodromeEntries.length} Hipodrom</span>
+            </div>
+
+            <nav
+              aria-label="Ana Görünümler"
+              className="flex items-center gap-1.5 shrink-0"
+            >
+              {(
+                [
+                  { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
+                  { id: 'program', label: 'Program', Icon: CalendarDays },
+                  { id: 'altili', label: 'Altılı Tahmin', Icon: Ticket },
+                ] as Array<{ id: AppTab; label: string; Icon: React.ElementType }>
+              ).map(({ id, label, Icon }) => (
+                <button
+                  key={`primary-${id}`}
+                  type="button"
+                  onClick={() => {
+                    if (id !== 'dashboard') setHasChosenHippodrome(true);
+                    setCalibModalHippoIdx(null);
+                    setActiveTab(id);
+                  }}
+                  className={`min-h-[34px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all inline-flex items-center gap-1.5 ${
+                    activeTab === id
+                      ? 'neu-btn-active'
+                      : 'neu-btn text-slate-700'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                  <span>{label}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setHasChosenHippodrome(true);
+                  setCalibModalHippoIdx(null);
+                  setActiveTab('winning');
+                }}
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition-all inline-flex items-center gap-1.5 ${
+                  activeTab === 'winning'
+                    ? 'neu-btn-active'
+                    : 'neu-btn text-amber-800 hover:text-amber-950'
+                }`}
+              >
+                <Trophy className="w-3.5 h-3.5 shrink-0 text-amber-600" strokeWidth={2.2} />
+                <span>
+                  Tutanlar{winningCoupons.length > 0 ? ` (${winningCoupons.length})` : ''}
+                </span>
+              </button>
+            </nav>
+          </div>
         </div>
       </header>
+      )}
 
-      {/* Pinned Top Sticky Cities & Thin Races Bar in Bulletin (Program) */}
-      {activeTab === 'program' && currentHippodrome && (
+      {/* Pinned Top Universal Sticky Hippodromes & Active Hippodrome Races Bar */}
+      {activeTab !== 'game' && activeTab !== 'settings' && currentHippodrome && (
         <div
-          aria-label="Bülten Şehir ve Koşu Seçici"
-          className="sticky top-0 z-40 mt-1.5 px-2 sm:px-6 py-1 bg-[#e7ecf3]/95 backdrop-blur-md border-y border-slate-300/75 shadow-sm"
+          aria-label="Sabit Hipodrom ve Koşu Seçici"
+          className="sticky top-0 z-40 mt-0 md:mt-1 px-2 sm:px-6 py-1.5 bg-[#e7ecf3]/95 backdrop-blur-md border-b md:border-y border-slate-300/75 shadow-sm"
         >
           <div className="max-w-7xl mx-auto space-y-1">
-            {/* Row 1: Cities (Hipodromlar) */}
+            {/* Row 1: Hipodromlar */}
             <div
               ref={stickyCityScrollRef}
               className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5"
@@ -4222,10 +4472,12 @@ const App: React.FC = () => {
                     type="button"
                     data-sticky-active={isActiveCity ? 'true' : undefined}
                     onClick={() => {
-                      handleSelectHippodromeEntry(idx, true);
-                      scrollBulletinIntoViewIfNeeded();
+                      handleSelectHippodromeEntry(idx, false);
+                      if (activeTab === 'program') {
+                        scrollBulletinIntoViewIfNeeded();
+                      }
                     }}
-                    className={`h-[26px] px-2 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 ${
+                    className={`h-[28px] sm:h-[26px] px-2.5 sm:px-2 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 ${
                       isActiveCity ? 'neu-btn-active' : 'neu-btn text-slate-700 hover:text-slate-900'
                     }`}
                     title={firstRaceTime ? `${h.name} · İlk Koşu ${firstRaceTime}` : h.name}
@@ -4271,7 +4523,7 @@ const App: React.FC = () => {
               })}
             </div>
 
-            {/* Row 2: Races (Koşular) - Slim Compact Row */}
+            {/* Row 2: Active Hippodrome's Races (Koşular) */}
             {currentHippodrome.races.length > 0 && (
               <div
                 ref={stickyRaceScrollRef}
@@ -4289,14 +4541,16 @@ const App: React.FC = () => {
                     <button
                       key={`sticky-race-${race.code || race.number}-${rIdx}`}
                       type="button"
-                      data-sticky-active={isActiveRace ? 'true' : undefined}
+                      data-sticky-active={isActiveRace && activeTab !== 'results' ? 'true' : undefined}
                       onClick={() => {
                         setSelectedRaceIndex(rIdx);
-                        scrollBulletinIntoViewIfNeeded();
+                        if (activeTab === 'program') {
+                          scrollBulletinIntoViewIfNeeded();
+                        }
                       }}
                       title={`${race.number}. Koşu · ${race.time} (${race.distance} ${race.surfaceLabel})`}
-                      className={`h-[24px] px-2 rounded-md font-mono text-[10.5px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 tabular-nums leading-none ${
-                        isActiveRace
+                      className={`h-[26px] sm:h-[24px] px-2.5 sm:px-2 rounded-md font-mono text-[10.5px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 tabular-nums leading-none ${
+                        isActiveRace && activeTab !== 'results'
                           ? 'neu-btn-accent'
                           : 'neu-btn text-slate-700 hover:text-slate-900'
                       }`}
@@ -4307,14 +4561,14 @@ const App: React.FC = () => {
                       {isOfficial ? (
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isActiveRace ? 'bg-emerald-300' : 'bg-emerald-600'
+                            isActiveRace && activeTab !== 'results' ? 'bg-emerald-300' : 'bg-emerald-600'
                           }`}
                           aria-label="Resmi sonuç var"
                         />
                       ) : isSim ? (
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isActiveRace ? 'bg-amber-300' : 'bg-amber-500'
+                            isActiveRace && activeTab !== 'results' ? 'bg-amber-300' : 'bg-amber-500'
                           }`}
                           aria-label="Simüle edildi"
                         />
@@ -4322,6 +4576,41 @@ const App: React.FC = () => {
                     </button>
                   );
                 })}
+                {(() => {
+                  const officialCount = currentHippodrome.races.filter((r) =>
+                    Boolean(r.hasOfficialResults || r.horses.some((h) => Boolean(h.officialResult)))
+                  ).length;
+                  const isResultsTabActive = activeTab === 'results';
+                  return (
+                    <button
+                      key={`sticky-results-${currentHippodrome.key}`}
+                      type="button"
+                      data-sticky-active={isResultsTabActive ? 'true' : undefined}
+                      onClick={() => {
+                        setHasChosenHippodrome(true);
+                        setActiveTab('results');
+                      }}
+                      title={`${currentHippodrome.name} resmi sonuçlar ve karne ekranı`}
+                      className={`h-[26px] sm:h-[24px] px-2.5 sm:px-2 rounded-md text-[10.5px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 leading-none ${
+                        isResultsTabActive
+                          ? 'bg-emerald-700 text-white shadow-sm'
+                          : 'neu-btn text-emerald-800 hover:text-emerald-950'
+                      }`}
+                    >
+                      <Trophy className="w-2.5 h-2.5 shrink-0" strokeWidth={2.3} />
+                      <span>Sonuçlar</span>
+                      {officialCount > 0 && (
+                        <span
+                          className={`font-mono text-[9.5px] tabular-nums ${
+                            isResultsTabActive ? 'text-emerald-100' : 'text-emerald-700'
+                          }`}
+                        >
+                          {officialCount}/{currentHippodrome.races.length}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -4330,7 +4619,15 @@ const App: React.FC = () => {
 
       <main
         ref={bulletinContentRef}
-        className="max-w-7xl mx-auto px-2 sm:px-6 py-2 sm:py-5 space-y-2.5 sm:space-y-5"
+        className={
+          activeTab === 'game'
+            ? 'w-full p-0'
+            : `max-w-7xl mx-auto ${
+                activeTab === 'program'
+                  ? 'px-0 md:px-6 py-1.5 md:py-5 space-y-1.5 md:space-y-5'
+                  : 'px-1.5 sm:px-6 py-2 sm:py-5 space-y-2.5 sm:space-y-5'
+              }`
+        }
       >
         {/* Non-blocking Background Sync Strip */}
         <AnimatePresence>
@@ -4403,31 +4700,57 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Symmetric Active Context Strip (when user is inside altili/ganyanbot/results on mobile) */}
-        {hasChosenHippodrome && (activeTab === 'altili' || activeTab === 'ganyanbot' || activeTab === 'results') && currentRace && (
-          <div className="md:hidden neu-card-sm rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-1.5 min-w-0 text-slate-600">
+        {/* Background GanyanBot Completion / Error Notification Banner */}
+        {botCompletionNotice && activeTab !== 'ganyanbot' && (
+          <div
+            className={`neu-card-sm rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs border ${
+              botCompletionNotice.kind === 'success'
+                ? 'border-emerald-300/80 bg-emerald-50/70'
+                : 'border-rose-300/80 bg-rose-50/70'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {botCompletionNotice.kind === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" strokeWidth={2.2} />
+              ) : (
+                <Bot className="w-4 h-4 text-rose-700 shrink-0" strokeWidth={2.2} />
+              )}
+              <div className="min-w-0 truncate">
+                <span className="font-extrabold text-slate-900 mr-1.5">
+                  {botCompletionNotice.title}:
+                </span>
+                <span className="text-slate-700">{botCompletionNotice.detail}</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setActiveTab('dashboard')}
-                className="font-bold text-slate-900 hover:text-rose-700 transition-colors whitespace-nowrap truncate"
+                onClick={() => {
+                  const n = botCompletionNotice;
+                  setSelectedHippodromeIndex(n.targetHippoIdx);
+                  setGanyanBotMode(n.mode);
+                  if (n.mode === 'altili' && n.altiliWindow) {
+                    setGanyanBotAltiliWindow(n.altiliWindow);
+                  }
+                  if (n.mode === 'race') {
+                    setSelectedRaceIndex(n.targetRaceIdx);
+                  }
+                  setBotCompletionNotice(null);
+                  setActiveTab('ganyanbot');
+                }}
+                className="px-2.5 py-1 rounded-lg neu-btn text-[11px] font-bold text-slate-900 whitespace-nowrap"
               >
-                {currentHippodrome.name}
+                {botCompletionNotice.kind === 'success' ? 'Sonucu Gör' : 'GanyanBot'}
               </button>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono font-bold text-slate-800 tabular-nums whitespace-nowrap">
-                {currentRace.number}. Koşu · {currentRace.time}
-              </span>
+              <button
+                type="button"
+                onClick={() => setBotCompletionNotice(null)}
+                aria-label="Bildirimi kapat"
+                className="p-1 rounded-lg text-slate-500 hover:text-slate-900"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-            {currentRace.hasOfficialResults ? (
-              <span className="text-emerald-700 font-bold whitespace-nowrap shrink-0">
-                Resmi Sonuç
-              </span>
-            ) : (
-              <span className="text-slate-500 font-semibold whitespace-nowrap shrink-0">
-                {currentRace.distance} {currentRace.surfaceLabel}
-              </span>
-            )}
           </div>
         )}
 
@@ -4588,6 +4911,10 @@ const App: React.FC = () => {
               onUserGeminiApiKeyChange={handleUserGeminiApiKeyChange}
               isAdmin={Boolean(adminToken)}
               raceArchives={raceArchives}
+              onNavigateTab={(tab) => {
+                setHasChosenHippodrome(true);
+                setActiveTab(tab);
+              }}
             />
           </motion.div>
         ) : activeTab === 'game' ? (
@@ -4602,6 +4929,7 @@ const App: React.FC = () => {
               hippodromes={data.hippodromes}
               selectedHippodromeIndex={selectedHippodromeIndex}
               selectedRaceIndex={selectedRaceIndex}
+              initialHorseId={selectedHorseId}
               dateStr={data.dateStr}
               onSelectHippodromeIndex={(idx) => {
                 userManuallyPickedHippoRef.current = true;
@@ -4611,7 +4939,15 @@ const App: React.FC = () => {
                 setHasChosenHippodrome(true);
               }}
               onSelectRaceIndex={(rIdx) => setSelectedRaceIndex(rIdx)}
-              onExitGameMode={() => setActiveTab('dashboard')}
+              onOpenBulletin={() => {
+                setHasChosenHippodrome(true);
+                setCalibModalHippoIdx(null);
+                setActiveTab('program');
+                if (typeof window !== 'undefined') {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+              }}
+              onExitGameMode={handleGoHome}
             />
           </motion.div>
         ) : activeTab === 'settings' ? (
@@ -4703,6 +5039,10 @@ const App: React.FC = () => {
             ganyanBotCache={ganyanBotCache}
             requestedSubTab={resultsSubTabReq.tab}
             requestedSubTabNonce={resultsSubTabReq.nonce}
+            aiLearningMemory={aiLearningMemory}
+            aiLearningBusyKey={aiLearningBusyKey}
+            aiLearningError={aiLearningError}
+            onAnalyzeRaceAutopsy={(rIdx) => handleAnalyzeRaceAutopsy(rIdx)}
           />
           </motion.div>
         ) : (
@@ -4712,9 +5052,9 @@ const App: React.FC = () => {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4, transition: { duration: 0.12 } }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="space-y-3 sm:space-y-4"
+            className="space-y-1.5 md:space-y-4"
           >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-3 px-2 md:px-0">
               <div className="hidden md:flex items-center gap-2 text-xs text-slate-600">
                 <span className="font-display text-sm font-extrabold text-slate-900">
                   {currentHippodrome.name} · {currentRace ? `${currentRace.number}. Koşu` : ''}
@@ -4726,11 +5066,11 @@ const App: React.FC = () => {
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+              <div className="grid grid-cols-2 sm:flex items-center gap-1.5 sm:gap-2 shrink-0">
                 <button
                   onClick={() => handleFetchOfficialResults(currentHippodrome)}
                   disabled={resultsRefreshing}
-                  className={`min-h-[44px] sm:min-h-[40px] px-3 sm:px-4 rounded-xl text-xs font-bold transition whitespace-nowrap disabled:opacity-60 inline-flex items-center justify-center gap-1.5 ${
+                  className={`min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-4 rounded-xl text-[11.5px] sm:text-xs font-bold transition whitespace-nowrap disabled:opacity-60 inline-flex items-center justify-center gap-1.5 ${
                     showOfficialResults
                       ? 'neu-btn-emerald'
                       : 'neu-btn text-slate-800'
@@ -4749,7 +5089,7 @@ const App: React.FC = () => {
                 <button
                   onClick={handleOpenSimulation}
                   disabled={!currentRace}
-                  className="neu-btn-active min-h-[44px] sm:min-h-[40px] px-3 sm:px-5 rounded-xl text-xs font-bold tracking-wide whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+                  className="neu-btn-active min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-5 rounded-xl text-[11.5px] sm:text-xs font-bold tracking-wide whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                 >
                   <Tv className="w-3.5 h-3.5 shrink-0 text-rose-400" strokeWidth={2.2} />
                   <span>Koşu Simülasyonu</span>
@@ -4757,9 +5097,12 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Symmetric Top 3 Picks Strip (1. & 2. Aday + Net Sürpriz Adayı) */}
+            {/* Top 3 Picks: Single-row horizontal rail on mobile so RaceTable rows stay above the fold; 3-col grid on desktop */}
             {top3Picks.length > 0 && (
-              <section className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <section
+                aria-label="Öne Çıkan Adaylar"
+                className="flex md:grid md:grid-cols-3 gap-1.5 md:gap-2 overflow-x-auto no-scrollbar px-2 md:px-0 pb-0.5 md:pb-0"
+              >
                 {top3Picks.map(({ horse: pick, isSurpriseSlot }, idx) => {
                   const winPct = pick.scoreBreakdown?.winProbPct ?? pick.scoreBreakdown?.impliedWinProbPct ?? 0;
                   const workoutNote = pick.scoreBreakdown?.workoutReadiness?.raceJockeyWorked
@@ -4771,13 +5114,13 @@ const App: React.FC = () => {
                   <button
                     key={`${pick.id}-${idx}`}
                     onClick={() => handleHorseClick(pick)}
-                    className={`neu-card-sm rounded-xl px-3 py-2.5 text-left transition hover:translate-y-[-1px] active:scale-[0.99] flex items-center justify-between gap-2 ${
+                    className={`neu-card-sm rounded-xl px-2.5 md:px-3 py-1.5 md:py-2.5 text-left transition hover:translate-y-[-1px] active:scale-[0.99] flex items-center justify-between gap-2 shrink-0 min-w-[205px] md:min-w-0 ${
                       isSurpriseSlot ? 'ring-1 ring-amber-400/50' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
                       <div
-                        className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 font-mono text-xs font-extrabold ${
+                        className={`w-6 h-6 md:w-7 md:h-7 rounded-lg flex items-center justify-center shrink-0 font-mono text-xs font-extrabold ${
                           idx === 0
                             ? 'bg-emerald-600 text-white'
                             : idx === 1
@@ -4786,24 +5129,26 @@ const App: React.FC = () => {
                         }`}
                       >
                         {isSurpriseSlot ? (
-                          <Sparkles className="w-3.5 h-3.5" strokeWidth={2.3} />
+                          <Sparkles className="w-3 h-3 md:w-3.5 md:h-3.5" strokeWidth={2.3} />
                         ) : (
-                          <Award className="w-3.5 h-3.5" strokeWidth={2.3} />
+                          <Award className="w-3 h-3 md:w-3.5 md:h-3.5" strokeWidth={2.3} />
                         )}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-[10.5px] font-semibold text-slate-500 truncate">
+                        <div className="text-[10px] md:text-[10.5px] font-semibold text-slate-500 truncate leading-tight">
                           {isSurpriseSlot ? (
-                            <span className="text-amber-800 font-bold">Sürpriz Aday</span>
+                            <span className="text-amber-800 font-bold">Sürpriz</span>
                           ) : (
                             <span>{idx + 1}. Aday</span>
                           )}{' '}
                           · #{pick.startNumber}
-                          {workoutNote ? ` · ${workoutNote}` : ''}
+                          {workoutNote ? (
+                            <span className="hidden md:inline"> · {workoutNote}</span>
+                          ) : null}
                         </div>
-                        <div className="font-display font-bold text-sm text-slate-900 truncate leading-tight">
+                        <div className="font-display font-bold text-xs md:text-sm text-slate-900 truncate leading-tight">
                           {pick.name}
-                          <span className="font-sans font-normal text-[11px] text-slate-600 ml-1.5">
+                          <span className="hidden md:inline font-sans font-normal text-[11px] text-slate-600 ml-1.5">
                             {pick.jockey}
                             {pick.agfPercentage > 0 ? ` · AGF %${pick.agfPercentage.toFixed(1)}` : ''}
                           </span>
@@ -4811,19 +5156,19 @@ const App: React.FC = () => {
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <div className="text-right neu-inset-sm px-2.5 py-1 rounded-lg font-mono tabular-nums">
+                      <div className="text-right neu-inset-sm px-2 md:px-2.5 py-0.5 md:py-1 rounded-lg font-mono tabular-nums">
                         <div
-                          className={`text-sm font-extrabold leading-none ${
+                          className={`text-xs md:text-sm font-extrabold leading-none ${
                             isSurpriseSlot ? 'text-amber-800' : 'text-emerald-700'
                           }`}
                         >
                           %{winPct.toFixed(1)}
                         </div>
-                        <div className="text-[10px] font-bold text-slate-600 mt-0.5">
+                        <div className="text-[9.5px] md:text-[10px] font-bold text-slate-600 mt-0.5">
                           {Math.round(pick.predictionScore)}p
                         </div>
                       </div>
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 md:hidden" />
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 hidden md:hidden" />
                     </div>
                   </button>
                   );
@@ -5128,6 +5473,18 @@ const App: React.FC = () => {
             setHasChosenHippodrome(true);
             handleOpenSimulation();
           }}
+          onPlayInGame={() => {
+            const targetIdx =
+              modalRaceIndex !== null
+                ? modalRaceIndex
+                : currentHippodrome.races.findIndex((r) => r.number === modalRace.number);
+            if (targetIdx >= 0) setSelectedRaceIndex(targetIdx);
+            setHasChosenHippodrome(true);
+            setActiveTab('game');
+            if (typeof window !== 'undefined') {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }}
           onClose={() => setIsModalOpen(false)}
         />
         );
@@ -5146,6 +5503,12 @@ const App: React.FC = () => {
           city={currentHippodrome.city}
           raceKey={currentRaceStarKey}
           isNightDefault={Boolean(currentHippodrome.weather?.isNight)}
+          weatherText={currentHippodrome.weather?.text}
+          trackCondition={
+            /çim|cim/i.test(currentRace.surfaceLabel || currentRace.surface || '')
+              ? currentHippodrome.weather?.turfCondition
+              : currentHippodrome.weather?.dirtCondition
+          }
           luckPct={algorithmSettings.simulationLuckPct}
           sampledOrders={currentRace.monteCarloMeta?.sampledOrders}
           raceSeed={currentRace.monteCarloMeta?.seed}

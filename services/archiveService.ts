@@ -493,7 +493,10 @@ function buildFirestoreRacePayload(rec: ArchivedRacePrediction, uid: string) {
     archiveId: sanitizeId(rec.archiveId),
     ownerId: uid,
     raceDate: safeDate,
-    raceDateFormatted: clipStr(rec.raceDateFormatted, 16, formatYmdToTurkish(safeDate)),
+    raceDateFormatted:
+      rec.raceDateFormatted && rec.raceDateFormatted.trim().length >= 8
+        ? clipStr(rec.raceDateFormatted, 16, formatYmdToTurkish(safeDate))
+        : formatYmdToTurkish(safeDate),
     hippodromeKey: clipStr(rec.hippodromeKey, 64, 'hippo'),
     hippodromeName: clipStr(rec.hippodromeName, 100, 'Hipodrom'),
     city: clipStr(rec.city, 80, 'Şehir'),
@@ -551,26 +554,38 @@ export async function syncRaceArchivesToFirestore(
 ): Promise<void> {
   if (!isVerifiedFirebaseUser(uid) || records.length === 0) return;
 
+  // Deduplicate incoming batch by sanitized archiveId so parallel chunk writes never race on the same doc
+  const dedupedMap = new Map<string, ArchivedRacePrediction>();
+  records.forEach((rec) => {
+    if (!rec?.archiveId) return;
+    const id = sanitizeId(rec.archiveId);
+    dedupedMap.set(id, mergeRaceArchiveRecords(dedupedMap.get(id), rec));
+  });
+  const uniqueRecords = Array.from(dedupedMap.values());
+  if (uniqueRecords.length === 0) return;
+
   return enqueueCloudSync(async () => {
     if (!isVerifiedFirebaseUser(uid)) return;
 
     const listPath = `users/${uid}/raceArchives`;
     const existingMap = new Map<string, boolean>();
-    try {
-      const snap = await getDocs(
-        query(collection(db, 'users', uid, 'raceArchives'), where('ownerId', '==', uid), limit(300))
-      );
-      snap.forEach((d) => {
-        const data = d.data() as Record<string, any>;
-        existingMap.set(d.id, Boolean(data?.hasOfficialResults));
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, listPath);
+    if (uniqueRecords.length > 20) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'users', uid, 'raceArchives'), where('ownerId', '==', uid), limit(500))
+        );
+        snap.forEach((d) => {
+          const data = d.data() as Record<string, any>;
+          existingMap.set(d.id, Boolean(data?.hasOfficialResults));
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, listPath);
+      }
     }
 
     const chunkSize = 8;
-    for (let i = 0; i < records.length; i += chunkSize) {
-      const chunk = records.slice(i, i + chunkSize);
+    for (let i = 0; i < uniqueRecords.length; i += chunkSize) {
+      const chunk = uniqueRecords.slice(i, i + chunkSize);
       await Promise.all(
         chunk.map(async (rec) => {
           const archiveId = sanitizeId(rec.archiveId);
@@ -578,7 +593,25 @@ export async function syncRaceArchivesToFirestore(
           const docRef = doc(db, 'users', uid, 'raceArchives', archiveId);
           const payload = buildFirestoreRacePayload(rec, uid);
 
-          if (!existingMap.has(archiveId)) {
+          let docExists = existingMap.has(archiveId);
+          let existingHasOfficial = existingMap.get(archiveId) ?? false;
+
+          // Critical: If collection exceeds getDocs limit (or small batch skipped getDocs),
+          // always verify existence via getDoc so we never call setDoc (create) on an existing doc.
+          if (!docExists) {
+            try {
+              const existingSnap = await getDoc(docRef);
+              if (existingSnap.exists()) {
+                docExists = true;
+                existingHasOfficial = Boolean(existingSnap.data()?.hasOfficialResults);
+                existingMap.set(archiveId, existingHasOfficial);
+              }
+            } catch (error) {
+              handleFirestoreError(error, OperationType.GET, path);
+            }
+          }
+
+          if (!docExists) {
             try {
               await setDoc(docRef, {
                 ...payload,
@@ -591,8 +624,6 @@ export async function syncRaceArchivesToFirestore(
             }
             return;
           }
-
-          const existingHasOfficial = existingMap.get(archiveId)!;
 
           // Do not downgrade or redundantly rewrite already-finished past archives
           if (existingHasOfficial && (!payload.hasOfficialResults || payload.isYesterdayOrPast)) {

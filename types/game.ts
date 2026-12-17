@@ -10,6 +10,19 @@ export type StakesTier = 'standard' | 'elite' | 'legendary';
 export type GateDrawPreference = 'auto' | 'inside' | 'middle' | 'outside';
 export type TacticalBriefing = 'balanced' | 'front_push' | 'draft_stalk' | 'late_kick';
 
+export interface RaceScenarioSummary {
+  headline: string;
+  expectedTempo: 'Hızlı' | 'Dengeli' | 'Taktik';
+  frontRunnerCount: number;
+  closerCount: number;
+  playerRole: 'BANKO' | 'FAVORİ' | 'PLASE' | 'SÜRPRİZ' | 'BOMBA';
+  playerAdvice: string;
+  favoriteName: string;
+  favoriteNumber: number;
+  keyRivalName: string;
+  keyRivalNumber: number;
+}
+
 export type WeatherType =
   | 'sunny'
   | 'partly_cloudy'
@@ -273,6 +286,8 @@ export interface PlayerInputState {
   reinJustPressed?: boolean;
   startGateJustPressed?: boolean;
   easePaceHeld: boolean;
+  pushHeld?: boolean;
+  balanceHeld?: boolean;
   lookYaw: number;
 }
 
@@ -283,6 +298,7 @@ export interface HorseSimState {
   profile: HorseProfile;
   jockey: JockeyProfile;
   effectiveStats: HorseBaseStats;
+  equippedGear?: EquippedHorseGear;
   gateNumber: number;
   saddleNumber?: number;
   distance: number;
@@ -314,6 +330,16 @@ export interface HorseSimState {
     perfectCount: number;
     goodCount: number;
   };
+  balance: {
+    level: number;
+    greenMin: number;
+    greenMax: number;
+    inGreen: boolean;
+    greenTimeSec: number;
+    cornerPoise: number;
+    postCornerRushReady: boolean;
+    postCornerRushActive: boolean;
+  };
   sprint: {
     charges: number;
     maxCharges: number;
@@ -343,6 +369,7 @@ export interface HorseSimState {
   jockeyLookYaw: number;
   jockeyCelebrate: number;
   isCheckingRein: boolean;
+  isPushing?: boolean;
   lastFootStepQuarter: number;
   aiPlan: {
     archetype:
@@ -512,6 +539,7 @@ export interface ReplayHorseSample {
   jockeyLean: number;
   isCheckingRein: boolean;
   isSprinting: boolean;
+  isPushing?: boolean;
   whipSide?: 'left' | 'right';
 }
 

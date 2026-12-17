@@ -1,86 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  Award,
-  Calendar,
+  CalendarDays,
   Camera,
-  ChevronRight,
-  Coins,
-  Compass,
-  Flag,
-  Flame,
-  Gamepad2,
-  Gift,
-  History,
+  CloudRain,
+  Gauge,
   Home,
-  Map as MapIcon,
-  Pause,
+  Moon,
   Play,
   RotateCcw,
-  Settings,
-  Shield,
-  ShoppingBag,
-  Sparkles,
-  Trophy,
-  User,
-  Zap,
+  Swords,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import GanyanRadarLogo from './GanyanRadarLogo';
 import { Hippodrome, Horse, Race } from '../types';
-import {
-  CAREER_STAGES,
-  HIPPODROMES,
-  HORSES,
-  JOCKEYS,
-  rollSeasonalWeather,
-} from '../data/roster';
+import { HIPPODROMES, JOCKEYS } from '../data/roster';
 import { menuMusicEngine, playUiSound } from '../engine/AudioEngine';
-import {
-  attachReplayToHistoryEntry,
-  canClaimDailyBonus,
-  claimDailyBonus,
-  createInitialCareerSave,
-  DEFAULT_UPGRADES,
-  deleteHistoryEntry,
-  equipCosmeticGear,
-  getHorseUpgrades,
-  getUpgradeCost,
-  loadCareerSave,
-  loadSettings,
-  purchaseCosmeticGear,
-  recordRaceOutcome,
-  saveCareerData,
-  saveSettings,
-  toggleFavoriteHistoryEntry,
-} from '../engine/SaveGameManager';
+import { loadSettings, saveSettings } from '../engine/SaveGameManager';
 import { RaceConfig } from '../engine/RaceSimulationEngine';
 import {
-  CareerSaveData,
-  CareerStage,
-  CosmeticGearItem,
-  CosmeticGearSlot,
   CommentaryEvent,
+  EquippedHorseGear,
   GameSettings,
   HorseProfile,
-  HorseUpgradeState,
   HorseVisuals,
   JockeyProfile,
-  MapRacePreferences,
   PhotoFinishEntry,
   RaceResultSummary,
-  RegionalRaceDef,
-  SavedRaceReplay,
-  ScenarioDef,
-  SeasonType,
+  RaceScenarioSummary,
   SurfaceType,
   TrackConditionType,
   WeatherType,
 } from '../types/game';
-import { CinematicIntroOverlay } from '../game/CinematicIntroOverlay';
-import {
-  CosmeticShopScreen,
-  DailyBonusModal,
-  TrophyGalleryScreen,
-} from '../game/GalleryAndShopScreens';
 import { PostRaceModal } from '../game/PostRaceModal';
 import {
   HudSnapshot,
@@ -88,130 +39,96 @@ import {
   RaceControllerHandle,
 } from '../game/RaceCanvas3D';
 import { RaceHudOverlay } from '../game/RaceHudOverlay';
-import { SelectionStudioScreen } from '../game/SelectionStudioScreen';
-import { Showcase3DCanvas } from '../game/Showcase3DCanvas';
-import {
-  CalendarScreen,
-  FreeRaceScreen,
-  HistoryAndRecordsScreen,
-  PhotoFinishArchiveScreen,
-  SettingsAndQAScreen,
-  TrophiesAndScenariosScreen,
-} from '../game/SubScreens';
-import {
-  CityCustomRaceConfig,
-  TurkeyCareerMapScreen,
-} from '../game/TurkeyCareerMapScreen';
-import { TjkLaunchPayload, TjkLiveModeScreen } from '../game/TjkLiveModeScreen';
-import { TrainingCenterScreen } from '../game/TrainingCenterScreen';
+import { Showcase3DCanvas, ShowcaseMotionMode } from '../game/Showcase3DCanvas';
+import { getCachedFormaColors, prefetchFormaColors } from '../services/formaColorExtractor';
 
 export interface GameHubPanelProps {
   hippodromes: Hippodrome[];
   selectedHippodromeIndex: number;
   selectedRaceIndex: number;
+  initialHorseId?: string | null;
   dateStr?: string;
   onSelectHippodromeIndex?: (idx: number) => void;
   onSelectRaceIndex?: (idx: number) => void;
+  onOpenBulletin?: () => void;
   onExitGameMode?: () => void;
 }
 
-type GameScreenId =
-  | 'hub'
-  | 'career_map'
-  | 'tjk_live'
-  | 'studio_horse'
-  | 'studio_jockey'
-  | 'studio_stable'
-  | 'training'
-  | 'shop'
-  | 'gallery'
-  | 'calendar'
-  | 'trophies'
-  | 'scenarios'
-  | 'history'
-  | 'photofinish'
-  | 'free_race'
-  | 'settings'
-  | 'race';
+type BulletinScreenId = 'hub' | 'race';
 
-const REPLAY_DB_NAME = 'hipodrom_legends_replays_v1';
-const REPLAY_STORE_NAME = 'replays';
+const STORAGE_HORSE_OVERRIDES_KEY = 'ganyanradar_horse_color_overrides_v1';
 
-function openReplayDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB unavailable'));
+interface HorseColorOverride {
+  coat?: string;
+  silk?: string;
+}
+
+const HORSE_COAT_PRESETS: Array<{ label: string; hex: string }> = [
+  { label: 'Doru', hex: '#8a4b1f' },
+  { label: 'Kula', hex: '#b8864b' },
+  { label: 'Yağız', hex: '#1c1a19' },
+  { label: 'Al', hex: '#b5532a' },
+  { label: 'Boz', hex: '#9a9a9a' },
+  { label: 'Kır Beyaz', hex: '#e8e4dc' },
+];
+
+const JOCKEY_SILK_PRESETS: Array<{ label: string; hex: string }> = [
+  { label: 'Yeşil', hex: '#1f7a5a' },
+  { label: 'Kırmızı', hex: '#c8321e' },
+  { label: 'Mavi', hex: '#1f4fa0' },
+  { label: 'Sarı', hex: '#e0b020' },
+  { label: 'Mor', hex: '#6b2fa0' },
+  { label: 'Turuncu', hex: '#e8652a' },
+];
+
+function isValidHex(hex?: string | null): hex is string {
+  return Boolean(hex && /^#[0-9a-fA-F]{6}$/.test(hex.trim()));
+}
+
+function readHorseColorOverrides(): Record<string, HorseColorOverride> {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_HORSE_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, HorseColorOverride>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cleaned: Record<string, HorseColorOverride> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!v || typeof v !== 'object') continue;
+      const entry: HorseColorOverride = {};
+      if (isValidHex(v.coat)) entry.coat = v.coat.trim();
+      if (isValidHex(v.silk)) entry.silk = v.silk.trim();
+      if (entry.coat || entry.silk) cleaned[k] = entry;
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+function writeHorseColorOverrides(map: Record<string, HorseColorOverride>): void {
+  try {
+    const entries = Object.entries(map).slice(-120);
+    if (entries.length === 0) {
+      window.localStorage.removeItem(STORAGE_HORSE_OVERRIDES_KEY);
       return;
     }
-    const req = indexedDB.open(REPLAY_DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(REPLAY_STORE_NAME)) {
-        db.createObjectStore(REPLAY_STORE_NAME, { keyPath: 'id' });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function saveReplayToIdb(replay: SavedRaceReplay): Promise<void> {
-  const db = await openReplayDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(REPLAY_STORE_NAME, 'readwrite');
-    tx.objectStore(REPLAY_STORE_NAME).put(replay);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
-}
-
-async function loadReplayFromIdb(id: string): Promise<SavedRaceReplay | null> {
-  const db = await openReplayDb();
-  const res = await new Promise<SavedRaceReplay | null>((resolve, reject) => {
-    const tx = db.transaction(REPLAY_STORE_NAME, 'readonly');
-    const req = tx.objectStore(REPLAY_STORE_NAME).get(id);
-    req.onsuccess = () => resolve((req.result as SavedRaceReplay | undefined) ?? null);
-    req.onerror = () => reject(req.error);
-  });
-  db.close();
-  return res;
-}
-
-async function deleteReplayFromIdb(id: string): Promise<void> {
-  try {
-    const db = await openReplayDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(REPLAY_STORE_NAME, 'readwrite');
-      tx.objectStore(REPLAY_STORE_NAME).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    db.close();
+    const trimmed: Record<string, HorseColorOverride> = {};
+    for (const [k, v] of entries) {
+      trimmed[k] = v;
+    }
+    window.localStorage.setItem(STORAGE_HORSE_OVERRIDES_KEY, JSON.stringify(trimmed));
   } catch {
-    // ignore cleanup error
+    // ignore storage errors in restricted WebView contexts
   }
 }
 
-function normalizeIsoDateStr(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-  if (/^\d{8}$/.test(trimmed)) {
-    return `${trimmed.slice(0, 4)}-${trimmed.slice(4, 6)}-${trimmed.slice(6, 8)}`;
+declare global {
+  interface Window {
+    horse?: {
+      setHorseColor: (hex: string | null) => void;
+      setSilkColor: (hex: string | null) => void;
+    };
   }
-  return undefined;
-}
-
-function resolveOfficialWeatherForRace(
-  hippoId: string,
-  season: SeasonType,
-  weatherOverride: WeatherType | 'official',
-  fallback: WeatherType
-): WeatherType {
-  if (weatherOverride !== 'official') return weatherOverride;
-  const hippoCfg = HIPPODROMES.find((h) => h.id === hippoId) ?? HIPPODROMES[0];
-  return rollSeasonalWeather(hippoCfg, season, Date.now() % 10000).weather ?? fallback;
 }
 
 function stableHashStr(str: string): number {
@@ -235,6 +152,11 @@ function normalizeTrText(s: string): string {
     .replace(/ç/g, 'c');
 }
 
+function parseSaddleNumber(horse: Horse, fallback = 1): number {
+  const n = parseInt(String(horse.startNumber).replace(/[^\d]/g, ''), 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 function findGameHippoForBulletin(hippo: Hippodrome) {
   const hay = normalizeTrText(`${hippo.key} ${hippo.city} ${hippo.name}`);
   const match = HIPPODROMES.find((cfg) => {
@@ -250,6 +172,13 @@ function mapBulletinSurface(race: Race): SurfaceType {
   if (s.includes('ÇİM') || s.includes('CIM')) return 'turf';
   if (s.includes('SENTETİK') || s.includes('SENTETIK')) return 'synthetic';
   return 'dirt';
+}
+
+function getSurfaceLabel(surface: SurfaceType, rawLabel?: string): string {
+  if (rawLabel && rawLabel.trim().length > 0) return rawLabel.trim();
+  if (surface === 'turf') return 'Çim';
+  if (surface === 'synthetic') return 'Sentetik';
+  return 'Kum';
 }
 
 function mapBulletinWeather(hippo: Hippodrome): WeatherType {
@@ -277,6 +206,13 @@ function mapBulletinTrackCondition(hippo: Hippodrome, surface: SurfaceType): Tra
   if (condStr.includes('islak') || condStr.includes('sulu')) return 'islak';
   if (condStr.includes('nemli') || condStr.includes('yumusak')) return 'nemli';
   return 'iyi';
+}
+
+function getTrackConditionLabel(cond: TrackConditionType): string {
+  if (cond === 'agir') return 'Ağır';
+  if (cond === 'islak') return 'Islak';
+  if (cond === 'nemli') return 'Nemli';
+  return 'Normal';
 }
 
 function mapBulletinCoatVisuals(coatColor: Horse['coatColor'], seed: number): HorseVisuals {
@@ -340,18 +276,94 @@ function mapBulletinCoatVisuals(coatColor: Horse['coatColor'], seed: number): Ho
   };
 }
 
+function getCoatSwatchStyle(coatColor: Horse['coatColor']): { bg: string; label: string } {
+  switch (coatColor) {
+    case 'al':
+      return { bg: '#9a3d1c', label: 'Al' };
+    case 'kır':
+      return { bg: '#cbd5e1', label: 'Kır' };
+    case 'yağız':
+      return { bg: '#1e1b18', label: 'Yağız' };
+    case 'yağız-doru':
+      return { bg: '#472115', label: 'Yağız Doru' };
+    default:
+      return { bg: '#6e3219', label: 'Doru' };
+  }
+}
+
+function mapBulletinEquipmentToGear(equipmentRaw?: string): EquippedHorseGear {
+  const tokens = (equipmentRaw || '')
+    .toLocaleUpperCase('tr-TR')
+    .split(/[^A-ZÇĞİÖŞÜ0-9]+/)
+    .filter(Boolean);
+  const gear: EquippedHorseGear = {};
+
+  if (tokens.includes('KG') || tokens.includes('ÖG') || tokens.includes('OG')) {
+    gear.headgear = 'headgear_crimson_shadow';
+  } else if (tokens.includes('K') || tokens.includes('SK') || tokens.includes('SKG')) {
+    gear.headgear = 'headgear_emerald_bonnet';
+  }
+
+  if (tokens.includes('DB') || tokens.includes('YP') || tokens.includes('BB')) {
+    gear.bridle = 'bridle_gold_pro';
+  } else if (tokens.length > 0) {
+    gear.bridle = 'bridle_cobalt_sport';
+  }
+
+  if (tokens.includes('TGK') || tokens.includes('B') || tokens.includes('GKR')) {
+    gear.leg_wraps = 'wraps_amber_carbon';
+  }
+
+  return gear;
+}
+
 const SILK_PALETTE: Array<[string, string, string]> = [
-  ['#ef4444', '#fef08a', '#b91c1c'],
-  ['#0ea5e9', '#ffffff', '#0369a1'],
-  ['#10b981', '#fef08a', '#047857'],
-  ['#f59e0b', '#0f172a', '#b45309'],
-  ['#8b5cf6', '#fde047', '#5b21b6'],
-  ['#ec4899', '#ffffff', '#be185d'],
-  ['#14b8a6', '#0f172a', '#0f766e'],
-  ['#f97316', '#f8fafc', '#c2410c'],
-  ['#3b82f6', '#fde047', '#1d4ed8'],
-  ['#eab308', '#1e293b', '#a16207'],
+  ['#dc2626', '#fef08a', '#991b1b'],
+  ['#0284c7', '#ffffff', '#075985'],
+  ['#059669', '#fde047', '#065f46'],
+  ['#d97706', '#0f172a', '#92400e'],
+  ['#7c3aed', '#fde047', '#4c1d95'],
+  ['#db2777', '#ffffff', '#9d174d'],
+  ['#0d9488', '#0f172a', '#115e59'],
+  ['#ea580c', '#f8fafc', '#9a3412'],
+  ['#2563eb', '#fde047', '#1e40af'],
+  ['#ca8a04', '#0f172a', '#854d0e'],
+  ['#16a34a', '#ffffff', '#14532d'],
+  ['#e11d48', '#0f172a', '#881337'],
 ];
+
+type BulletinHorseRole = 'BANKO' | 'FAVORİ' | 'PLASE' | 'SÜRPRİZ' | 'BOMBA';
+
+function getBulletinHorseRole(horse: Horse, modelRank: number): BulletinHorseRole {
+  const sb = horse.scoreBreakdown;
+  const winProb = sb?.winProbPct ?? horse.agfPercentage ?? 0;
+  const score = horse.predictionScore ?? sb?.safGucScore ?? 50;
+  const isStrongBanko =
+    modelRank === 0 && (winProb >= 26 || sb?.reconciliationTag === 'Onaylı Favori');
+  if (isStrongBanko) return 'BANKO';
+  if (modelRank <= 1 || score >= 80) return 'FAVORİ';
+  if (modelRank <= 4 || score >= 63) return 'PLASE';
+  const isSurpriseSignal =
+    sb?.reconciliationTag === 'Değerli Sürpriz' || (sb?.surpriseIndex ?? 0) >= 62;
+  if (isSurpriseSignal || ((horse.agfPercentage ?? 0) < 7 && score >= 48)) return 'SÜRPRİZ';
+  return 'BOMBA';
+}
+
+function getBulletinVolatility(role: BulletinHorseRole): number {
+  switch (role) {
+    case 'BANKO':
+      return 0.065;
+    case 'FAVORİ':
+      return 0.088;
+    case 'PLASE':
+      return 0.118;
+    case 'SÜRPRİZ':
+      return 0.148;
+    case 'BOMBA':
+    default:
+      return 0.168;
+  }
+}
 
 function mapBulletinHorseToProfile(
   horse: Horse,
@@ -359,13 +371,16 @@ function mapBulletinHorseToProfile(
   raceDistance: number
 ): HorseProfile {
   const h = stableHashStr(`${horse.id}_${horse.name}`);
+  const sb = horse.scoreBreakdown;
+  const dna = sb?.dna;
   const power = Math.max(
-    30,
-    Math.min(98, Math.round(horse.predictionScore || horse.scoreBreakdown?.safGucScore || 58))
+    28,
+    Math.min(98, Math.round(horse.predictionScore || sb?.safGucScore || 58))
   );
-  const baseStat = Math.max(58, Math.min(97, Math.round(58 + (power - 30) * 0.56)));
+  const safGuc = Math.max(25, Math.min(99, Math.round(sb?.safGucScore ?? power)));
+  const baseStat = Math.max(58, Math.min(96, Math.round(57 + (power - 28) * 0.54)));
   const isArabian = horse.breed === 'Arap';
-  const rs = horse.scoreBreakdown?.runningStyle;
+  const rs = sb?.runningStyle;
   const style: HorseProfile['style'] =
     rs === 'Kaçak'
       ? 'front_runner'
@@ -374,6 +389,29 @@ function mapBulletinHorseToProfile(
         : rs === 'Takipçi'
           ? 'stalker'
           : 'balanced';
+
+  const weightDelta = Math.max(-4, Math.min(4, 56.5 - (horse.weight || 56.5)));
+  const surfQuery = raceSurface === 'turf' ? 'çim' : raceSurface === 'synthetic' ? 'sentetik' : 'kum';
+  const matchedSurfStat = horse.surfaceStats?.find((s) =>
+    (s.category || '').toLocaleLowerCase('tr-TR').includes(surfQuery)
+  );
+  const surfaceMatchBonus = matchedSurfStat
+    ? Math.max(-1.5, Math.min(3.0, ((matchedSurfStat.placeRate || 0) - 35) * 0.06))
+    : 0.4;
+
+  const dnaSpeed = dna?.maxSpeedIndex ? (dna.maxSpeedIndex - 55) * 0.12 : 0;
+  const dnaStamina = dna?.staminaIndex ? (dna.staminaIndex - 55) * 0.12 : 0;
+  const dnaLate = dna?.lateAccelerationIndex ? (dna.lateAccelerationIndex - 55) * 0.14 : 0;
+  const dnaStart = dna?.startReliabilityIndex ? (dna.startReliabilityIndex - 55) * 0.14 : 0;
+  const dnaSurf = dna?.surfaceAdaptationIndex ? (dna.surfaceAdaptationIndex - 55) * 0.14 : surfaceMatchBonus;
+  const jockeyBonus = dna?.jockeyResidualPct ? Math.max(-2, Math.min(6, dna.jockeyResidualPct * 0.6)) : 3;
+
+  const speed = Math.max(58, Math.min(98, baseStat + dnaSpeed + (isArabian ? -1.8 : 2.0) + (style === 'front_runner' ? 2.2 : 0) + weightDelta * 0.45));
+  const stamina = Math.max(58, Math.min(98, baseStat + dnaStamina + (isArabian ? 3.5 : 0) + (style === 'closer' ? 2.5 : 0) - Math.max(0, -weightDelta) * 0.35));
+  const sprint = Math.max(58, Math.min(99, baseStat + dnaLate + (style === 'closer' ? 4.5 : 1.0) + (safGuc - 60) * 0.08));
+  const acceleration = Math.max(58, Math.min(98, baseStat + dnaStart + (style === 'front_runner' ? 4.2 : 0.6) + weightDelta * 0.55));
+  const cornering = Math.max(70, Math.min(97, 78 + (safGuc - 50) * 0.18 + (h % 8)));
+  const wetTrack = Math.max(68, Math.min(98, 76 + dnaSurf + ((h >> 3) % 10)));
 
   return {
     id: `bul_h_${horse.id}`,
@@ -388,22 +426,22 @@ function mapBulletinHorseToProfile(
     bio: `${horse.father || '-'} - ${horse.mother || '-'} orijinli ${horse.name}.`,
     careerHighlights: [`Ganyan: ${horse.ganyan > 0 ? horse.ganyan.toFixed(2) : '-'}`, `Model: ${power}p`],
     stats: {
-      speed: Math.round((baseStat + (isArabian ? -2 : 2) + (style === 'front_runner' ? 2 : 0)) * 10) / 10,
-      stamina: Math.round((baseStat + (isArabian ? 4 : 0) + (style === 'closer' ? 3 : 0)) * 10) / 10,
-      sprint: Math.round((baseStat + (style === 'closer' ? 4 : 1)) * 10) / 10,
-      acceleration: Math.round((baseStat + (style === 'front_runner' ? 4 : 0)) * 10) / 10,
-      cornering: Math.round((80 + (h % 14)) * 10) / 10,
-      wetTrack: Math.round((78 + ((h >> 3) % 16)) * 10) / 10,
+      speed: Math.round(speed * 10) / 10,
+      stamina: Math.round(stamina * 10) / 10,
+      sprint: Math.round(sprint * 10) / 10,
+      acceleration: Math.round(acceleration * 10) / 10,
+      cornering: Math.round(cornering * 10) / 10,
+      wetTrack: Math.round(wetTrack * 10) / 10,
     },
     traits: {
-      startReaction: Math.round(78 + (h % 18)),
-      rhythmSkill: Math.round(80 + ((h >> 2) % 16)),
-      jockeySync: Math.round(82 + ((h >> 4) % 14)),
-      competitiveness: Math.round(82 + (power / 100) * 16),
-      crowdComposure: Math.round(80 + ((h >> 5) % 15)),
-      finalStretch: Math.round(78 + (power / 100) * 20),
-      sprintRecovery: Math.round(80 + ((h >> 6) % 15)),
-      speedRetention: Math.round(80 + (power / 100) * 16),
+      startReaction: Math.round(Math.max(72, Math.min(98, 76 + dnaStart * 1.1 + (style === 'front_runner' ? 6 : 0) + (h % 8)))),
+      rhythmSkill: Math.round(Math.max(74, Math.min(98, 77 + (safGuc - 45) * 0.25 + ((h >> 2) % 7)))),
+      jockeySync: Math.round(Math.max(75, Math.min(98, 79 + jockeyBonus + ((h >> 4) % 6)))),
+      competitiveness: Math.round(Math.max(76, Math.min(99, 78 + (power / 100) * 19))),
+      crowdComposure: Math.round(Math.max(74, Math.min(97, 77 + (horse.startGate ? 2 : 0) + ((h >> 5) % 9)))),
+      finalStretch: Math.round(Math.max(75, Math.min(99, 75 + (power / 100) * 20 + (style === 'closer' ? 4 : 0)))),
+      sprintRecovery: Math.round(Math.max(74, Math.min(97, 78 + (power / 100) * 14 + ((h >> 6) % 5)))),
+      speedRetention: Math.round(Math.max(75, Math.min(98, 77 + (safGuc / 100) * 18))),
     },
     morphology: {
       breed: isArabian ? 'arap' : 'ingiliz',
@@ -418,23 +456,103 @@ function mapBulletinHorseToProfile(
 }
 
 function mapBulletinJockeyToProfile(horse: Horse, index: number): JockeyProfile {
-  const h = stableHashStr(`${horse.jockey}_${horse.id}`);
-  const template = JOCKEYS[h % JOCKEYS.length] ?? JOCKEYS[0];
-  const palette = SILK_PALETTE[(index + h) % SILK_PALETTE.length];
+  const silkSeedKey = horse.formaUrl || horse.owner || horse.jockey || horse.id;
+  const silkHash = stableHashStr(silkSeedKey);
+  const jockeyHash = stableHashStr(`${horse.jockey}_${horse.id}`);
+  const template = JOCKEYS[jockeyHash % JOCKEYS.length] ?? JOCKEYS[0];
+  const fallbackPalette = SILK_PALETTE[silkHash % SILK_PALETTE.length];
+  const extractedForma = getCachedFormaColors(horse.formaUrl);
+  const silkPrimary = extractedForma?.primary ?? fallbackPalette[0];
+  const silkSecondary = extractedForma?.secondary ?? fallbackPalette[1];
+  const helmetColor = extractedForma?.helmet ?? fallbackPalette[2];
   const patterns: JockeyProfile['silkPattern'][] = ['sash', 'stripes', 'diamond', 'stars', 'halves'];
+  const resid = horse.scoreBreakdown?.dna?.jockeyResidualPct ?? 0;
+  const winFactor = Math.max(0.92, Math.min(1.12, 1.0 + resid * 0.008));
+
   return {
     ...template,
-    id: `bul_j_${horse.id}`,
+    id: `bul_j_${horse.id}_${index}`,
     name: horse.jockey || template.name,
     nickname: `Start #${horse.startNumber}`,
-    silkPrimary: palette[0],
-    silkSecondary: palette[1],
-    helmetColor: palette[2],
-    sleeveColor: palette[0],
-    sleeveSecondary: palette[1],
-    silkPattern: patterns[h % patterns.length],
-    specialtyLabel: 'Bülten Resmi Binek',
-    description: `${horse.jockey || 'Jokey'} · ${horse.trainer || 'Eküri'}`,
+    silkPrimary,
+    silkSecondary,
+    helmetColor,
+    sleeveColor: silkPrimary,
+    sleeveSecondary: silkSecondary,
+    silkPattern: patterns[silkHash % patterns.length],
+    specialtyLabel: horse.owner || 'Bülten Resmi Eküri',
+    description: `${horse.jockey || 'Jokey'} · ${horse.owner || horse.trainer || 'Eküri'}`,
+    specialty: {
+      ...template.specialty,
+      finalAttack: Number((template.specialty.finalAttack * winFactor).toFixed(2)),
+      paceControl: Number((template.specialty.paceControl * winFactor).toFixed(2)),
+    },
+  };
+}
+
+function buildBulletinRaceScenario(
+  horses: Horse[],
+  chosenHorse: Horse,
+  distanceMeters: number
+): RaceScenarioSummary {
+  const byModel = [...horses].sort((a, b) => (b.predictionScore || 0) - (a.predictionScore || 0));
+  const modelRankMap = new Map<string, number>();
+  byModel.forEach((h, i) => modelRankMap.set(h.id, i));
+
+  const frontRunnerCount = horses.filter((h) => h.scoreBreakdown?.runningStyle === 'Kaçak').length;
+  const closerCount = horses.filter((h) => h.scoreBreakdown?.runningStyle === 'Sprinter').length;
+  const expectedTempo: RaceScenarioSummary['expectedTempo'] =
+    frontRunnerCount >= 3 || (frontRunnerCount >= 2 && distanceMeters <= 1400)
+      ? 'Hızlı'
+      : frontRunnerCount === 0 && closerCount >= 3
+        ? 'Taktik'
+        : 'Dengeli';
+
+  const fav = byModel[0] ?? chosenHorse;
+  const rival =
+    byModel.find((h) => h.id !== chosenHorse.id) ??
+    byModel.find((h) => h.id !== fav.id) ??
+    chosenHorse;
+
+  const chosenRank = modelRankMap.get(chosenHorse.id) ?? 0;
+  const playerRole = getBulletinHorseRole(chosenHorse, chosenRank);
+  const chosenStyle = chosenHorse.scoreBreakdown?.runningStyle;
+
+  let headline = 'Dengeli Koşu · Kritik Viraj Mücadelesi';
+  if (expectedTempo === 'Hızlı') {
+    headline = `${frontRunnerCount} Kaçaklı Yüksek Tempo · Düzlük Avı`;
+  } else if (expectedTempo === 'Taktik') {
+    headline = 'Taktik Tempo · Son 400m Sprint Düellosu';
+  } else if (playerRole === 'BANKO') {
+    headline = 'Favori Hakimiyeti · Rakipler Takipte';
+  }
+
+  let playerAdvice = 'İç kulvarı koru, ritmi yakala ve son 350m içinde kamçıyı konuştur.';
+  if (chosenStyle === 'Kaçak' && expectedTempo === 'Hızlı') {
+    playerAdvice = 'Önde sert kapışma var; iyi çıkıp temponu bul, virajda dizginle enerji sakla.';
+  } else if (chosenStyle === 'Kaçak') {
+    playerAdvice = 'İyi startla liderliği al, rakipleri kendi tempona çekip düzlükte direncini koru.';
+  } else if (chosenStyle === 'Sprinter' && expectedTempo === 'Hızlı') {
+    playerAdvice = 'Ön grup tempolu kopacak; ilk 600m hava koridorunda bekle, son 350m dıştan vur.';
+  } else if (chosenStyle === 'Sprinter') {
+    playerAdvice = 'Orta grupta sabırla bekle; son virajda dış kulvara açılıp sprint şarjlarını birleştir.';
+  } else if (playerRole === 'BANKO' || playerRole === 'FAVORİ') {
+    playerAdvice = 'Güç avantajın sende; trafikte sıkışmadan virajı dön ve aynaya doğru açıl.';
+  } else if (playerRole === 'SÜRPRİZ' || playerRole === 'BOMBA') {
+    playerAdvice = 'Favorilerin arkasında hava koridorundan yararlan, son 250m sürpriz atağını yap.';
+  }
+
+  return {
+    headline,
+    expectedTempo,
+    frontRunnerCount,
+    closerCount,
+    playerRole,
+    playerAdvice,
+    favoriteName: fav.name,
+    favoriteNumber: parseSaddleNumber(fav, 1),
+    keyRivalName: rival.name,
+    keyRivalNumber: parseSaddleNumber(rival, 2),
   };
 }
 
@@ -459,6 +577,14 @@ function createEmptyHudSnapshot(raceConfig?: RaceConfig): HudSnapshot {
     sprintCharges: 3,
     sprintRegenFrac: 0,
     isSprinting: false,
+    isPushing: false,
+    balanceLevel: 54,
+    balanceGreenMin: 42,
+    balanceGreenMax: 68,
+    inBalanceGreen: true,
+    cornerPoise: 0.25,
+    postCornerRushReady: false,
+    postCornerRushActive: false,
     whipSide: 'right',
     sameSideWhipWarn: false,
     tiredDriftDir: 0,
@@ -474,7 +600,7 @@ function createEmptyHudSnapshot(raceConfig?: RaceConfig): HudSnapshot {
     isSlowMoReplay: false,
     replayPaused: false,
     replaySpeed: 0.65,
-    replayScope: 'last100m',
+    replayScope: 'last200m',
     replayFocus: 'player',
     startGate: {
       cursor: 0.5,
@@ -489,34 +615,74 @@ function createEmptyHudSnapshot(raceConfig?: RaceConfig): HudSnapshot {
   };
 }
 
+const SilkJerseyBadge: React.FC<{
+  horse: Horse;
+  jockey: JockeyProfile;
+  size?: 'sm' | 'md';
+}> = ({ horse, jockey, size = 'sm' }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [horse.formaUrl, horse.id]);
+
+  const dimClass = size === 'md' ? 'w-9 h-9' : 'w-7 h-7';
+
+  if (horse.formaUrl && !imgFailed) {
+    return (
+      <div
+        className={`${dimClass} rounded-lg bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0`}
+        title={`${horse.jockey} forması`}
+      >
+        <img
+          src={horse.formaUrl}
+          alt={`${horse.name} forması`}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-contain"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`${dimClass} rounded-lg border border-slate-300/80 flex items-center justify-center overflow-hidden shrink-0`}
+      style={{
+        background: `linear-gradient(135deg, ${jockey.silkPrimary} 55%, ${jockey.silkSecondary} 55%)`,
+      }}
+      title={`${horse.jockey} eküri renkleri`}
+    >
+      <span
+        className="w-2.5 h-2.5 rounded-full border border-white/80"
+        style={{ backgroundColor: jockey.helmetColor ?? jockey.silkPrimary }}
+      />
+    </div>
+  );
+};
+
 export const GameHubPanel: React.FC<GameHubPanelProps> = ({
   hippodromes,
   selectedHippodromeIndex,
   selectedRaceIndex,
-  dateStr,
+  initialHorseId,
   onSelectHippodromeIndex,
   onSelectRaceIndex,
+  onOpenBulletin,
   onExitGameMode,
 }) => {
-  const [save, setSave] = useState<CareerSaveData>(
-    () => loadCareerSave() ?? createInitialCareerSave()
-  );
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
-  const [showIntro, setShowIntro] = useState<boolean>(true);
-  const [screen, setScreen] = useState<GameScreenId>('hub');
-  const [dailyBonusOpen, setDailyBonusOpen] = useState<boolean>(false);
+  const [screen, setScreen] = useState<BulletinScreenId>('hub');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [horseColorOverrides, setHorseColorOverrides] = useState<
+    Record<string, HorseColorOverride>
+  >(() => readHorseColorOverrides());
+  const [formaVersion, setFormaVersion] = useState<number>(0);
+  const [paddockMotion, setPaddockMotion] = useState<ShowcaseMotionMode>('canter');
+  const [whipSeq, setWhipSeq] = useState<number>(0);
 
-  // TJK Live deep-link context from Bulletin bridge
-  const [tjkInitialContext, setTjkInitialContext] = useState<{
-    dateStr?: string;
-    hippoKey?: string;
-    raceNo?: number;
-  } | null>(null);
-
-  // Active 3D race / replay runtime state
+  // Active 3D race runtime state
   const [activeRaceConfig, setActiveRaceConfig] = useState<RaceConfig | null>(null);
-  const [activeSavedReplay, setActiveSavedReplay] = useState<SavedRaceReplay | null>(null);
   const [raceRunKey, setRaceRunKey] = useState<number>(0);
   const [hud, setHud] = useState<HudSnapshot>(() => createEmptyHudSnapshot());
   const [commentary, setCommentary] = useState<CommentaryEvent | null>(null);
@@ -526,36 +692,15 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
     photoEntry: PhotoFinishEntry;
   } | null>(null);
   const [postModalHidden, setPostModalHidden] = useState<boolean>(false);
-  const [replaySavedForCurrent, setReplaySavedForCurrent] = useState<boolean>(false);
-  const [isTutorialRace, setIsTutorialRace] = useState<boolean>(false);
-  const [tutorialStep, setTutorialStep] = useState<string | null>(null);
 
   const controllerRef = useRef<RaceControllerHandle | null>(null);
-  const lastLaunchCtxRef = useRef<{
-    scenarioId?: string;
-    lastHistoryId?: string;
-    backToTjkOnFinish?: boolean;
-  }>({});
 
-  const activeHorse = useMemo(
-    () => HORSES.find((h) => h.id === save.selectedHorseId) ?? HORSES[0],
-    [save.selectedHorseId]
-  );
-  const activeJockey = useMemo(
-    () => JOCKEYS.find((j) => j.id === save.selectedJockeyId) ?? JOCKEYS[0],
-    [save.selectedJockeyId]
-  );
-  const nextCareerStage = useMemo(
-    () =>
-      CAREER_STAGES.find((s) => s.level === save.highestUnlockedStage) ??
-      CAREER_STAGES[CAREER_STAGES.length - 1],
-    [save.highestUnlockedStage]
-  );
-
-  // Local fallback selection state if parent callbacks are omitted
+  // Synced bulletin city / race / horse selection
   const [localHippoIdx, setLocalHippoIdx] = useState<number>(selectedHippodromeIndex);
   const [localRaceIdx, setLocalRaceIdx] = useState<number>(selectedRaceIndex);
-  const [selectedBulletinHorseId, setSelectedBulletinHorseId] = useState<string | null>(null);
+  const [selectedBulletinHorseId, setSelectedBulletinHorseId] = useState<string | null>(
+    initialHorseId ?? null
+  );
 
   useEffect(() => {
     setLocalHippoIdx(selectedHippodromeIndex);
@@ -590,14 +735,38 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
     [settings.masterVolume, onSelectRaceIndex]
   );
 
-  // Current bulletin hippodrome, race & active horses
   const bulletinHippo = hippodromes[effectiveHippoIdx] ?? hippodromes[0] ?? null;
   const bulletinRace =
     bulletinHippo?.races?.[effectiveRaceIdx] ?? bulletinHippo?.races?.[0] ?? null;
+
   const activeBulletinHorses = useMemo(
     () => (bulletinRace?.horses ?? []).filter((h) => !h.scratched),
     [bulletinRace]
   );
+
+  // Sync initialHorseId from TJK Bulletin modal or program click whenever it changes
+  useEffect(() => {
+    if (!initialHorseId) return;
+    if (activeBulletinHorses.some((h) => h.id === initialHorseId)) {
+      setSelectedBulletinHorseId(initialHorseId);
+    }
+  }, [initialHorseId, activeBulletinHorses]);
+
+  // Extract authentic primary/secondary/helmet colors from TJK formaUrl images
+  useEffect(() => {
+    if (activeBulletinHorses.length === 0) return;
+    let cancelled = false;
+    void prefetchFormaColors(
+      activeBulletinHorses.map((h) => h.formaUrl),
+      () => {
+        if (!cancelled) setFormaVersion((v) => v + 1);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBulletinHorses]);
+
   const selectedBulletinHorse = useMemo(() => {
     if (activeBulletinHorses.length === 0) return null;
     if (selectedBulletinHorseId) {
@@ -609,614 +778,194 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
     )[0];
   }, [activeBulletinHorses, selectedBulletinHorseId]);
 
-  // Sync menu music engine mood with active game screen
-  useEffect(() => {
-    const inRace = screen === 'race';
-    const mood: 'intro' | 'title' | 'hub' | 'map' | 'stable' | 'training' | 'results' =
-      showIntro
-        ? 'intro'
-        : raceResult && !postModalHidden
-          ? 'results'
-          : screen === 'career_map' || screen === 'calendar' || screen === 'tjk_live'
-            ? 'map'
-            : screen === 'studio_horse' ||
-                screen === 'studio_jockey' ||
-                screen === 'studio_stable' ||
-                screen === 'shop'
-              ? 'stable'
-              : screen === 'training'
-                ? 'training'
-                : 'hub';
+  const activeHorseOverride = selectedBulletinHorse
+    ? horseColorOverrides[selectedBulletinHorse.id]
+    : undefined;
+  const customCoatHex = activeHorseOverride?.coat ?? null;
+  const customSilkHex = activeHorseOverride?.silk ?? null;
 
-    menuMusicEngine.setState(
-      settings.masterVolume > 0.02 && (!inRace || Boolean(raceResult && !postModalHidden)),
-      settings.masterVolume,
-      mood
-    );
-  }, [screen, showIntro, settings.masterVolume, raceResult, postModalHidden]);
+  const handleSetHorseColor = useCallback(
+    (hex: string | null) => {
+      const targetId = selectedBulletinHorse?.id;
+      if (!targetId) return;
+      const normalized = isValidHex(hex) ? hex.trim() : undefined;
+      setHorseColorOverrides((prev) => {
+        const current = prev[targetId] ?? {};
+        const nextEntry: HorseColorOverride = { ...current };
+        if (normalized) nextEntry.coat = normalized;
+        else delete nextEntry.coat;
+        const next = { ...prev };
+        if (!nextEntry.coat && !nextEntry.silk) delete next[targetId];
+        else next[targetId] = nextEntry;
+        writeHorseColorOverrides(next);
+        return next;
+      });
+    },
+    [selectedBulletinHorse?.id]
+  );
 
-  // Stop game menu music if user leaves Game tab
+  const handleSetSilkColor = useCallback(
+    (hex: string | null) => {
+      const targetId = selectedBulletinHorse?.id;
+      if (!targetId) return;
+      const normalized = isValidHex(hex) ? hex.trim() : undefined;
+      setHorseColorOverrides((prev) => {
+        const current = prev[targetId] ?? {};
+        const nextEntry: HorseColorOverride = { ...current };
+        if (normalized) nextEntry.silk = normalized;
+        else delete nextEntry.silk;
+        const next = { ...prev };
+        if (!nextEntry.coat && !nextEntry.silk) delete next[targetId];
+        else next[targetId] = nextEntry;
+        writeHorseColorOverrides(next);
+        return next;
+      });
+    },
+    [selectedBulletinHorse?.id]
+  );
+
   useEffect(() => {
-    return () => {
-      menuMusicEngine.setState(false, 0);
+    window.horse = {
+      setHorseColor: handleSetHorseColor,
+      setSilkColor: handleSetSilkColor,
     };
-  }, []);
+    return () => {
+      if (window.horse) {
+        delete window.horse;
+      }
+    };
+  }, [handleSetHorseColor, handleSetSilkColor]);
 
-  // Auto-dismiss transient toast notice
+  const bulletinModelMeta = useMemo(() => {
+    const sorted = [...activeBulletinHorses].sort(
+      (a, b) => (b.predictionScore || 0) - (a.predictionScore || 0)
+    );
+    const map = new Map<string, { modelRank: number; role: BulletinHorseRole }>();
+    sorted.forEach((h, i) => {
+      map.set(h.id, { modelRank: i, role: getBulletinHorseRole(h, i) });
+    });
+    return map;
+  }, [activeBulletinHorses]);
+
+  const runnerVisualMap = useMemo(() => {
+    const surface: SurfaceType = bulletinRace ? mapBulletinSurface(bulletinRace) : 'dirt';
+    const distanceMeters = bulletinRace?.distanceMeters || 1400;
+    const map = new Map<
+      string,
+      {
+        horseProfile: HorseProfile;
+        jockeyProfile: JockeyProfile;
+        gear: EquippedHorseGear;
+        saddleNumber: number;
+      }
+    >();
+    activeBulletinHorses.forEach((h, idx) => {
+      const ov = horseColorOverrides[h.id];
+      const baseHorse = mapBulletinHorseToProfile(h, surface, distanceMeters);
+      const baseJockey = mapBulletinJockeyToProfile(h, idx);
+      const horseProfile = ov?.coat
+        ? {
+            ...baseHorse,
+            visuals: {
+              ...baseHorse.visuals,
+              coatHex: ov.coat,
+            },
+          }
+        : baseHorse;
+      const jockeyProfile = ov?.silk
+        ? {
+            ...baseJockey,
+            silkPrimary: ov.silk,
+            sleeveColor: ov.silk,
+          }
+        : baseJockey;
+      map.set(h.id, {
+        horseProfile,
+        jockeyProfile,
+        gear: mapBulletinEquipmentToGear(h.equipment),
+        saddleNumber: parseSaddleNumber(h, idx + 1),
+      });
+    });
+    return map;
+  }, [activeBulletinHorses, bulletinRace, formaVersion, horseColorOverrides]);
+
+  const selectedPreview = useMemo(() => {
+    if (!selectedBulletinHorse) return null;
+    return runnerVisualMap.get(selectedBulletinHorse.id) ?? null;
+  }, [selectedBulletinHorse, runnerVisualMap]);
+
+  const bulletinScenarioSummary = useMemo(() => {
+    if (!bulletinRace || !selectedBulletinHorse || activeBulletinHorses.length === 0) return null;
+    return buildBulletinRaceScenario(
+      activeBulletinHorses,
+      selectedBulletinHorse,
+      bulletinRace.distanceMeters || 1400
+    );
+  }, [bulletinRace, selectedBulletinHorse, activeBulletinHorses]);
+
   useEffect(() => {
     if (!statusNotice) return;
-    const t = window.setTimeout(() => setStatusNotice(null), 3200);
+    const t = window.setTimeout(() => setStatusNotice(null), 3000);
     return () => window.clearTimeout(t);
   }, [statusNotice]);
 
-  const navigate = useCallback((next: GameScreenId) => {
-    playUiSound('nav', settings.masterVolume, false);
-    setScreen(next);
-  }, [settings.masterVolume]);
+  const toggleSoundMute = useCallback(() => {
+    const nextVol = settings.masterVolume > 0.02 ? 0 : 0.8;
+    const next: GameSettings = {
+      ...settings,
+      masterVolume: nextVol,
+      crowdVolume: nextVol > 0 ? 0.7 : 0,
+    };
+    setSettings(next);
+    saveSettings(next);
+    if (nextVol > 0) {
+      playUiSound('nav', nextVol, false);
+    }
+  }, [settings]);
 
   const launchRaceConfig = useCallback(
-    (
-      config: RaceConfig,
-      opts?: { tutorial?: boolean; scenarioId?: string; fromTjk?: boolean }
-    ) => {
+    (config: RaceConfig) => {
       playUiSound('confirm', settings.masterVolume, false);
-      lastLaunchCtxRef.current = {
-        scenarioId: opts?.scenarioId,
-        backToTjkOnFinish: Boolean(opts?.fromTjk),
-      };
-      setActiveSavedReplay(null);
       setActiveRaceConfig(config);
       setHud(createEmptyHudSnapshot(config));
       setCommentary(null);
       setPaused(false);
       setRaceResult(null);
       setPostModalHidden(false);
-      setReplaySavedForCurrent(false);
-      setIsTutorialRace(Boolean(opts?.tutorial));
-      setTutorialStep(
-        opts?.tutorial
-          ? 'START KAPISI: Işık yeşile dönerken dokun / SPACE ile çıkış yap!'
-          : null
-      );
       setRaceRunKey((k) => k + 1);
       setScreen('race');
     },
     [settings.masterVolume]
   );
 
-  // Career Stage launcher
-  const handleStartCareerStage = useCallback(
-    (stage: CareerStage, prefs?: MapRacePreferences) => {
-      const hippo = HIPPODROMES.find((h) => h.id === stage.hippodromeId) ?? HIPPODROMES[0];
-      const horseUpgrades = getHorseUpgrades(save, activeHorse.id);
-      const season = prefs?.season ?? 'ilkbahar';
-      const weather = prefs
-        ? resolveOfficialWeatherForRace(hippo.id, season, prefs.weatherOverride, stage.weather)
-        : stage.weather;
-      const existingRec =
-        save.trackRecords[`${hippo.id}_${stage.distanceMeters}_${stage.surface}`]?.bestTimeSec ?? null;
-
-      launchRaceConfig({
-        mode: 'career',
-        raceName: stage.raceName,
-        hippodrome: hippo,
-        distanceMeters: stage.distanceMeters,
-        surface: stage.surface,
-        weather,
-        trackCondition: prefs?.trackCondition ?? 'iyi',
-        season,
-        playerHorse: activeHorse,
-        playerJockey: activeJockey,
-        playerUpgrades: horseUpgrades,
-        playerEquippedGear: save.equippedGear,
-        opponentCount: 9,
-        aiDifficulty: stage.aiDifficulty,
-        stage,
-        careerStageLevel: stage.level,
-        playerCareerTier: stage.level,
-        existingRecordSec: existingRec,
-        alreadyWonTrophy: Boolean(save.clearedStages[stage.level]?.trophyWon),
-        preferredGateZone: prefs?.gatePreference ?? 'auto',
-        stakesTier: prefs?.stakesTier ?? 'standard',
-        tacticalBriefing: prefs?.tacticalBriefing ?? 'balanced',
-        rewardMultiplier: prefs?.rewardMultiplier ?? 1,
-        jockeyRatingBefore: save.jockeyRating ?? 500,
-      });
-    },
-    [save, activeHorse, activeJockey, launchRaceConfig]
-  );
-
-  // Regional Race launcher
-  const handleStartRegionalRace = useCallback(
-    (race: RegionalRaceDef, prefs: MapRacePreferences) => {
-      const hippo = HIPPODROMES.find((h) => h.id === race.hippodromeId) ?? HIPPODROMES[0];
-      const horseUpgrades = getHorseUpgrades(save, activeHorse.id);
-      const weather = resolveOfficialWeatherForRace(
-        hippo.id,
-        prefs.season,
-        prefs.weatherOverride,
-        race.weather
-      );
-      const existingRec =
-        save.trackRecords[`${hippo.id}_${race.distanceMeters}_${race.surface}`]?.bestTimeSec ?? null;
-
-      launchRaceConfig({
-        mode: 'career',
-        raceName: race.raceName,
-        hippodrome: hippo,
-        distanceMeters: race.distanceMeters,
-        surface: race.surface,
-        weather,
-        trackCondition: prefs.trackCondition,
-        season: prefs.season,
-        playerHorse: activeHorse,
-        playerJockey: activeJockey,
-        playerUpgrades: horseUpgrades,
-        playerEquippedGear: save.equippedGear,
-        opponentCount: 9,
-        aiDifficulty: race.aiDifficulty,
-        playerCareerTier: race.tier,
-        existingRecordSec: existingRec,
-        preferredGateZone: prefs.gatePreference,
-        stakesTier: prefs.stakesTier,
-        tacticalBriefing: prefs.tacticalBriefing,
-        rewardMultiplier: prefs.rewardMultiplier,
-        regionalRace: {
-          hippodromeId: race.hippodromeId,
-          tier: race.tier,
-          rewardTokens: race.rewardTokens,
-          rewardXp: race.rewardXp,
-          trophyTitle: race.trophyTitle,
-        },
-        jockeyRatingBefore: save.jockeyRating ?? 500,
-      });
-    },
-    [save, activeHorse, activeJockey, launchRaceConfig]
-  );
-
-  // City Custom Race launcher from Turkey Career Map
-  const handleStartCityRace = useCallback(
-    (cfg: CityCustomRaceConfig) => {
-      const hippo = HIPPODROMES.find((h) => h.id === cfg.hippodromeId) ?? HIPPODROMES[0];
-      const horseUpgrades = getHorseUpgrades(save, activeHorse.id);
-      const existingRec =
-        save.trackRecords[`${hippo.id}_${cfg.distanceMeters}_${cfg.surface}`]?.bestTimeSec ?? null;
-
-      launchRaceConfig({
-        mode: 'free',
-        raceName: cfg.raceName,
-        hippodrome: hippo,
-        distanceMeters: cfg.distanceMeters,
-        surface: cfg.surface,
-        weather: cfg.weather,
-        trackCondition: cfg.preferences.trackCondition,
-        season: cfg.preferences.season,
-        playerHorse: activeHorse,
-        playerJockey: activeJockey,
-        playerUpgrades: horseUpgrades,
-        playerEquippedGear: save.equippedGear,
-        opponentCount: 9,
-        aiDifficulty: cfg.difficulty,
-        existingRecordSec: existingRec,
-        preferredGateZone: cfg.preferences.gatePreference,
-        stakesTier: cfg.preferences.stakesTier,
-        tacticalBriefing: cfg.preferences.tacticalBriefing,
-        rewardMultiplier: cfg.preferences.rewardMultiplier,
-        jockeyRatingBefore: save.jockeyRating ?? 500,
-      });
-    },
-    [save, activeHorse, activeJockey, launchRaceConfig]
-  );
-
-  // Free Race launcher
-  const handleStartFreeRace = useCallback(
-    (cfg: {
-      hippodromeId: string;
-      surface: SurfaceType;
-      distanceMeters: number;
-      weather: WeatherType;
-      trackCondition?: TrackConditionType;
-      season?: SeasonType;
-      opponentCount: number;
-      difficulty: number;
-      horseId: string;
-      jockeyId: string;
-    }) => {
-      const hippo = HIPPODROMES.find((h) => h.id === cfg.hippodromeId) ?? HIPPODROMES[0];
-      const horse = HORSES.find((h) => h.id === cfg.horseId) ?? activeHorse;
-      const jockey = JOCKEYS.find((j) => j.id === cfg.jockeyId) ?? activeJockey;
-      const horseUpgrades = getHorseUpgrades(save, horse.id);
-      const existingRec =
-        save.trackRecords[`${hippo.id}_${cfg.distanceMeters}_${cfg.surface}`]?.bestTimeSec ?? null;
-
-      launchRaceConfig({
-        mode: 'free',
-        raceName: `${hippo.city} Serbest Koşu`,
-        hippodrome: hippo,
-        distanceMeters: cfg.distanceMeters,
-        surface: cfg.surface,
-        weather: cfg.weather,
-        trackCondition: cfg.trackCondition ?? 'iyi',
-        season: cfg.season ?? 'ilkbahar',
-        playerHorse: horse,
-        playerJockey: jockey,
-        playerUpgrades: horseUpgrades,
-        playerEquippedGear: save.equippedGear,
-        opponentCount: cfg.opponentCount,
-        aiDifficulty: cfg.difficulty,
-        existingRecordSec: existingRec,
-        jockeyRatingBefore: save.jockeyRating ?? 500,
-      });
-    },
-    [save, activeHorse, activeJockey, launchRaceConfig]
-  );
-
-  // Scenario Race launcher
-  const handleStartScenario = useCallback(
-    (sc: ScenarioDef) => {
-      const hippo = HIPPODROMES.find((h) => h.id === sc.hippodromeId) ?? HIPPODROMES[0];
-      const horseUpgrades = getHorseUpgrades(save, activeHorse.id);
-      launchRaceConfig(
-        {
-          mode: 'scenario',
-          raceName: sc.title,
-          hippodrome: hippo,
-          distanceMeters: sc.distanceMeters,
-          surface: sc.surface,
-          weather: sc.weather,
-          playerHorse: activeHorse,
-          playerJockey: activeJockey,
-          playerUpgrades: horseUpgrades,
-          playerEquippedGear: save.equippedGear,
-          opponentCount: 9,
-          aiDifficulty: sc.aiDifficulty,
-          badStartHandicap: sc.badStartHandicap,
-          jockeyRatingBefore: save.jockeyRating ?? 500,
-        },
-        { scenarioId: sc.id }
-      );
-    },
-    [save, activeHorse, activeJockey, launchRaceConfig]
-  );
-
-  // TJK Live Mode launcher
-  const handleStartTjkRace = useCallback(
-    (payload: TjkLaunchPayload) => {
-      const hippo =
-        HIPPODROMES.find((h) => h.id === payload.program.gameHippoId) ?? HIPPODROMES[0];
-      const customField = payload.race.runners.map((r) => ({
-        horse: r.gameHorse,
-        jockey: r.gameJockey,
-        gate: Math.max(0, (r.horse.startBox || r.horse.no) - 1),
-        saddleNumber: r.horse.no,
-        algoPower: r.power,
-        winProb: r.pFinal,
-        algoStyle: r.style,
-        volatility: r.volatility,
-        isPlayer: r.horse.no === payload.runner.horse.no,
-      }));
-
-      launchRaceConfig(
-        {
-          mode: 'tjk_live',
-          raceName: `${payload.program.name} ${payload.race.no}. Koşu`,
-          hippodrome: hippo,
-          distanceMeters: payload.race.distanceMeters,
-          surface: payload.race.surface,
-          weather: payload.race.weather,
-          trackCondition: payload.race.trackCondition ?? 'iyi',
-          playerHorse: payload.runner.gameHorse,
-          playerJockey: payload.runner.gameJockey,
-          playerEquippedGear: save.equippedGear,
-          opponentCount: Math.max(1, customField.length - 1),
-          aiDifficulty: 0.84,
-          customField,
-          jockeyRatingBefore: save.jockeyRating ?? 500,
-          tjkMeta: {
-            dateStr: payload.dateStr,
-            hippoKey: payload.program.key,
-            hippoName: payload.program.name,
-            race: payload.race,
-            playerRunner: payload.runner,
-            isRandomPick: payload.isRandomPick,
-            prevTjkState: save.tjkState,
-          },
-        },
-        { fromTjk: true }
-      );
-    },
-    [save.equippedGear, save.jockeyRating, save.tjkState, launchRaceConfig]
-  );
-
-  // Interactive Tutorial Race launcher
-  const handleStartTutorialRace = useCallback(() => {
-    const hippo = HIPPODROMES[0];
-    launchRaceConfig(
-      {
-        mode: 'free',
-        raceName: 'İnteraktif Eğitim Koşusu',
-        hippodrome: hippo,
-        distanceMeters: 1200,
-        surface: 'turf',
-        weather: 'sunny',
-        playerHorse: activeHorse,
-        playerJockey: activeJockey,
-        playerUpgrades: getHorseUpgrades(save, activeHorse.id),
-        playerEquippedGear: save.equippedGear,
-        opponentCount: 5,
-        aiDifficulty: 0.48,
-        jockeyRatingBefore: save.jockeyRating ?? 500,
-      },
-      { tutorial: true }
-    );
-  }, [activeHorse, activeJockey, save, launchRaceConfig]);
-
-  // Dynamic Tutorial Coach Overlay Updater
-  const handleTutorialHook = useCallback(
-    (snap: HudSnapshot) => {
-      if (!isTutorialRace) return;
-      if (snap.phase === 'countdown') {
-        setTutorialStep(
-          snap.startGate.locked
-            ? 'HARİKA ÇIKIŞ! Kapıların açılmasını bekle...'
-            : 'START KAPISI: SPACE veya yeşil ÇIKIŞ tuşuyla kapı çıkış zamanlaması yap!'
-        );
-      } else if (snap.phase === 'racing') {
-        if (snap.remainingMeters > 750) {
-          setTutorialStep(
-            'KULVAR & RİTİM: A/D veya sol joystick ile kulvar seç · SPACE ile ritim yakala!'
-          );
-        } else if (snap.remainingMeters > 350) {
-          setTutorialStep(
-            'DAYANIKLILIK & HAVA KORİDORU: Rüzgar koridorunda enerji biriktir (S = Tempo Tut)'
-          );
-        } else {
-          setTutorialStep(
-            'SON 350m FİNİŞ ATAĞI: SHIFT veya sağ/sol kırbaç tuşlarıyla sprint patlat!'
-          );
-        }
-      } else {
-        setTutorialStep(null);
-      }
-    },
-    [isTutorialRace]
-  );
-
-  // Race Finish Persistence
   const handleRaceFinished = useCallback(
-    (summary: RaceResultSummary, photoEntry: PhotoFinishEntry, victorySnapshotUrl?: string) => {
+    (summary: RaceResultSummary, photoEntry: PhotoFinishEntry) => {
       setRaceResult({ summary, photoEntry });
       setPostModalHidden(false);
-      setTutorialStep(null);
-
-      // Don't overwrite career records if replaying an archived video
-      if (activeSavedReplay) return;
-
-      if (activeRaceConfig) {
-        const nextSave = recordRaceOutcome(save, {
-          mode: activeRaceConfig.mode,
-          stageLevel: activeRaceConfig.careerStageLevel,
-          regionalRace: activeRaceConfig.regionalRace
-            ? {
-                hippodromeId: activeRaceConfig.regionalRace.hippodromeId,
-                tier: activeRaceConfig.regionalRace.tier,
-              }
-            : undefined,
-          hippodromeId: activeRaceConfig.hippodrome.id,
-          horseId: activeRaceConfig.playerHorse.id,
-          horseName: activeRaceConfig.playerHorse.name,
-          jockeyId: activeRaceConfig.playerJockey.id,
-          jockeyName: activeRaceConfig.playerJockey.name,
-          summary,
-          photoEntry,
-          victorySnapshotUrl,
-          scenarioId: lastLaunchCtxRef.current.scenarioId,
-        });
-        lastLaunchCtxRef.current.lastHistoryId = nextSave.raceHistory[0]?.id;
-        setSave(nextSave);
-      }
     },
-    [activeSavedReplay, activeRaceConfig, save]
+    []
   );
 
-  // Save Last 10s Replay to IndexedDB
-  const handleSaveReplay10s = useCallback(async () => {
-    const replay = controllerRef.current?.buildLast10SecReplay();
-    if (!replay) return false;
-    try {
-      await saveReplayToIdb(replay);
-      const histId = lastLaunchCtxRef.current.lastHistoryId;
-      if (histId) {
-        setSave((prev) => attachReplayToHistoryEntry(prev, histId, replay.id));
-      }
-      setReplaySavedForCurrent(true);
-      setStatusNotice('Son 10 saniye tekrarı arşivlendi.');
-      return true;
-    } catch {
-      return false;
+  useEffect(() => {
+    const shouldPlayCalm =
+      screen === 'race' &&
+      Boolean(raceResult) &&
+      !postModalHidden &&
+      settings.masterVolume > 0.02;
+    if (shouldPlayCalm) {
+      menuMusicEngine.setState(true, settings.masterVolume, 'calm_postrace');
+      menuMusicEngine.unlock();
+    } else {
+      menuMusicEngine.setState(false, settings.masterVolume, 'calm_postrace');
     }
-  }, []);
-
-  // Load & Play Saved Replay from History
-  const handlePlaySavedReplay = useCallback(
-    async (replayId: string) => {
-      try {
-        const replay = await loadReplayFromIdb(replayId);
-        if (!replay) {
-          setStatusNotice('Bu yarışın tekrar kaydı bulunamadı.');
-          return;
-        }
-        playUiSound('confirm', settings.masterVolume, false);
-        setActiveRaceConfig(null);
-        setActiveSavedReplay(replay);
-        setHud({
-          ...createEmptyHudSnapshot(),
-          phase: 'replay',
-          isSavedReplay: true,
-          distanceMeters: replay.distanceMeters,
-          remainingMeters: 0,
-        });
-        setCommentary(null);
-        setPaused(false);
-        setRaceResult(null);
-        setPostModalHidden(false);
-        setIsTutorialRace(false);
-        setTutorialStep(null);
-        setRaceRunKey((k) => k + 1);
-        setScreen('race');
-      } catch {
-        setStatusNotice('Tekrar yüklenirken hata oluştu.');
-      }
-    },
-    [settings.masterVolume]
-  );
-
-  // Team Selection & Upgrades
-  const handleSelectHorse = useCallback(
-    (horseId: string) => {
-      setSave((prev) => {
-        const next = { ...prev, selectedHorseId: horseId };
-        saveCareerData(next);
-        return next;
-      });
-      setStatusNotice('Aktif safkan güncellendi.');
-    },
-    []
-  );
-
-  const handleSelectJockey = useCallback(
-    (jockeyId: string) => {
-      setSave((prev) => {
-        const next = { ...prev, selectedJockeyId: jockeyId };
-        saveCareerData(next);
-        return next;
-      });
-      setStatusNotice('Aktif jokey güncellendi.');
-    },
-    []
-  );
-
-  const handleSelectTeam = useCallback((horseId: string, jockeyId: string) => {
-    setSave((prev) => {
-      const next = { ...prev, selectedHorseId: horseId, selectedJockeyId: jockeyId };
-      saveCareerData(next);
-      return next;
-    });
-    setStatusNotice('Eküri kombinasyonu kaydedildi.');
-  }, []);
-
-  const handleUpgradeStat = useCallback((horseId: string, stat: keyof HorseUpgradeState) => {
-    setSave((prev) => {
-      const curUpgrades = prev.horseUpgrades[horseId] ?? { ...DEFAULT_UPGRADES };
-      const curLevel = curUpgrades[stat] ?? 0;
-      const cost = getUpgradeCost(curLevel);
-      if (curLevel >= 10 || prev.skillPoints < cost) return prev;
-      const next: CareerSaveData = {
-        ...prev,
-        skillPoints: prev.skillPoints - cost,
-        horseUpgrades: {
-          ...prev.horseUpgrades,
-          [horseId]: {
-            ...curUpgrades,
-            [stat]: curLevel + 1,
-          },
-        },
-      };
-      saveCareerData(next);
-      return next;
-    });
-  }, []);
-
-  const handleGrantTrainingReward = useCallback(
-    (stat: keyof HorseUpgradeState, xpEarned: number) => {
-      setSave((prev) => {
-        const hid = prev.selectedHorseId;
-        const curUp = prev.horseUpgrades[hid] ?? { ...DEFAULT_UPGRADES };
-        const curLvl = curUp[stat] ?? 0;
-        const bonusPoint = xpEarned >= 85 && curLvl < 10 ? 1 : 0;
-        const prevRec = prev.horseRecords[hid] ?? {
-          races: 0,
-          wins: 0,
-          podiums: 0,
-          topSpeedKmh: 0,
-          lastRank: null,
-          trainingCount: 0,
-        };
-        const next: CareerSaveData = {
-          ...prev,
-          xp: prev.xp + xpEarned,
-          skillPoints: prev.skillPoints + (xpEarned >= 70 ? 1 : 0),
-          horseUpgrades: bonusPoint
-            ? {
-                ...prev.horseUpgrades,
-                [hid]: { ...curUp, [stat]: Math.min(10, curLvl + 1) },
-              }
-            : prev.horseUpgrades,
-          horseRecords: {
-            ...prev.horseRecords,
-            [hid]: { ...prevRec, trainingCount: prevRec.trainingCount + 1 },
-          },
-        };
-        saveCareerData(next);
-        return next;
-      });
-      setStatusNotice(`İdman tamamlandı: +${xpEarned} XP kazanıldı!`);
-    },
-    []
-  );
-
-  // Shop & Daily Bonus Handlers
-  const handleClaimDailyBonus = useCallback(() => {
-    const res = claimDailyBonus(save);
-    if (res.claimed) {
-      setSave(res.save);
-      setStatusNotice(`Gün ${res.dayIndex} ödülü: +${res.rewardTokens} Jeton alındı!`);
-    }
-    return {
-      rewardTokens: res.rewardTokens,
-      dayIndex: res.dayIndex,
-      claimed: res.claimed,
+    return () => {
+      menuMusicEngine.setState(false, settings.masterVolume, 'calm_postrace');
     };
-  }, [save]);
-
-  const handlePurchaseGear = useCallback(
-    (item: CosmeticGearItem) => {
-      const res = purchaseCosmeticGear(save, item);
-      if (res.success) {
-        setSave(res.save);
-        setStatusNotice(`${item.name} satın alındı ve kuşanıldı.`);
-      } else {
-        setStatusNotice('Yeterli Bahis Jetonu yok.');
-      }
-    },
-    [save]
-  );
-
-  const handleEquipGear = useCallback(
-    (slot: CosmeticGearSlot, itemId: string | null) => {
-      setSave((prev) => equipCosmeticGear(prev, slot, itemId));
-    },
-    []
-  );
-
-  const handleUpdateSettings = useCallback((next: GameSettings) => {
-    setSettings(next);
-    saveSettings(next);
-  }, []);
-
-  const handleOpenCurrentBulletinRaceInTjkLive = useCallback(() => {
-    const isoDate = normalizeIsoDateStr(dateStr);
-    setTjkInitialContext({
-      dateStr: isoDate,
-      hippoKey: bulletinHippo?.key,
-      raceNo: bulletinRace?.number,
-    });
-    navigate('tjk_live');
-  }, [dateStr, bulletinHippo, bulletinRace, navigate]);
+  }, [screen, raceResult, postModalHidden, settings.masterVolume]);
 
   const handleStartBulletinRace = useCallback(() => {
     if (!bulletinHippo || !bulletinRace || activeBulletinHorses.length === 0) {
-      setStatusNotice('Bu koşu için aktif bülten safkanı bulunamadı.');
+      setStatusNotice('Bu koşu için aktif safkan bulunamadı.');
       return;
     }
     const chosenHorse = selectedBulletinHorse ?? activeBulletinHorses[0];
@@ -1227,18 +976,30 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
     const distanceMeters = bulletinRace.distanceMeters || 1400;
 
     const totalProbRaw = activeBulletinHorses.reduce(
-      (sum, h) => sum + Math.max(1, h.scoreBreakdown?.winProbPct ?? (h.agfPercentage || 100 / activeBulletinHorses.length)),
+      (sum, h) =>
+        sum +
+        Math.max(
+          1,
+          h.scoreBreakdown?.winProbPct ?? (h.agfPercentage || 100 / activeBulletinHorses.length)
+        ),
       0
     );
 
+    const scenarioSummary = buildBulletinRaceScenario(
+      activeBulletinHorses,
+      chosenHorse,
+      distanceMeters
+    );
+
     const customField = activeBulletinHorses.map((h, idx) => {
-      const horseProf = mapBulletinHorseToProfile(h, surface, distanceMeters);
-      const jockeyProf = mapBulletinJockeyToProfile(h, idx);
-      const parsedNo = parseInt(String(h.startNumber).replace(/[^\d]/g, ''), 10);
-      const saddleNumber = Number.isFinite(parsedNo) && parsedNo > 0 ? parsedNo : idx + 1;
+      const visual = runnerVisualMap.get(h.id);
+      const horseProf = visual?.horseProfile ?? mapBulletinHorseToProfile(h, surface, distanceMeters);
+      const jockeyProf = visual?.jockeyProfile ?? mapBulletinJockeyToProfile(h, idx);
+      const equippedGear = visual?.gear ?? mapBulletinEquipmentToGear(h.equipment);
+      const saddleNumber = visual?.saddleNumber ?? parseSaddleNumber(h, idx + 1);
       const gate = Math.max(0, (h.startGate || saddleNumber) - 1);
       const algoPower = Math.max(
-        25,
+        28,
         Math.min(98, Math.round(h.predictionScore || h.scoreBreakdown?.safGucScore || 56))
       );
       const probRaw = Math.max(
@@ -1249,6 +1010,9 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
       const rs = h.scoreBreakdown?.runningStyle;
       const algoStyle: 'KACAK' | 'ORTA' | 'BEKLEME' =
         rs === 'Kaçak' ? 'KACAK' : rs === 'Sprinter' ? 'BEKLEME' : 'ORTA';
+      const meta = bulletinModelMeta.get(h.id);
+      const algoRole = meta?.role ?? getBulletinHorseRole(h, idx);
+
       return {
         horse: horseProf,
         jockey: jockeyProf,
@@ -1257,8 +1021,11 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
         algoPower,
         winProb,
         algoStyle,
-        volatility: 0.14,
+        algoRole,
+        formTrend: h.scoreBreakdown?.formTrendScore ?? 0,
+        volatility: getBulletinVolatility(algoRole),
         isPlayer: h.id === chosenHorse.id,
+        equippedGear,
       };
     });
 
@@ -1275,44 +1042,69 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
       trackCondition,
       playerHorse: playerEntry.horse,
       playerJockey: playerEntry.jockey,
-      playerEquippedGear: save.equippedGear,
+      playerEquippedGear: playerEntry.equippedGear,
+      playerCustomCoatHex: customCoatHex,
+      playerCustomSilkHex: customSilkHex,
       opponentCount: Math.max(1, customField.length - 1),
-      aiDifficulty: 0.82,
+      aiDifficulty: 0.85,
+      scenarioSummary,
       customField,
-      jockeyRatingBefore: save.jockeyRating ?? 500,
     });
   }, [
     bulletinHippo,
     bulletinRace,
     activeBulletinHorses,
     selectedBulletinHorse,
-    save.equippedGear,
-    save.jockeyRating,
+    bulletinModelMeta,
+    runnerVisualMap,
+    customCoatHex,
+    customSilkHex,
     launchRaceConfig,
   ]);
 
-  const hasDailyBonusReady = canClaimDailyBonus(save);
-  const wonTrophiesCount = useMemo(
-    () => Object.values(save.clearedStages).filter((s) => s.trophyWon).length,
-    [save.clearedStages]
-  );
+  const handleReturnToPicker = useCallback(() => {
+    controllerRef.current?.silenceCommentaryAndSfx();
+    setPaused(false);
+    setRaceResult(null);
+    setActiveRaceConfig(null);
+    setScreen('hub');
+  }, []);
+
+  const handleGoToBulletinFromGame = useCallback(() => {
+    controllerRef.current?.silenceCommentaryAndSfx();
+    playUiSound('back', settings.masterVolume, false);
+    setPaused(false);
+    setRaceResult(null);
+    setActiveRaceConfig(null);
+    setScreen('hub');
+    if (onOpenBulletin) {
+      onOpenBulletin();
+    } else {
+      onExitGameMode?.();
+    }
+  }, [settings.masterVolume, onOpenBulletin, onExitGameMode]);
+
+  const handleGoHomeFromGame = useCallback(() => {
+    controllerRef.current?.silenceCommentaryAndSfx();
+    playUiSound('back', settings.masterVolume, false);
+    setPaused(false);
+    setRaceResult(null);
+    setActiveRaceConfig(null);
+    setScreen('hub');
+    onExitGameMode?.();
+  }, [settings.masterVolume, onExitGameMode]);
 
   // Active 3D Race Screen
-  if (screen === 'race' && (activeRaceConfig || activeSavedReplay)) {
-    const hasNextStage = Boolean(
-      activeRaceConfig?.mode === 'career' &&
-        activeRaceConfig.careerStageLevel &&
-        CAREER_STAGES.some((s) => s.level === activeRaceConfig.careerStageLevel! + 1)
-    );
-
+  if (screen === 'race' && activeRaceConfig) {
     return (
       <div className="fixed inset-0 z-50 bg-slate-950 select-none overflow-hidden">
         <RaceCanvas3D
           key={`race-run-${raceRunKey}`}
-          raceConfig={activeRaceConfig || undefined}
-          savedReplay={activeSavedReplay || undefined}
+          raceConfig={activeRaceConfig}
           settings={settings}
           controllerRef={controllerRef}
+          customCoatHex={customCoatHex}
+          customSilkHex={customSilkHex}
           onHudUpdate={setHud}
           onCommentary={setCommentary}
           onRaceFinished={handleRaceFinished}
@@ -1323,7 +1115,6 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
               return next;
             });
           }}
-          tutorialHook={isTutorialRace ? handleTutorialHook : undefined}
         />
 
         <RaceHudOverlay
@@ -1337,39 +1128,42 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
           }}
           onExitReplay={() => {
             controllerRef.current?.stopReplay();
-            if (activeSavedReplay) {
-              setActiveSavedReplay(null);
-              setScreen('history');
-            } else {
-              setPostModalHidden(false);
-            }
+            setPostModalHidden(false);
           }}
           onOpenResults={() => setPostModalHidden(false)}
-          onMainMenu={() => {
-            controllerRef.current?.silenceCommentaryAndSfx();
-            setPaused(false);
-            setRaceResult(null);
-            setActiveRaceConfig(null);
-            setActiveSavedReplay(null);
-            setScreen('hub');
-          }}
-          tutorialStep={tutorialStep}
+          onMainMenu={handleReturnToPicker}
+          onReturnToBulletin={onOpenBulletin ? handleGoToBulletinFromGame : undefined}
+          onGoHome={onExitGameMode ? handleGoHomeFromGame : undefined}
         />
 
-        {/* Pause Overlay Modal */}
+        {/* Pause & Structured Exit Overlay */}
         {paused && (!raceResult || postModalHidden) && (
-          <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="w-full max-w-sm clay-card p-6 flex flex-col gap-4 text-center">
-              <div>
-                <div className="text-[11px] font-extrabold uppercase tracking-widest text-amber-600">
-                  Yarış Duraklatıldı
+          <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
+            <div className="w-full max-w-sm clay-card p-5 sm:p-6 flex flex-col gap-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="text-left min-w-0">
+                  <div className="text-[11px] font-extrabold text-amber-600">
+                    Yarış Duraklatıldı
+                  </div>
+                  <h3 className="font-display-turf font-black italic text-xl sm:text-2xl text-slate-900 mt-0.5 truncate">
+                    {activeRaceConfig.raceName}
+                  </h3>
                 </div>
-                <h3 className="font-display-turf font-black italic text-2xl text-slate-900 mt-0.5">
-                  {activeRaceConfig?.raceName ?? activeSavedReplay?.raceName ?? 'Kayıt Tekrarı'}
-                </h3>
+                {onExitGameMode && (
+                  <button
+                    type="button"
+                    onClick={handleGoHomeFromGame}
+                    title="Ana Sayfaya Dön"
+                    aria-label="Ana Sayfaya Dön"
+                    className="min-h-[40px] px-2.5 clay-btn-cream clay-press flex items-center gap-1.5 shrink-0 text-[11px] font-extrabold text-slate-800"
+                  >
+                    <GanyanRadarLogo size={20} className="w-5 h-5" />
+                    <span className="hidden xs:inline sm:inline">Ana Sayfa</span>
+                  </button>
+                )}
               </div>
 
-              <div className="flex flex-col gap-2.5">
+              <div className="flex flex-col gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1379,714 +1173,700 @@ export const GameHubPanel: React.FC<GameHubPanelProps> = ({
                   className="min-h-[46px] clay-btn-emerald clay-press text-sm font-black flex items-center justify-center gap-2"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>Devam Et</span>
+                  <span>Yarışa Devam Et</span>
                 </button>
 
-                {activeRaceConfig && !activeSavedReplay && (
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      launchRaceConfig(activeRaceConfig, {
-                        tutorial: isTutorialRace,
-                        scenarioId: lastLaunchCtxRef.current.scenarioId,
-                        fromTjk: lastLaunchCtxRef.current.backToTjkOnFinish,
-                      })
-                    }
-                    className="min-h-[44px] clay-btn-amber clay-press text-xs font-extrabold flex items-center justify-center gap-2"
+                    onClick={() => launchRaceConfig(activeRaceConfig)}
+                    className="min-h-[44px] clay-btn-amber clay-press text-xs font-extrabold flex items-center justify-center gap-1.5"
                   >
-                    <RotateCcw className="w-4 h-4" />
-                    <span>Yarışı Yeniden Başlat</span>
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Yeniden Başlat</span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    controllerRef.current?.cycleCamera();
-                  }}
-                  className="min-h-[44px] clay-btn-sky clay-press text-xs font-extrabold flex items-center justify-center gap-2"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>Kamera Açısı Değiştir</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => controllerRef.current?.cycleCamera()}
+                    className="min-h-[44px] clay-btn-sky clay-press text-xs font-extrabold flex items-center justify-center gap-1.5"
+                  >
+                    <Camera className="w-3.5 h-3.5 shrink-0" />
+                    <span>Kamera</span>
+                  </button>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    controllerRef.current?.silenceCommentaryAndSfx();
-                    setPaused(false);
-                    setRaceResult(null);
-                    setActiveRaceConfig(null);
-                    setActiveSavedReplay(null);
-                    setScreen('hub');
-                  }}
-                  className="min-h-[44px] clay-btn-cream clay-press text-xs font-extrabold text-slate-700 flex items-center justify-center gap-2"
-                >
-                  <Home className="w-4 h-4 text-rose-500" />
-                  <span>Oyun Ana Menüsüne Dön</span>
-                </button>
+                <div className="pt-1 border-t border-slate-200/80 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={handleReturnToPicker}
+                    className="min-h-[44px] clay-btn-cream clay-press text-xs font-extrabold text-slate-800 flex items-center justify-center gap-2"
+                  >
+                    <Home className="w-4 h-4 text-sky-600" />
+                    <span>Oyun Menüsüne Dön</span>
+                  </button>
+
+                  {onOpenBulletin && (
+                    <button
+                      type="button"
+                      onClick={handleGoToBulletinFromGame}
+                      className="min-h-[44px] clay-btn-cream clay-press text-xs font-extrabold text-emerald-700 flex items-center justify-center gap-2"
+                    >
+                      <CalendarDays className="w-4 h-4 text-emerald-600" />
+                      <span>Bültene Dön</span>
+                    </button>
+                  )}
+
+                  {onExitGameMode && (
+                    <button
+                      type="button"
+                      onClick={handleGoHomeFromGame}
+                      className="min-h-[44px] clay-btn-cream clay-press text-xs font-extrabold text-rose-700 flex items-center justify-center gap-2"
+                    >
+                      <GanyanRadarLogo size={18} className="w-[18px] h-[18px]" />
+                      <span>Ana Sayfaya Dön</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* Post Race Results Modal */}
-        {raceResult && !postModalHidden && !activeSavedReplay && (
+        {/* Post Race Results Modal (Bulletin Mode Only) */}
+        {raceResult && !postModalHidden && (
           <PostRaceModal
             summary={raceResult.summary}
             photoEntry={raceResult.photoEntry}
-            hasNextStage={hasNextStage}
-            replaySaved={replaySavedForCurrent}
-            onSaveReplay10s={handleSaveReplay10s}
-            onNextStage={() => {
-              const nextLv = (activeRaceConfig?.careerStageLevel ?? 0) + 1;
-              const nextStage = CAREER_STAGES.find((s) => s.level === nextLv);
-              if (nextStage) {
-                handleStartCareerStage(nextStage);
-              }
-            }}
-            onRetry={() => {
-              if (activeRaceConfig) {
-                launchRaceConfig(activeRaceConfig, {
-                  tutorial: isTutorialRace,
-                  scenarioId: lastLaunchCtxRef.current.scenarioId,
-                  fromTjk: lastLaunchCtxRef.current.backToTjkOnFinish,
-                });
-              }
-            }}
+            hasNextStage={false}
+            bulletinOnly
+            onNextStage={handleReturnToPicker}
+            onRetry={() => launchRaceConfig(activeRaceConfig)}
             onWatchReplay={(scope) => {
               setPostModalHidden(true);
-              controllerRef.current?.startReplay(scope ?? 'last100m');
+              controllerRef.current?.startReplay(scope ?? 'last200m');
             }}
-            onUpgradeHorse={() => {
-              controllerRef.current?.silenceCommentaryAndSfx();
-              setRaceResult(null);
-              setActiveRaceConfig(null);
-              setScreen('studio_stable');
-            }}
-            onMainMenu={() => {
-              controllerRef.current?.silenceCommentaryAndSfx();
-              setRaceResult(null);
-              setActiveRaceConfig(null);
-              setScreen('hub');
-            }}
-            onBackToTjkProgram={
-              activeRaceConfig?.mode === 'tjk_live'
-                ? () => {
-                    controllerRef.current?.silenceCommentaryAndSfx();
-                    setRaceResult(null);
-                    setActiveRaceConfig(null);
-                    setScreen('tjk_live');
-                  }
-                : undefined
-            }
+            onUpgradeHorse={handleReturnToPicker}
+            onMainMenu={handleReturnToPicker}
+            onBackToTjkProgram={onOpenBulletin ? handleGoToBulletinFromGame : undefined}
+            onGoHome={onExitGameMode ? handleGoHomeFromGame : undefined}
           />
         )}
       </div>
     );
   }
 
+  const currentSurface = bulletinRace ? mapBulletinSurface(bulletinRace) : 'dirt';
+  const currentCond = bulletinHippo ? mapBulletinTrackCondition(bulletinHippo, currentSurface) : 'iyi';
+  const currentCoatInfo = selectedBulletinHorse ? getCoatSwatchStyle(selectedBulletinHorse.coatColor) : null;
+
   return (
     <div className="relative w-full min-h-[100dvh] clay-screen-bg overflow-x-hidden">
-      {showIntro && (
-        <CinematicIntroOverlay
-          masterVolume={settings.masterVolume}
-          onComplete={() => setShowIntro(false)}
-        />
-      )}
-
-      {/* Floating Transient Toast */}
       {statusNotice && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 clay-btn-amber text-xs font-extrabold shadow-xl pointer-events-none">
           {statusNotice}
         </div>
       )}
 
-      {dailyBonusOpen && (
-        <DailyBonusModal
-          save={save}
-          onClaim={handleClaimDailyBonus}
-          onOpenShop={() => {
-            setDailyBonusOpen(false);
-            navigate('shop');
-          }}
-          onClose={() => setDailyBonusOpen(false)}
-        />
-      )}
+      <div className="anim-screen-enter w-full min-h-[100dvh] flex flex-col px-2.5 sm:px-6 lg:px-8 py-2.5 sm:py-3.5 gap-3 max-w-[1440px] mx-auto">
+        {/* Clean Game Mode Top Bar with Bulletin Back + Top-Right Home Logo */}
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h1 className="font-display-turf font-black italic text-lg sm:text-2xl text-white drop-shadow leading-tight truncate">
+              Bülten 3D Koşu Sahası
+            </h1>
+            {bulletinHippo && bulletinRace && (
+              <div className="text-[11px] sm:text-xs font-semibold text-sky-100/95 truncate tabular-nums">
+                {bulletinHippo.city} · {bulletinRace.number}. Koşu ({bulletinRace.time}) ·{' '}
+                {bulletinRace.distanceMeters}m {getSurfaceLabel(currentSurface, bulletinRace.surfaceLabel)} (
+                {getTrackConditionLabel(currentCond)})
+                {bulletinHippo.weather?.text ? ` · ${bulletinHippo.weather.text}` : ''}
+              </div>
+            )}
+          </div>
 
-      {screen === 'career_map' ? (
-        <TurkeyCareerMapScreen
-          save={save}
-          onStartCareerStage={handleStartCareerStage}
-          onStartRegionalRace={handleStartRegionalRace}
-          onStartCityRace={handleStartCityRace}
-          onSelectTeam={handleSelectTeam}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'tjk_live' ? (
-        <TjkLiveModeScreen
-          save={save}
-          initialContext={tjkInitialContext}
-          onStartTjkRace={handleStartTjkRace}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'studio_horse' || screen === 'studio_jockey' || screen === 'studio_stable' ? (
-        <SelectionStudioScreen
-          mode={
-            screen === 'studio_horse'
-              ? 'horse'
-              : screen === 'studio_jockey'
-                ? 'jockey'
-                : 'stable'
-          }
-          save={save}
-          onSelectHorse={handleSelectHorse}
-          onSelectJockey={handleSelectJockey}
-          onUpgradeStat={handleUpgradeStat}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'training' ? (
-        <TrainingCenterScreen
-          horseName={activeHorse.name}
-          onGrantTrainingReward={handleGrantTrainingReward}
-          onStartTutorialRace={handleStartTutorialRace}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'shop' ? (
-        <CosmeticShopScreen
-          save={save}
-          onPurchaseGear={handlePurchaseGear}
-          onEquipGear={handleEquipGear}
-          onOpenDailyBonus={() => setDailyBonusOpen(true)}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'gallery' ? (
-        <TrophyGalleryScreen
-          save={save}
-          onGoToCalendar={() => navigate('calendar')}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'calendar' ? (
-        <CalendarScreen
-          save={save}
-          onStartStage={(stage) => handleStartCareerStage(stage)}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'trophies' || screen === 'scenarios' ? (
-        <TrophiesAndScenariosScreen
-          save={save}
-          initialTab={screen === 'trophies' ? 'trophies' : 'scenarios'}
-          onStartScenario={handleStartScenario}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'history' ? (
-        <HistoryAndRecordsScreen
-          save={save}
-          initialTab="history"
-          onPlaySavedReplay={handlePlaySavedReplay}
-          onToggleFavoriteHistory={(id) =>
-            setSave((prev) => toggleFavoriteHistoryEntry(prev, id))
-          }
-          onDeleteHistory={(id) => {
-            const res = deleteHistoryEntry(save, id);
-            setSave(res.save);
-            if (res.removedReplayId) {
-              void deleteReplayFromIdb(res.removedReplayId);
-            }
-          }}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'photofinish' ? (
-        <PhotoFinishArchiveScreen save={save} onBack={() => navigate('hub')} />
-      ) : screen === 'free_race' ? (
-        <FreeRaceScreen
-          save={save}
-          defaultHorseId={activeHorse.id}
-          defaultJockeyId={activeJockey.id}
-          onStartFreeRace={handleStartFreeRace}
-          onBack={() => navigate('hub')}
-        />
-      ) : screen === 'settings' ? (
-        <SettingsAndQAScreen
-          settings={settings}
-          onUpdateSettings={handleUpdateSettings}
-          onBack={() => navigate('hub')}
-        />
-      ) : (
-        /* MAIN GAME HUB SCREEN */
-        <div className="anim-screen-enter w-full min-h-[100dvh] flex flex-col px-3 sm:px-6 lg:px-8 py-3 gap-3 max-w-[1440px] mx-auto">
-          {/* Top Bar */}
-          <header className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {onExitGameMode && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    playUiSound('back', settings.masterVolume, false);
-                    onExitGameMode();
-                  }}
-                  className="min-h-[42px] px-3.5 py-2 clay-btn-cream clay-press text-xs font-extrabold text-slate-800 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <ArrowLeft className="w-4 h-4 text-rose-500" />
-                  <span>Bültene Dön</span>
-                </button>
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
+            <button
+              type="button"
+              onClick={toggleSoundMute}
+              className="min-h-[42px] min-w-[42px] px-3 clay-btn-cream clay-press text-xs font-extrabold text-slate-800 flex items-center justify-center gap-1.5"
+              title={settings.masterVolume > 0.02 ? 'Sesi Kapat' : 'Sesi Aç'}
+              aria-label={settings.masterVolume > 0.02 ? 'Sesi Kapat' : 'Sesi Aç'}
+            >
+              {settings.masterVolume > 0.02 ? (
+                <Volume2 className="w-4 h-4 text-emerald-700" />
+              ) : (
+                <VolumeX className="w-4 h-4 text-slate-500" />
               )}
+            </button>
 
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-10 h-10 rounded-2xl clay-btn-amber flex items-center justify-center shrink-0">
-                  <Trophy className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[10px] font-extrabold uppercase tracking-widest text-amber-200 leading-none">
-                    Türkiye Pist Şampiyonası · 3D
-                  </div>
-                  <h1 className="font-display-turf font-black italic text-xl sm:text-2xl text-white drop-shadow leading-tight truncate">
-                    HİPODROM LEJANDLARI
-                  </h1>
-                </div>
-              </div>
-            </div>
-
-            {/* Player Currency & Action Strip */}
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="min-h-[40px] px-3 py-1.5 clay-card-soft rounded-full flex items-center gap-1.5 text-xs font-mono font-black text-slate-900 tabular-nums">
-                <Coins className="w-4 h-4 text-amber-500" />
-                <span>{save.tokens ?? 0}</span>
-              </div>
-              <div className="min-h-[40px] px-3 py-1.5 clay-card-soft rounded-full flex items-center gap-1.5 text-xs font-mono font-black text-sky-700 tabular-nums">
-                <Zap className="w-4 h-4 text-sky-500" />
-                <span>{save.xp} XP</span>
-              </div>
-              <div className="min-h-[40px] px-3 py-1.5 clay-card-soft rounded-full flex items-center gap-1.5 text-xs font-mono font-black text-emerald-700 tabular-nums">
-                <Shield className="w-4 h-4 text-emerald-600" />
-                <span>Rating {save.jockeyRating ?? 500}</span>
-              </div>
-
+            {onOpenBulletin && (
               <button
                 type="button"
-                onClick={() => {
-                  playUiSound('nav', settings.masterVolume, false);
-                  setDailyBonusOpen(true);
-                }}
-                className={`min-h-[40px] px-3 py-1.5 clay-press text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap ${
-                  hasDailyBonusReady
-                    ? 'clay-btn-amber animate-pulse'
-                    : 'clay-btn-cream text-slate-800'
-                }`}
+                onClick={handleGoToBulletinFromGame}
+                title="Seçili Koşunun Bültenine Dön"
+                className="min-h-[42px] px-3 sm:px-3.5 py-2 clay-btn-sky clay-press text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap"
               >
-                <Gift className="w-4 h-4" />
-                <span>{hasDailyBonusReady ? 'Günlük Bonus!' : 'Günlük Ödül'}</span>
+                <CalendarDays className="w-4 h-4 shrink-0" />
+                <span>Bültene Dön</span>
               </button>
+            )}
 
+            {onExitGameMode && (
               <button
                 type="button"
-                onClick={() => navigate('settings')}
-                className="min-h-[40px] min-w-[40px] clay-btn-cream clay-press rounded-full flex items-center justify-center text-slate-800"
-                title="Ayarlar ve QA Testi"
-                aria-label="Ayarlar"
+                onClick={handleGoHomeFromGame}
+                title="Ana Sayfaya Dön"
+                aria-label="Ana Sayfaya Dön"
+                className="min-h-[42px] px-2.5 sm:px-3.5 py-1.5 clay-btn-cream clay-press text-xs font-extrabold text-slate-900 flex items-center gap-1.5 whitespace-nowrap"
               >
-                <Settings className="w-4 h-4 text-slate-700" />
+                <GanyanRadarLogo size={22} className="w-[22px] h-[22px]" />
+                <span className="hidden sm:inline">Ana Sayfa</span>
               </button>
-            </div>
-          </header>
+            )}
+          </div>
+        </header>
 
-          {/* Main Asymmetric Grid: 3D Paddock Showcase + Command Actions */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 flex-1 min-h-0">
-            {/* Left / Center 3D Live Showcase Card */}
-            <div className="lg:col-span-7 clay-card p-3 sm:p-4 flex flex-col gap-3 min-h-[340px] lg:min-h-[520px] relative overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 z-10">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-600">
-                    Aktif Eküri Kombinasyonu
+        {/* Focused Two-Column Layout: Left Live 3D Paddock + Right Bulletin City/Race/Horse Selector */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 flex-1 min-h-0 items-start">
+          {/* Left Column: Selected Bulletin Horse & Jockey Live 3D Preview + Launch */}
+          <div className="lg:col-span-5 flex flex-col gap-3">
+            {selectedBulletinHorse && selectedPreview ? (
+              <div className="clay-card p-3.5 sm:p-4 flex flex-col gap-3">
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <SilkJerseyBadge
+                      horse={selectedBulletinHorse}
+                      jockey={selectedPreview.jockeyProfile}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-display-turf font-black italic text-lg sm:text-xl text-slate-900 truncate">
+                        #{selectedBulletinHorse.startNumber} {selectedBulletinHorse.name}
+                      </div>
+                      <div className="text-xs font-bold text-slate-600 truncate">
+                        {selectedBulletinHorse.jockey}
+                        {selectedBulletinHorse.owner ? ` · ${selectedBulletinHorse.owner}` : ''}
+                      </div>
+                    </div>
                   </div>
-                  <div className="font-display-turf font-black italic text-lg sm:text-xl text-slate-900 truncate">
-                    {activeHorse.name} · {activeJockey.name}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold">
-                    GP: {save.skillPoints}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">
-                    {wonTrophiesCount}/{CAREER_STAGES.length} Kupa
-                  </span>
-                </div>
-              </div>
 
-              <div className="relative flex-1 min-h-[230px] rounded-2xl overflow-hidden border border-sky-200/70">
-                <Showcase3DCanvas
-                  mode="hub"
-                  horse={activeHorse}
-                  jockey={activeJockey}
-                  equippedGear={save.equippedGear}
-                  autoRotate
-                  onHorseTap={() => navigate('studio_horse')}
-                />
-
-                {/* Quick Team Switch Pills Overlaid */}
-                <div className="absolute bottom-2.5 inset-x-2.5 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-                  <div className="flex items-center gap-1.5 pointer-events-auto">
-                    <button
-                      type="button"
-                      onClick={() => navigate('studio_horse')}
-                      className="min-h-[38px] px-3 py-1.5 clay-btn-cream clay-press text-xs font-extrabold text-slate-800 flex items-center gap-1.5"
+                  {bulletinScenarioSummary && (
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black shrink-0 ${
+                        bulletinScenarioSummary.playerRole === 'BANKO'
+                          ? 'bg-emerald-600 text-white'
+                          : bulletinScenarioSummary.playerRole === 'FAVORİ'
+                            ? 'bg-sky-600 text-white'
+                            : bulletinScenarioSummary.playerRole === 'PLASE'
+                              ? 'bg-indigo-100 text-indigo-800'
+                              : bulletinScenarioSummary.playerRole === 'SÜRPRİZ'
+                                ? 'bg-amber-300 text-slate-950'
+                                : 'bg-rose-100 text-rose-800'
+                      }`}
                     >
-                      <Flame className="w-3.5 h-3.5 text-amber-500" />
-                      <span>Safkan Değiştir</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigate('studio_jockey')}
-                      className="min-h-[38px] px-3 py-1.5 clay-btn-cream clay-press text-xs font-extrabold text-slate-800 flex items-center gap-1.5"
-                    >
-                      <User className="w-3.5 h-3.5 text-sky-600" />
-                      <span>Jokey Seç</span>
-                    </button>
-                  </div>
+                      {bulletinScenarioSummary.playerRole}
+                    </span>
+                  )}
+                </div>
 
+                {/* Live 3D Model synced to Selected Bulletin Horse, Coat, Gear & Jockey Silks */}
+                <div className="relative h-[210px] sm:h-[285px] rounded-2xl overflow-hidden border border-sky-200/80 bg-slate-900">
+                  <Showcase3DCanvas
+                    mode="hub"
+                    horse={selectedPreview.horseProfile}
+                    jockey={selectedPreview.jockeyProfile}
+                    equippedGear={selectedPreview.gear}
+                    saddleNumber={selectedPreview.saddleNumber}
+                    customCoatHex={customCoatHex}
+                    customSilkHex={customSilkHex}
+                    previewMotion={paddockMotion}
+                    whipTriggerSeq={whipSeq}
+                    onHorseTap={() => playUiSound('confirm', settings.masterVolume, false)}
+                    autoRotate
+                  />
+                </div>
+
+                {/* Interactive Derbi Arena Gait & Animation Controls */}
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                  {(
+                    [
+                      { id: 'idle', label: 'Dur' },
+                      { id: 'walk', label: 'Yürüyüş' },
+                      { id: 'trot', label: 'Tırıs' },
+                      { id: 'canter', label: 'Kenter' },
+                      { id: 'gallop', label: 'Dörtnal' },
+                      { id: 'push', label: 'Sür' },
+                      { id: 'rein', label: 'Dizgin' },
+                    ] as Array<{ id: ShowcaseMotionMode; label: string }>
+                  ).map((item) => {
+                    const active = paddockMotion === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          playUiSound('nav', settings.masterVolume, false);
+                          setPaddockMotion(item.id);
+                        }}
+                        className={`min-h-[36px] px-2.5 py-1 rounded-xl text-[11px] font-extrabold whitespace-nowrap border transition-colors shrink-0 ${
+                          active
+                            ? 'bg-sky-700 text-white border-sky-800'
+                            : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-sky-50'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
                   <button
                     type="button"
-                    onClick={() => navigate('studio_stable')}
-                    className="pointer-events-auto min-h-[38px] px-3 py-1.5 clay-btn-amber clay-press text-xs font-extrabold flex items-center gap-1.5"
+                    onClick={() => {
+                      playUiSound('confirm', settings.masterVolume, false);
+                      setPaddockMotion('gallop');
+                      setWhipSeq((s) => s + 1);
+                    }}
+                    className="min-h-[36px] px-3 py-1 rounded-xl text-[11px] font-black whitespace-nowrap border bg-amber-400 text-slate-950 border-amber-500 hover:brightness-105 shrink-0 ml-auto"
+                    title="Kırbaç Animasyonunu Dene"
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Ahır & Geliştir ({save.skillPoints} GP)</span>
+                    Kırbaç
                   </button>
                 </div>
-              </div>
 
-              {/* Bulletin Race & Horse Selector + Direct 3D Launch */}
-              {bulletinHippo && (
-                <div className="clay-inset p-3 sm:p-3.5 flex flex-col gap-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700">
-                        Bülten Koşu & At Seçimi · Gerçek Program
-                      </div>
-                      <div className="text-xs font-extrabold text-slate-800 truncate">
-                        {bulletinHippo.city}
-                        {bulletinRace
-                          ? ` · ${bulletinRace.number}. Koşu (${bulletinRace.time}) · ${bulletinRace.distanceMeters}m ${bulletinRace.surfaceLabel}`
-                          : ''}
-                      </div>
+                {/* Faithful Bulletin Horse Metadata Line + TJK Pedigree & Stats */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-700 tabular-nums">
+                    {currentCoatInfo && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-slate-400/70 inline-block"
+                          style={{ backgroundColor: customCoatHex ?? currentCoatInfo.bg }}
+                        />
+                        <span>{currentCoatInfo.label}</span>
+                      </span>
+                    )}
+                    <span className="text-slate-300">·</span>
+                    <span>{selectedBulletinHorse.age || selectedBulletinHorse.breed || 'Safkan'}</span>
+                    <span className="text-slate-300">·</span>
+                    <span>{selectedBulletinHorse.weight.toFixed(1)} kg</span>
+                    <span className="text-slate-300">·</span>
+                    <span>Kulvar {selectedBulletinHorse.startGate || selectedBulletinHorse.startNumber}</span>
+                    {selectedBulletinHorse.equipment && (
+                      <>
+                        <span className="text-slate-300">·</span>
+                        <span className="font-bold text-slate-900">{selectedBulletinHorse.equipment}</span>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Full TJK Official Bulletin Card Metadata */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10.5px] font-bold tabular-nums">
+                    <div className="rounded-xl bg-slate-100/90 border border-slate-200/80 px-2 py-1 flex flex-col">
+                      <span className="text-[9px] font-semibold text-slate-500 uppercase">Ganyan / AGF</span>
+                      <span className="text-slate-900 truncate">
+                        {selectedBulletinHorse.ganyan > 0 ? `${selectedBulletinHorse.ganyan.toFixed(2)} ₺` : '-'} · %{selectedBulletinHorse.agfPercentage.toFixed(1)}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={handleStartBulletinRace}
-                        disabled={!selectedBulletinHorse}
-                        className="min-h-[36px] px-3 py-1.5 clay-btn-emerald clay-press text-xs font-extrabold flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Seçili Atla 3D Koş</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleOpenCurrentBulletinRaceInTjkLive}
-                        className="min-h-[36px] px-2.5 py-1.5 clay-btn-sky clay-press text-[11px] font-extrabold flex items-center gap-1"
-                        title="Lisanslı TJK Live kariyer modunda aç"
-                      >
-                        <Flag className="w-3.5 h-3.5" />
-                        <span>TJK Live</span>
-                      </button>
+                    <div className="rounded-xl bg-slate-100/90 border border-slate-200/80 px-2 py-1 flex flex-col">
+                      <span className="text-[9px] font-semibold text-slate-500 uppercase">HP / KGS</span>
+                      <span className="text-slate-900 truncate">
+                        {selectedBulletinHorse.handicap > 0 ? `${selectedBulletinHorse.handicap} HP` : '-'} · {selectedBulletinHorse.daysSinceLastRace > 0 ? `${selectedBulletinHorse.daysSinceLastRace} gün` : '-'}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-slate-100/90 border border-slate-200/80 px-2 py-1 flex flex-col">
+                      <span className="text-[9px] font-semibold text-slate-500 uppercase">Son 6 / Derece</span>
+                      <span className="text-slate-900 truncate font-mono">
+                        {selectedBulletinHorse.lastSixClean || '-'} · {selectedBulletinHorse.bestTime || '-'}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-slate-100/90 border border-slate-200/80 px-2 py-1 flex flex-col">
+                      <span className="text-[9px] font-semibold text-slate-500 uppercase">Pist / Antrenör</span>
+                      <span className="text-slate-900 truncate">
+                        {(() => {
+                          const surfQ =
+                            currentSurface === 'turf'
+                              ? 'çim'
+                              : currentSurface === 'synthetic'
+                                ? 'sentetik'
+                                : 'kum';
+                          const matched = selectedBulletinHorse.surfaceStats?.find((s) =>
+                            (s.category || '').toLocaleLowerCase('tr-TR').includes(surfQ)
+                          );
+                          const statTxt = matched ? `%${Math.round(matched.placeRate || 0)}` : '-';
+                          return `${statTxt} · ${selectedBulletinHorse.trainer || '-'}`;
+                        })()}
+                      </span>
+                    </div>
+                  </div>
+                  {(selectedBulletinHorse.father || selectedBulletinHorse.mother) && (
+                    <div className="text-[10.5px] font-semibold text-slate-600 truncate">
+                      Orijin:{' '}
+                      <span className="text-slate-800 font-bold">
+                        {selectedBulletinHorse.father || '-'} - {selectedBulletinHorse.mother || '-'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Horse Coat & Jockey Silk Color Customizer */}
+                <div className="rounded-2xl bg-slate-50 border border-slate-200/90 p-2.5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-slate-700">
+                      Tüy Rengi
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {HORSE_COAT_PRESETS.map((preset) => {
+                        const active = customCoatHex?.toLowerCase() === preset.hex.toLowerCase();
+                        return (
+                          <button
+                            key={preset.hex}
+                            type="button"
+                            onClick={() => handleSetHorseColor(preset.hex)}
+                            title={`${preset.label} (${preset.hex})`}
+                            aria-label={`Tüy rengi ${preset.label}`}
+                            className={`w-7 h-7 sm:w-6 sm:h-6 rounded-full border transition-transform ${
+                              active
+                                ? 'ring-2 ring-sky-600 ring-offset-1 scale-110 border-slate-900'
+                                : 'border-slate-300 hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: preset.hex }}
+                          />
+                        );
+                      })}
+                      <input
+                        type="color"
+                        value={customCoatHex ?? selectedPreview.horseProfile.visuals.coatHex}
+                        onChange={(e) => handleSetHorseColor(e.target.value)}
+                        title="Özel Tüy Rengi"
+                        aria-label="Özel Tüy Rengi"
+                        className="w-7 h-7 sm:w-6 sm:h-6 p-0 rounded-full border border-slate-300 cursor-pointer bg-transparent overflow-hidden"
+                      />
+                      {customCoatHex && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetHorseColor(null)}
+                          className="px-2 py-1 rounded text-[10px] font-bold text-slate-600 hover:bg-slate-200"
+                          title="Bülten don rengine dön"
+                        >
+                          Sıfırla
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {/* City strip with first race time */}
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
+                    <span className="text-[11px] font-extrabold text-slate-700">
+                      Forma Rengi
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {JOCKEY_SILK_PRESETS.map((preset) => {
+                        const active = customSilkHex?.toLowerCase() === preset.hex.toLowerCase();
+                        return (
+                          <button
+                            key={preset.hex}
+                            type="button"
+                            onClick={() => handleSetSilkColor(preset.hex)}
+                            title={`${preset.label} (${preset.hex})`}
+                            aria-label={`Forma rengi ${preset.label}`}
+                            className={`w-7 h-7 sm:w-6 sm:h-6 rounded-full border transition-transform ${
+                              active
+                                ? 'ring-2 ring-sky-600 ring-offset-1 scale-110 border-slate-900'
+                                : 'border-slate-300 hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: preset.hex }}
+                          />
+                        );
+                      })}
+                      <input
+                        type="color"
+                        value={customSilkHex ?? selectedPreview.jockeyProfile.silkPrimary}
+                        onChange={(e) => handleSetSilkColor(e.target.value)}
+                        title="Özel Forma Rengi"
+                        aria-label="Özel Forma Rengi"
+                        className="w-7 h-7 sm:w-6 sm:h-6 p-0 rounded-full border border-slate-300 cursor-pointer bg-transparent overflow-hidden"
+                      />
+                      {customSilkHex && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetSilkColor(null)}
+                          className="px-2 py-1 rounded text-[10px] font-bold text-slate-600 hover:bg-slate-200"
+                          title="Bülten forma rengine dön"
+                        >
+                          Sıfırla
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Race Scenario Tactical Briefing */}
+                {bulletinScenarioSummary && (
+                  <div className="rounded-2xl bg-slate-900 text-white p-3 flex flex-col gap-1.5 border border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
+                      <span className="inline-flex items-center gap-1.5 text-amber-300">
+                        <Gauge className="w-3.5 h-3.5" />
+                        <span>{bulletinScenarioSummary.expectedTempo} Tempo · {bulletinScenarioSummary.headline}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-slate-300">
+                        <Swords className="w-3.5 h-3.5 text-rose-400" />
+                        <span>
+                          Rakip:{' '}
+                          <strong className="text-white">
+                            #{bulletinScenarioSummary.keyRivalNumber} {bulletinScenarioSummary.keyRivalName}
+                          </strong>
+                        </span>
+                      </span>
+                    </div>
+                    <div className="text-xs font-medium text-sky-100 leading-snug">
+                      {bulletinScenarioSummary.playerAdvice}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleStartBulletinRace}
+                  disabled={!bulletinRace || activeBulletinHorses.length === 0}
+                  className="min-h-[48px] w-full px-5 py-3 clay-btn-emerald clay-press text-sm sm:text-base font-black flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <Play className="w-5 h-5 fill-current" />
+                  <span>Bu Atı 3D Koştur</span>
+                </button>
+              </div>
+            ) : (
+              <div className="clay-card p-6 text-center text-sm font-bold text-slate-600">
+                Bültenden bir koşu ve safkan seçin.
+              </div>
+            )}
+          </div>
+
+          {/* Right Column: Today's Bulletin Cities, Races & Runners */}
+          <div className="lg:col-span-7 flex flex-col min-h-0">
+            {bulletinHippo ? (
+              <div className="clay-card p-3.5 sm:p-4 flex flex-col gap-3">
+                {/* City Selector */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {hippodromes.map((h, idx) => {
+                    const active = idx === effectiveHippoIdx;
+                    const firstTime = h.races?.[0]?.time;
+                    const isNight = Boolean(h.weather?.isNight);
+                    const isRain = /yağmur|yagmur|sağanak|saganak/i.test(h.weather?.text || '');
+                    return (
+                      <button
+                        key={h.key || h.city}
+                        type="button"
+                        onClick={() => handleSelectBulletinHippo(idx)}
+                        className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition-colors flex items-center gap-1.5 border ${
+                          active
+                            ? 'bg-sky-700 text-white border-sky-800'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-50'
+                        }`}
+                      >
+                        {isNight && (
+                          <Moon className={`w-3.5 h-3.5 ${active ? 'text-amber-200' : 'text-indigo-500'}`} />
+                        )}
+                        {!isNight && isRain && (
+                          <CloudRain className={`w-3.5 h-3.5 ${active ? 'text-sky-200' : 'text-sky-600'}`} />
+                        )}
+                        <span>{h.city}</span>
+                        {firstTime && (
+                          <span
+                            className={`text-[11px] font-mono tabular-nums ${
+                              active ? 'text-amber-200' : 'text-amber-700'
+                            }`}
+                          >
+                            {firstTime}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Race Selector */}
+                {bulletinHippo.races.length > 0 && (
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                    {hippodromes.map((h, idx) => {
-                      const active = idx === effectiveHippoIdx;
-                      const firstTime = h.races?.[0]?.time;
+                    {bulletinHippo.races.map((r, rIdx) => {
+                      const active = rIdx === effectiveRaceIdx;
+                      const rSurf = mapBulletinSurface(r);
                       return (
                         <button
-                          key={h.key || h.city}
+                          key={r.code || `${r.number}_${rIdx}`}
                           type="button"
-                          onClick={() => handleSelectBulletinHippo(idx)}
-                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap transition-all flex items-center gap-1.5 border ${
+                          onClick={() => handleSelectBulletinRace(rIdx)}
+                          className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap border transition-colors flex items-center gap-1.5 tabular-nums ${
                             active
-                              ? 'bg-sky-600 text-white border-sky-700 shadow-sm'
-                              : 'bg-white/85 text-slate-700 border-slate-200 hover:bg-sky-50'
+                              ? 'bg-amber-400 text-slate-950 border-amber-500'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
                           }`}
                         >
-                          <span>{h.city}</span>
-                          {firstTime && (
-                            <span
-                              className={`text-[10px] font-mono tabular-nums ${
-                                active ? 'text-sky-100' : 'text-amber-600'
-                              }`}
-                            >
-                              {firstTime}
-                            </span>
-                          )}
+                          <span>{r.number}.K</span>
+                          <span className="font-mono opacity-80">{r.time}</span>
+                          <span className="font-mono">{r.distanceMeters}m</span>
+                          <span className="text-[10.5px] font-black opacity-85">
+                            {rSurf === 'turf' ? 'Çim' : rSurf === 'synthetic' ? 'Sen' : 'Kum'}
+                          </span>
                         </button>
                       );
                     })}
                   </div>
+                )}
 
-                  {/* Race strip */}
-                  {bulletinHippo.races.length > 0 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                      {bulletinHippo.races.map((r, rIdx) => {
-                        const active = rIdx === effectiveRaceIdx;
-                        return (
-                          <button
-                            key={r.code || `${r.number}_${rIdx}`}
-                            type="button"
-                            onClick={() => handleSelectBulletinRace(rIdx)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border transition-all ${
-                              active
-                                ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-sm'
-                                : 'bg-white/80 text-slate-700 border-slate-200 hover:bg-amber-50'
-                            }`}
-                          >
-                            {r.number}.K · {r.time} · {r.distanceMeters}m
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                {/* Active Race Track Info Line */}
+                {bulletinRace && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600 px-0.5 tabular-nums">
+                    <span>
+                      {bulletinRace.groupInfo || bulletinRace.type || `${bulletinRace.number}. Koşu`} ·{' '}
+                      {activeBulletinHorses.length} Safkan
+                    </span>
+                    <span>
+                      Pist: {getSurfaceLabel(currentSurface, bulletinRace.surfaceLabel)} ({getTrackConditionLabel(currentCond)})
+                    </span>
+                  </div>
+                )}
 
-                  {/* Active Horses Picker (No License Lock) */}
-                  {activeBulletinHorses.length > 0 ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[188px] overflow-y-auto pr-0.5">
-                      {activeBulletinHorses.map((horse) => {
-                        const isSelected = selectedBulletinHorse?.id === horse.id;
-                        return (
-                          <button
-                            key={horse.id}
-                            type="button"
-                            onClick={() => {
-                              playUiSound('nav', settings.masterVolume, false);
-                              setSelectedBulletinHorseId(horse.id);
-                            }}
-                            className={`px-2.5 py-1.5 rounded-xl border text-left transition-all flex items-center justify-between gap-2 ${
-                              isSelected
-                                ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-400 shadow-sm'
-                                : 'bg-white/85 border-slate-200/90 hover:border-sky-300'
-                            }`}
-                          >
+                {/* Runner Selection Grid */}
+                {activeBulletinHorses.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[500px] overflow-y-auto pr-1">
+                    {activeBulletinHorses.map((horse, idx) => {
+                      const isSelected = selectedBulletinHorse?.id === horse.id;
+                      const meta = bulletinModelMeta.get(horse.id);
+                      const role = meta?.role ?? getBulletinHorseRole(horse, idx);
+                      const score = Math.round(
+                        horse.predictionScore || horse.scoreBreakdown?.safGucScore || 50
+                      );
+                      const ratingPct = Math.max(12, Math.min(100, score));
+                      const rs = horse.scoreBreakdown?.runningStyle;
+                      const styleTag =
+                        rs === 'Kaçak' ? 'Kaçak' : rs === 'Sprinter' ? 'Sprinter' : 'Takipçi';
+                      const visual = runnerVisualMap.get(horse.id);
+                      const coatInfo = getCoatSwatchStyle(horse.coatColor);
+
+                      return (
+                        <button
+                          key={horse.id}
+                          type="button"
+                          onClick={() => {
+                            playUiSound('nav', settings.masterVolume, false);
+                            setSelectedBulletinHorseId(horse.id);
+                          }}
+                          className={`min-h-[82px] p-2.5 rounded-2xl border text-left transition-colors flex flex-col justify-between gap-1.5 ${
+                            isSelected
+                              ? 'bg-emerald-50 border-emerald-600 ring-2 ring-emerald-400/70'
+                              : 'bg-white border-slate-200 hover:border-sky-400 hover:bg-sky-50/40'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span
-                                className={`w-6 h-6 rounded-lg text-[11px] font-black flex items-center justify-center shrink-0 ${
+                                className={`w-7 h-7 rounded-lg text-xs font-black flex items-center justify-center shrink-0 tabular-nums ${
                                   isSelected
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-slate-800 text-amber-300'
+                                    ? 'bg-emerald-700 text-white'
+                                    : 'bg-slate-900 text-amber-300'
                                 }`}
                               >
                                 {horse.startNumber}
                               </span>
+
+                              {visual && (
+                                <SilkJerseyBadge
+                                  horse={horse}
+                                  jockey={visual.jockeyProfile}
+                                  size="sm"
+                                />
+                              )}
+
                               <div className="min-w-0">
-                                <div className="text-[11px] font-extrabold text-slate-900 truncate">
+                                <div className="text-xs font-black text-slate-900 truncate">
                                   {horse.name}
                                 </div>
-                                <div className="text-[10px] font-semibold text-slate-500 truncate">
-                                  {horse.jockey} · {horse.weight.toFixed(1)}kg · Son6:{' '}
-                                  {horse.lastSixClean || '-'}
+                                <div className="text-[10.5px] font-semibold text-slate-600 truncate tabular-nums">
+                                  {horse.jockey} · {horse.weight.toFixed(1)}kg · K.{horse.startGate || horse.startNumber}
                                 </div>
                               </div>
                             </div>
-                            <div className="text-right shrink-0">
-                              <div className="text-[11px] font-black text-emerald-700 tabular-nums">
-                                {Math.round(horse.predictionScore)}p
-                              </div>
-                              <div className="text-[9px] font-bold text-slate-500 tabular-nums">
-                                %{horse.agfPercentage.toFixed(1)}
-                              </div>
+
+                            <div className="flex flex-col items-end gap-0.5 shrink-0">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-black tracking-wide ${
+                                  role === 'BANKO'
+                                    ? 'bg-emerald-600 text-white'
+                                    : role === 'FAVORİ'
+                                      ? 'bg-sky-600 text-white'
+                                      : role === 'PLASE'
+                                        ? 'bg-indigo-100 text-indigo-800'
+                                        : role === 'SÜRPRİZ'
+                                          ? 'bg-amber-200 text-amber-950'
+                                          : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {role}
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-500">
+                                {styleTag} · {coatInfo.label}
+                              </span>
                             </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="text-[11px] font-semibold text-slate-500 py-1">
-                      Bu koşuda aktif safkan verisi bulunmuyor.
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+                          </div>
 
-            {/* Right Column: Primary Play Modes & Subsystems */}
-            <div className="lg:col-span-5 flex flex-col gap-3">
-              {/* Primary CTAs */}
-              <div className="clay-card p-3.5 sm:p-4 flex flex-col gap-2.5">
-                <div className="text-[10px] font-extrabold uppercase tracking-widest text-amber-600">
-                  Yarış Modları
-                </div>
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                              <div className="flex-1 h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    score >= 82
+                                      ? 'bg-emerald-500'
+                                      : score >= 65
+                                        ? 'bg-sky-500'
+                                        : score >= 50
+                                          ? 'bg-amber-500'
+                                          : 'bg-rose-400'
+                                  }`}
+                                  style={{ width: `${ratingPct}%` }}
+                                />
+                              </div>
+                              <span className="text-[11px] font-mono font-black text-slate-800 tabular-nums shrink-0">
+                                {score}p
+                              </span>
+                            </div>
 
-                {/* Continue Career CTA */}
-                <button
-                  type="button"
-                  onClick={() => handleStartCareerStage(nextCareerStage)}
-                  className="clay-btn-amber clay-press p-3.5 flex items-center justify-between gap-3 text-left"
-                >
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-80">
-                      Kariyer Etap {nextCareerStage.level}/{CAREER_STAGES.length}
-                    </div>
-                    <div className="font-display-turf font-black italic text-lg leading-tight truncate">
-                      {nextCareerStage.raceName}
-                    </div>
-                    <div className="text-[11px] font-bold opacity-85 truncate">
-                      {nextCareerStage.distanceMeters}m · +{nextCareerStage.purseTokens} Jeton Ödül
-                    </div>
+                            <div className="flex items-center gap-1.5 text-[10.5px] font-mono font-bold text-slate-600 shrink-0 tabular-nums">
+                              {horse.ganyan > 0 && (
+                                <>
+                                  <span className="text-emerald-700 font-black">{horse.ganyan.toFixed(2)}</span>
+                                  <span className="text-slate-300">|</span>
+                                </>
+                              )}
+                              {horse.equipment && (
+                                <>
+                                  <span className="text-slate-800 font-extrabold">{horse.equipment}</span>
+                                  <span className="text-slate-300">|</span>
+                                </>
+                              )}
+                              <span>%{horse.agfPercentage.toFixed(1)}</span>
+                              <span className="text-slate-300">|</span>
+                              <span className="truncate max-w-[54px]">
+                                {horse.lastSixClean || '-'}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="w-11 h-11 rounded-2xl bg-white/35 flex items-center justify-center shrink-0">
-                    <Play className="w-5 h-5 fill-current" />
+                ) : (
+                  <div className="text-xs font-semibold text-slate-500 py-6 text-center">
+                    Bu koşuda aktif safkan verisi bulunmuyor.
                   </div>
-                </button>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => navigate('career_map')}
-                    className="clay-btn-emerald clay-press p-3 flex flex-col items-start gap-1 text-left"
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <MapIcon className="w-5 h-5" />
-                      <ChevronRight className="w-4 h-4 opacity-70" />
-                    </div>
-                    <div className="font-extrabold text-xs">Türkiye Haritası</div>
-                    <div className="text-[10px] font-bold opacity-80">10 Hipodrom · Bölgesel</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTjkInitialContext(null);
-                      navigate('tjk_live');
-                    }}
-                    className="clay-btn-sky clay-press p-3 flex flex-col items-start gap-1 text-left"
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <Flag className="w-5 h-5" />
-                      <ChevronRight className="w-4 h-4 opacity-70" />
-                    </div>
-                    <div className="font-extrabold text-xs">Canlı TJK Modu</div>
-                    <div className="text-[10px] font-bold opacity-80">Gerçek Programla Yarış</div>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => navigate('free_race')}
-                    className="clay-btn-coral clay-press p-3 flex flex-col items-start gap-1 text-left"
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <Gamepad2 className="w-5 h-5" />
-                      <ChevronRight className="w-4 h-4 opacity-70" />
-                    </div>
-                    <div className="font-extrabold text-xs">Serbest Koşu</div>
-                    <div className="text-[10px] font-bold opacity-85">Özel Pist & Hava</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => navigate('training')}
-                    className="clay-btn-cream clay-press p-3 flex flex-col items-start gap-1 text-left text-slate-900"
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <Compass className="w-5 h-5 text-amber-500" />
-                      <ChevronRight className="w-4 h-4 text-slate-400" />
-                    </div>
-                    <div className="font-extrabold text-xs">İdman & Eğitim</div>
-                    <div className="text-[10px] font-bold text-slate-500">6 Mini Egzersiz + Tutorial</div>
-                  </button>
-                </div>
+                )}
               </div>
-
-              {/* Secondary Screens Grid */}
-              <div className="clay-card p-3.5 sm:p-4 flex flex-col gap-2">
-                <div className="text-[10px] font-extrabold uppercase tracking-widest text-amber-600">
-                  Kulüp & Arşiv
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => navigate('shop')}
-                    className="clay-btn-cream clay-press p-2.5 flex items-center gap-2 text-left text-slate-800"
-                  >
-                    <ShoppingBag className="w-4 h-4 text-amber-500 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold truncate">Mağaza</div>
-                      <div className="text-[10px] text-slate-500 truncate">Koşum & Eyer</div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => navigate('calendar')}
-                    className="clay-btn-cream clay-press p-2.5 flex items-center gap-2 text-left text-slate-800"
-                  >
-                    <Calendar className="w-4 h-4 text-sky-500 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold truncate">Takvim</div>
-                      <div className="text-[10px] text-slate-500 truncate">12 Büyük Etap</div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => navigate('gallery')}
-                    className="clay-btn-cream clay-press p-2.5 flex items-center gap-2 text-left text-slate-800"
-                  >
-                    <Award className="w-4 h-4 text-amber-600 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold truncate">Kupa Galerisi</div>
-                      <div className="text-[10px] text-slate-500 truncate">
-                        {save.trophyGallery.length} Foto
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => navigate('scenarios')}
-                    className="clay-btn-cream clay-press p-2.5 flex items-center gap-2 text-left text-slate-800"
-                  >
-                    <Sparkles className="w-4 h-4 text-rose-500 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold truncate">Senaryolar</div>
-                      <div className="text-[10px] text-slate-500 truncate">
-                        {save.completedScenarios.length}/6 Tamam
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => navigate('history')}
-                    className="clay-btn-cream clay-press p-2.5 flex items-center gap-2 text-left text-slate-800"
-                  >
-                    <History className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold truncate">Geçmiş & Rekor</div>
-                      <div className="text-[10px] text-slate-500 truncate">
-                        {save.raceHistory.length} Koşu
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => navigate('photofinish')}
-                    className="clay-btn-cream clay-press p-2.5 flex items-center gap-2 text-left text-slate-800"
-                  >
-                    <Camera className="w-4 h-4 text-indigo-600 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold truncate">Fotofiniş</div>
-                      <div className="text-[10px] text-slate-500 truncate">
-                        {save.photoFinishArchive.length} Kare
-                      </div>
-                    </div>
-                  </button>
-                </div>
+            ) : (
+              <div className="clay-card p-6 text-center text-sm font-bold text-slate-600">
+                Bülten verisi yükleniyor...
               </div>
-            </div>
+            )}
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 };

@@ -9,6 +9,7 @@ import {
   WeatherType,
 } from '../types/game';
 import { analyzeRacePerformance } from './AnalysisEngine';
+import { getInMemoryGeminiApiKey } from '../services/sessionSecrets';
 
 let sharedAudioContext: AudioContext | null = null;
 let sharedSilentUnlocked = false;
@@ -83,54 +84,59 @@ export class CrowdAtmosphere {
     this.clapBuffer = clapBuffer;
     this.resetMilestones();
 
-    // Layer 1: Distant Grandstand Low Rumble Bed
+    // Layer 1: Warm Grandstand Low Bed with Gentle Crowd Surge Swell
     const crowdLowSrc = ctx.createBufferSource();
     crowdLowSrc.buffer = noiseBuffer;
     crowdLowSrc.loop = true;
     const crowdLowFilter = ctx.createBiquadFilter();
-    crowdLowFilter.type = 'bandpass';
-    crowdLowFilter.frequency.value = 300;
-    crowdLowFilter.Q.value = 0.65;
+    crowdLowFilter.type = 'lowpass';
+    crowdLowFilter.frequency.value = 380;
+    crowdLowFilter.Q.value = 0.72;
     this.crowdLowFilter = crowdLowFilter;
 
     this.crowdLowGain = ctx.createGain();
-    this.crowdLowGain.gain.value = 0.056;
+    this.crowdLowGain.gain.value = 0.062;
     crowdLowSrc.connect(crowdLowFilter);
     crowdLowFilter.connect(this.crowdLowGain);
     this.crowdLowGain.connect(sfxGain);
     crowdLowSrc.start(ctx.currentTime + 0.02);
 
-    // Layer 2: Mid Multi-Formant Vocal Cheer Bank with Organic LFO Swell
+    // Layer 2: Multi-Formant Vocal Cheer Bank with Dual Organic Stadium Swell LFOs
     const crowdCheerSrc = ctx.createBufferSource();
     crowdCheerSrc.buffer = noiseBuffer;
     crowdCheerSrc.loop = true;
-    crowdCheerSrc.playbackRate.value = 1.03;
+    crowdCheerSrc.playbackRate.value = 0.98;
 
     const cheerFormantA = ctx.createBiquadFilter();
     cheerFormantA.type = 'bandpass';
-    cheerFormantA.frequency.value = 910;
-    cheerFormantA.Q.value = 1.3;
+    cheerFormantA.frequency.value = 760;
+    cheerFormantA.Q.value = 1.05;
     this.crowdCheerFormantA = cheerFormantA;
 
     const cheerFormantB = ctx.createBiquadFilter();
     cheerFormantB.type = 'bandpass';
-    cheerFormantB.frequency.value = 1820;
-    cheerFormantB.Q.value = 1.75;
+    cheerFormantB.frequency.value = 1480;
+    cheerFormantB.Q.value = 1.35;
+
+    const cheerShelf = ctx.createBiquadFilter();
+    cheerShelf.type = 'lowpass';
+    cheerShelf.frequency.value = 3400;
 
     const cheerLfo = ctx.createOscillator();
-    cheerLfo.frequency.value = 0.42;
+    cheerLfo.frequency.value = 0.24;
     const cheerLfoDepth = ctx.createGain();
-    cheerLfoDepth.gain.value = 160;
+    cheerLfoDepth.gain.value = 135;
     cheerLfo.connect(cheerLfoDepth);
     cheerLfoDepth.connect(cheerFormantA.frequency);
     cheerLfo.start(ctx.currentTime + 0.02);
 
     this.crowdCheerGain = ctx.createGain();
-    this.crowdCheerGain.gain.value = 0.032;
+    this.crowdCheerGain.gain.value = 0.036;
     crowdCheerSrc.connect(cheerFormantA);
     crowdCheerSrc.connect(cheerFormantB);
-    cheerFormantA.connect(this.crowdCheerGain);
-    cheerFormantB.connect(this.crowdCheerGain);
+    cheerFormantA.connect(cheerShelf);
+    cheerFormantB.connect(cheerShelf);
+    cheerShelf.connect(this.crowdCheerGain);
     this.crowdCheerGain.connect(sfxGain);
     crowdCheerSrc.start(ctx.currentTime + 0.02);
   }
@@ -191,36 +197,50 @@ export class CrowdAtmosphere {
   private playApplauseClap(intensity: number, pan: number, crowdVolume: number, duckLevel: number) {
     if (!this.ctx || !this.sfxGain || !this.clapBuffer) return;
     if (this.ctx.state !== 'running') return;
-    const t = this.ctx.currentTime + 0.014;
+    const baseTime = this.ctx.currentTime + 0.015;
+    // Diffused 2-3 person cluster prevents single dry synthetic clicks and sounds like stadium clapping
+    const clusterCount = intensity > 0.65 ? 3 : 2;
+    for (let c = 0; c < clusterCount; c++) {
+      const t = baseTime + c * (0.028 + Math.random() * 0.024);
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.clapBuffer;
+      src.playbackRate.value = 0.84 + Math.random() * 0.36;
 
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.clapBuffer;
-    src.playbackRate.value = 0.88 + Math.random() * 0.34;
+      const warmFilter = this.ctx.createBiquadFilter();
+      warmFilter.type = 'bandpass';
+      warmFilter.frequency.value = 1050 + Math.random() * 750;
+      warmFilter.Q.value = 0.85;
 
-    const g = this.ctx.createGain();
-    const peak = Math.min(0.145, 0.058 + intensity * 0.085) * crowdVolume * duckLevel;
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), t + 0.005);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.078);
+      const g = this.ctx.createGain();
+      const peak =
+        Math.min(0.088, 0.034 + intensity * 0.052) *
+        (c === 0 ? 1.0 : 0.72) *
+        crowdVolume *
+        duckLevel;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.086);
 
-    let panner: StereoPannerNode | null = null;
-    if (typeof this.ctx.createStereoPanner === 'function') {
-      panner = this.ctx.createStereoPanner();
-      panner.pan.value = Math.max(-0.9, Math.min(0.9, pan));
-      src.connect(g);
-      g.connect(panner);
-      panner.connect(this.sfxGain);
-    } else {
-      src.connect(g);
-      g.connect(this.sfxGain);
+      let panner: StereoPannerNode | null = null;
+      src.connect(warmFilter);
+      warmFilter.connect(g);
+      if (typeof this.ctx.createStereoPanner === 'function') {
+        panner = this.ctx.createStereoPanner();
+        panner.pan.value = Math.max(-0.9, Math.min(0.9, pan + (Math.random() - 0.5) * 0.45));
+        g.connect(panner);
+        panner.connect(this.sfxGain);
+      } else {
+        g.connect(this.sfxGain);
+      }
+
+      src.onended = () => {
+        src.disconnect();
+        warmFilter.disconnect();
+        g.disconnect();
+        panner?.disconnect();
+      };
+      src.start(t);
     }
-
-    src.onended = () => {
-      src.disconnect();
-      g.disconnect();
-      panner?.disconnect();
-    };
-    src.start(t);
   }
 
   public triggerRoarWave(intensity: number, durationSec: number, crowdVolume: number, duckLevel: number) {
@@ -1784,10 +1804,19 @@ interface QueuedCommentaryClip {
   neckAndNeck: boolean;
 }
 
+export interface AiCommentaryPack {
+  start?: string;
+  backstretch?: string;
+  finalTurn?: string;
+  stretchDuel?: string;
+  final200m?: string;
+  darkHorseCall?: string;
+  victoryCalls?: string[];
+}
+
 /**
- * CommentaryEngine: Offline-ready Turkish race announcer with non-interrupting
- * sequential voice queue, watchdog anti-hang, emotional cadence modulation,
- * and native Turkish Web Speech playback (no API key or server required).
+ * CommentaryEngine: AI-assisted + Turkish live race announcer with Gemini TTS
+ * audio queue, ducking, and natural horse + jockey callouts.
  */
 export class CommentaryEngine {
   private lastCallTime = -10;
@@ -1807,6 +1836,12 @@ export class CommentaryEngine {
   private lastDuelShiftCallTime = -10;
   private postRaceCalled = false;
   private recentTexts: string[] = [];
+  private aiPack: AiCommentaryPack | null = null;
+  private activeVoiceSource: AudioBufferSourceNode | null = null;
+  private activeVoiceGain: GainNode | null = null;
+  private lastVoiceReqWallMs = 0;
+  private voiceClipsTriggered = 0;
+  private voiceFetchInFlight = false;
 
   private speakerEmotion: SpeakerEmotion = 'calm';
   private emotionalLevel = 0.25;
@@ -1853,7 +1888,13 @@ export class CommentaryEngine {
     this.liveRankGapScore = 0;
     this.liveSprintLoadScore = 0;
     this.isNeckAndNeck = false;
+    this.voiceClipsTriggered = 0;
+    this.voiceFetchInFlight = false;
     this.stopCurrentVoiceImmediate();
+  }
+
+  public setAiCommentaryPack(pack: AiCommentaryPack | null) {
+    this.aiPack = pack;
   }
 
   public updateEmotionalContext(params: {
@@ -2008,12 +2049,30 @@ export class CommentaryEngine {
   }
 
   private clearWatchdog() {
-    // No-op: synthetic TTS removed
+    // Watchdog cleared automatically on voice buffer completion
   }
 
   private stopCurrentVoiceImmediate() {
     this.clearWatchdog();
     this.queuedClip = null;
+    if (this.activeVoiceSource) {
+      try {
+        this.activeVoiceSource.onended = null;
+        this.activeVoiceSource.stop();
+        this.activeVoiceSource.disconnect();
+      } catch {
+        // ignore stopped source
+      }
+      this.activeVoiceSource = null;
+    }
+    if (this.activeVoiceGain) {
+      try {
+        this.activeVoiceGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.activeVoiceGain = null;
+    }
     if (this.isSpeaking) {
       this.isSpeaking = false;
       this.currentPriority = 0;
@@ -2024,6 +2083,121 @@ export class CommentaryEngine {
   private fadeOutActiveVoice(durationSec = 0.085) {
     void durationSec;
     this.stopCurrentVoiceImmediate();
+  }
+
+  private playVoiceViaAiTts(
+    text: string,
+    emotion: SpeakerEmotion,
+    priority: number
+  ) {
+    if (!this.voiceEnabled || !this.enabled || !this.audioEngine || this.audioEngine.isMuted()) {
+      return;
+    }
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+
+    const nowWall = performance.now();
+    // Rate-limit live voice calls cleanly to key race beats (start, bend/400m, 200m/duel, finish)
+    if (priority < 8) return;
+    if (this.voiceClipsTriggered >= 6 && priority < 10) return;
+    if (this.isSpeaking || this.voiceFetchInFlight) {
+      if (priority < 10) return;
+    }
+    if (nowWall - this.lastVoiceReqWallMs < (priority >= 10 ? 2200 : 5200)) return;
+
+    this.lastVoiceReqWallMs = nowWall;
+    this.voiceClipsTriggered += 1;
+    this.voiceFetchInFlight = true;
+    const capturedSession = this.sessionSeq;
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const userKey = getInMemoryGeminiApiKey();
+    if (userKey) {
+      headers['X-Gemini-Api-Key'] = userKey;
+    }
+
+    fetch('/api/race/ai-tts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text, emotion }),
+    })
+      .then(async (res) => {
+        const data = (await res.json().catch(() => ({}))) as {
+          audioBase64?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.audioBase64) {
+          throw new Error(data.error || `Spiker seslendirme hatası (${res.status})`);
+        }
+        return data.audioBase64;
+      })
+      .then(async (b64) => {
+        if (capturedSession !== this.sessionSeq || !this.voiceEnabled || !this.audioEngine || this.audioEngine.isMuted()) {
+          return;
+        }
+        const voiceOut = this.audioEngine.getVoiceOutput();
+        if (!voiceOut) return;
+
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        const decoded = await voiceOut.ctx.decodeAudioData(bytes.buffer.slice(0));
+        if (capturedSession !== this.sessionSeq || !this.voiceEnabled || this.audioEngine.isMuted()) {
+          return;
+        }
+
+        if (this.activeVoiceSource) {
+          try {
+            this.activeVoiceSource.onended = null;
+            this.activeVoiceSource.stop();
+            this.activeVoiceSource.disconnect();
+          } catch {
+            // ignore
+          }
+          this.activeVoiceSource = null;
+        }
+
+        const src = voiceOut.ctx.createBufferSource();
+        src.buffer = decoded;
+        const g = voiceOut.ctx.createGain();
+        g.gain.value = 1.05;
+        src.connect(g);
+        g.connect(voiceOut.destination);
+
+        this.activeVoiceSource = src;
+        this.activeVoiceGain = g;
+        this.isSpeaking = true;
+        this.currentPriority = priority;
+        this.onSpeakingChange?.(true);
+        this.onVoiceError?.(null);
+
+        src.onended = () => {
+          src.disconnect();
+          g.disconnect();
+          if (this.activeVoiceSource === src) {
+            this.activeVoiceSource = null;
+            this.activeVoiceGain = null;
+            this.isSpeaking = false;
+            this.currentPriority = 0;
+            this.lastSpeechEndWallMs = performance.now();
+            this.onSpeakingChange?.(false);
+          }
+        };
+        src.start(voiceOut.ctx.currentTime + 0.02);
+      })
+      .catch((err: unknown) => {
+        if (capturedSession !== this.sessionSeq) return;
+        const msg = err instanceof Error ? err.message : 'Yapay zeka spiker sesi alınamadı.';
+        this.onVoiceError?.(msg);
+      })
+      .finally(() => {
+        if (capturedSession === this.sessionSeq) {
+          this.voiceFetchInFlight = false;
+        }
+      });
   }
 
   public notifyWeatherShift(
@@ -2090,15 +2264,18 @@ export class CommentaryEngine {
 
     let text: string;
     let intensity = 0.78;
-    if (quality === 'perfect') {
+    if (this.aiPack?.start && quality !== 'perfect') {
+      text = this.aiPack.start;
+      intensity = 0.84;
+    } else if (quality === 'perfect') {
       intensity = 0.88;
-      text = `Start verildi ve şimşek gibi bir çıkış! ${player.profile.name} kapıdan yıldırım hızıyla fırlayıp öne atıldı!`;
+      text = `Start verildi ve şimşek gibi çıkış! ${player.profile.name}, jokeyi ${player.jockey.name} ile kapıdan fırlayıp öne atıldı!`;
     } else if (quality === 'good') {
       intensity = 0.78;
-      text = `Kapılar açıldı, koşu başladı! ${player.profile.name} temiz bir refleksle çıkışını aldı, ${leader.profile.name} ön grupta yerini alıyor!`;
+      text = `Kapılar açıldı, koşu başladı! ${player.profile.name} (${player.jockey.name}) temiz çıkış aldı, ${leader.profile.name} jokeyi ${leader.jockey.name} ile ön grupta!`;
     } else {
       intensity = 0.72;
-      text = `Start verildi! ${leader.profile.name} serice öne çıkarken ${player.profile.name} biraz ağır kaldı ve dengesini topluyor.`;
+      text = `Start verildi! ${leader.profile.name} jokeyi ${leader.jockey.name} ile öne çıkarken ${player.profile.name} (${player.jockey.name}) dengesini topluyor.`;
     }
     this.emit(text, 9, intensity, raceTimeSec);
   }
@@ -2124,7 +2301,7 @@ export class CommentaryEngine {
     if (raceTimeSec - this.lastCallTime < 1.8 && ev.toRank !== 1) return;
 
     this.lastRankCallTime = raceTimeSec;
-    const laneText = ev.lane < 2.1 ? 'içten' : 'dıştan';
+    const laneText = ev.lane < 2.1 ? 'iç kulvardan' : 'dıştan';
     const isFinal = ev.remainingMeters <= 320;
     const isMidLate = ev.remainingMeters <= 600;
     const rivalPart = ev.overtakenName ? ` ${ev.overtakenName}'i geçip` : '';
@@ -2135,16 +2312,16 @@ export class CommentaryEngine {
       const text = ev.isPlayer
         ? isFinal
           ? this.pickUnique([
-              `${ev.horseName} ${laneText} liderliği aldı!`,
-              `Son metrelerde ${ev.horseName} başa geçti!`,
+              `${ev.horseName}, jokeyi ${ev.jockeyName} ile ${laneText} liderliği kaptı!`,
+              `Son metrelerde ${ev.jockeyName} ve ${ev.horseName} başa geçti!`,
             ])
           : this.pickUnique([
-              `${ev.horseName}${rivalPart} öne fırladı, lider!`,
-              `${ev.horseName} ${laneText} birinci sıraya yerleşti!`,
+              `${ev.horseName} (${ev.jockeyName})${rivalPart} öne fırladı, yeni lider!`,
+              `${ev.horseName}, jokeyi ${ev.jockeyName} ile ${laneText} liderliğe yerleşti!`,
             ])
         : this.pickUnique([
-            `${ev.horseName}${rivalPart} liderliği devraldı!`,
-            `Yeni lider ${ev.horseName}!`,
+            `${ev.horseName} jokeyi ${ev.jockeyName} ile${rivalPart} liderliği devraldı!`,
+            `Yeni lider ${ev.jockeyName} idaresindeki ${ev.horseName}!`,
           ]);
       this.emit(text, isFinal ? 9 : 8, intensity, raceTimeSec);
       return;
@@ -2156,10 +2333,10 @@ export class CommentaryEngine {
       const text =
         ev.toRank <= 3
           ? this.pickUnique([
-              `${ev.horseName} ${laneText} ${ev.toRank}. sıraya girdi!`,
-              `${ev.horseName}${rivalPart} podyuma tırmandı!`,
+              `${ev.horseName} (${ev.jockeyName}) ${laneText} ${ev.toRank}. sıraya girdi!`,
+              `${ev.jockeyName} ile ${ev.horseName}${rivalPart} podyuma tırmandı!`,
             ])
-          : `${ev.horseName} ${ev.toRank}. sıraya yükseldi.`;
+          : `${ev.horseName} jokeyi ${ev.jockeyName} ile ${ev.toRank}. sıraya yükseldi.`;
       this.emit(text, ev.toRank <= 3 ? 8 : 7, intensity, raceTimeSec);
       return;
     }
@@ -2169,7 +2346,7 @@ export class CommentaryEngine {
       const intensity = isFinal ? 0.86 : 0.74;
       const passer = ev.overtakenName ? `${ev.overtakenName} öne geçti; ` : '';
       this.emit(
-        `${passer}${ev.horseName} ${ev.toRank}. sıraya düştü.`,
+        `${passer}${ev.horseName} (${ev.jockeyName}) ${ev.toRank}. sıraya düştü.`,
         7,
         intensity,
         raceTimeSec
@@ -2180,7 +2357,7 @@ export class CommentaryEngine {
     if (!ev.isPlayer && ev.toRank <= 3 && ev.toRank < ev.fromRank) {
       const intensity = isFinal ? 0.88 : 0.79;
       this.emit(
-        `${ev.horseName} ${ev.toRank}. sıraya sokuldu!`,
+        `${ev.horseName} jokeyi ${ev.jockeyName} ile ${ev.toRank}. sıraya sokuldu!`,
         7,
         intensity,
         raceTimeSec
@@ -2370,19 +2547,19 @@ export class CommentaryEngine {
 
     const templates = isFinalAttack
       ? [
-          `${player.profile.name} final kamçısıyla fırladı!`,
+          `${player.profile.name}, jokeyi ${player.jockey.name} ile final kamçısıyla fırladı!`,
           `${player.jockey.name} son hamleyi vurdu, ${player.profile.name} uçuyor!`,
         ]
       : player.rank === 1
         ? [
-            `${player.profile.name} önde kamçıya dokundu!`,
+            `${player.profile.name} (${player.jockey.name}) önde kamçıyla hızlanıyor!`,
           ]
         : gapToLeaderMeters > 8
           ? [
-              `${player.profile.name} kamçıyla farkı kapatıyor!`,
+              `${player.jockey.name} kamçıyı çekti, ${player.profile.name} farkı kapatıyor!`,
             ]
           : [
-              `${player.profile.name} kamçıyı bastı, öne yürüyor!`,
+              `${player.profile.name} jokeyi ${player.jockey.name} ile öne yürüyor!`,
             ];
     this.emit(this.pickUnique(templates), 8, intensity, raceTimeSec);
   }
@@ -2406,6 +2583,8 @@ export class CommentaryEngine {
       timestamp: summary.totalTimeSec,
     };
     this.onCommentary?.(ev);
+    void neckAndNeck;
+    void emotion;
   }
 
   public update(params: {
@@ -2468,13 +2647,13 @@ export class CommentaryEngine {
       let text: string;
       if (closeFinish) {
         text = this.pickUnique([
-          `Fotofiniş! ${leader.profile.name} burun farkıyla kazandı!`,
-          `Aynayı önde gören ${leader.profile.name}!`,
+          `Fotofiniş! ${leader.profile.name}, jokeyi ${leader.jockey.name} ile ${second.profile.name}'i burun farkıyla geçip kazandı!`,
+          `Aynayı önde gören ${leader.profile.name}! Jokeyi ${leader.jockey.name} nefes kesen finişte zafere uzandı!`,
         ]);
       } else if (marginSec < 0.34 && gap12Meters < 6.0) {
-        text = `${leader.profile.name}, ${second.profile.name} önünde çizgiyi geçti!`;
+        text = `${leader.profile.name} (${leader.jockey.name}), ${second.profile.name} (${second.jockey.name}) önünde çizgiyi geçti!`;
       } else {
-        text = `${leader.profile.name} ${estLengths} boy farkla kazandı!`;
+        text = `${leader.profile.name}, jokeyi ${leader.jockey.name} ile ${estLengths} boy farkla koşuyu kazandı!`;
       }
       const finishEmotion: SpeakerEmotion = closeFinish ? 'victory_photo' : 'victory_dominant';
       this.emit(text, 10, 1.0, raceTimeSec, closeFinish, finishEmotion);
@@ -2486,10 +2665,11 @@ export class CommentaryEngine {
       this.lastLeaderId = leader.id;
       this.prevPlayerRank = player.rank;
       const templates = [
-        `Start verildi! ${leader.profile.name} öne çıktı.`,
-        `Kapılar açıldı! ${leader.profile.name} başı çekiyor.`,
+        ...(this.aiPack?.start ? [this.aiPack.start] : []),
+        `Start verildi! ${leader.profile.name} jokeyi ${leader.jockey.name} ile öne çıktı.`,
+        `Kapılar açıldı! ${leader.jockey.name} idaresindeki ${leader.profile.name} başı çekiyor.`,
       ];
-      this.emit(this.pickUnique(templates), 9, 0.74, raceTimeSec);
+      this.emit(this.pickUnique(templates), 9, 0.78, raceTimeSec);
       return;
     }
 
@@ -2509,8 +2689,8 @@ export class CommentaryEngine {
         int: 0.99,
         msg: () =>
           gap12Meters < 2.2
-            ? `Son 100 metre! ${leader.profile.name} ve ${second.profile.name} başa baş!`
-            : `Son 100 metre! ${leader.profile.name} önde!`,
+            ? `Son 100 metre! ${leader.profile.name} (${leader.jockey.name}) ile ${second.profile.name} (${second.jockey.name}) başa baş!`
+            : `Son 100 metre! ${leader.profile.name}, jokeyi ${leader.jockey.name} ile potoya doğru önde!`,
       },
       {
         key: '200m',
@@ -2519,9 +2699,11 @@ export class CommentaryEngine {
         priority: 9,
         int: 0.96,
         msg: () =>
-          gap12Meters < 3.6
-            ? `Son 200 metre! ${leader.profile.name} ile ${second.profile.name} kapışıyor!`
-            : `Son 200 metre! Finiş göründü.`,
+          this.aiPack?.final200m && gap12Meters < 4.5
+            ? this.aiPack.final200m
+            : gap12Meters < 3.6
+              ? `Son 200 metre! ${leader.profile.name} (${leader.jockey.name}) ile ${second.profile.name} (${second.jockey.name}) kapışıyor!`
+              : `Son 200 metre! ${leader.profile.name} jokeyi ${leader.jockey.name} ile finişe yürüyor.`,
       },
       {
         key: '300m',
@@ -2529,7 +2711,9 @@ export class CommentaryEngine {
         minTotal: 900,
         priority: 8,
         int: 0.90,
-        msg: () => `Son 300 metre! Kamçılar konuşuyor.`,
+        msg: () =>
+          this.aiPack?.stretchDuel ||
+          `Son 300 metre! ${player.jockey.name} ile ${player.profile.name} düzlük sprintinde, kamçılar konuşuyor!`,
       },
       {
         key: '400m',
@@ -2537,23 +2721,28 @@ export class CommentaryEngine {
         minTotal: 900,
         priority: 8,
         int: 0.88,
-        msg: () => `Son 400 metre! ${leader.profile.name} düzlüğe önde girdi.`,
+        msg: () =>
+          `Son 400 metre! ${leader.profile.name}, jokeyi ${leader.jockey.name} ile son düzlüğe önde girdi!`,
       },
       {
         key: '600m',
         threshold: 615,
         minTotal: 1000,
-        priority: 7,
-        int: 0.78,
-        msg: () => `Son viraj dönülüyor, ${leader.profile.name} lider.`,
+        priority: 8,
+        int: 0.80,
+        msg: () =>
+          this.aiPack?.finalTurn ||
+          `Son viraj dönülüyor, ${leader.profile.name} (${leader.jockey.name}) liderliğini koruyor.`,
       },
       {
         key: '800m',
         threshold: 820,
         minTotal: 1400,
         priority: 7,
-        int: 0.72,
-        msg: () => `Son 800 metre! Tempo yükseliyor.`,
+        int: 0.74,
+        msg: () =>
+          this.aiPack?.backstretch ||
+          `Karşı düzlük geçilirken son 800 metre! ${leader.profile.name} (${leader.jockey.name}) tempoyu yükseltiyor.`,
       },
     ];
 
@@ -2677,10 +2866,11 @@ export class CommentaryEngine {
       text,
       priority,
       intensity: modulated.intensity,
+      emotion,
       timestamp: raceTimeSec,
     };
     this.onCommentary?.(ev);
-    void emotion;
+    this.playVoiceViaAiTts(text, emotion, priority);
   }
 
   public getLastError(): string | null {
@@ -2704,7 +2894,7 @@ export class MenuMusicEngine {
   private timerId: number | null = null;
   private active = false;
   private masterVolume = 0.8;
-  private mood: 'intro' | 'title' | 'hub' | 'map' | 'stable' | 'training' | 'results' = 'title';
+  private mood: 'intro' | 'title' | 'hub' | 'map' | 'stable' | 'training' | 'results' | 'calm_postrace' = 'title';
   private chordIndex = 0;
 
   // Heroic D-minor / F-major cinematic stadium chord cycle (4-bar dramatic progression)
@@ -2930,6 +3120,49 @@ export class MenuMusicEngine {
     },
   ];
 
+  // Peaceful soothing post-race acoustic ambience (Fmaj7 -> Dm9 -> Bbmaj7 -> Csus4)
+  private readonly calmPostraceProgression: {
+    bass: number;
+    fifth: number;
+    brass: number[];
+    pad: number[];
+    arp: number[];
+    timpaniBeat: boolean;
+  }[] = [
+    {
+      bass: 87.31, // F2
+      fifth: 130.81, // C3
+      brass: [],
+      pad: [220.0, 261.63, 329.63, 349.23],
+      arp: [261.63, 349.23, 440.0, 523.25, 440.0, 349.23],
+      timpaniBeat: false,
+    },
+    {
+      bass: 73.42, // D2
+      fifth: 110.0, // A2
+      brass: [],
+      pad: [220.0, 261.63, 329.63, 392.0],
+      arp: [261.63, 329.63, 440.0, 523.25, 440.0, 329.63],
+      timpaniBeat: false,
+    },
+    {
+      bass: 58.27, // Bb1
+      fifth: 87.31, // F2
+      brass: [],
+      pad: [233.08, 293.66, 349.23, 440.0],
+      arp: [293.66, 349.23, 440.0, 587.33, 440.0, 349.23],
+      timpaniBeat: false,
+    },
+    {
+      bass: 65.41, // C2
+      fifth: 98.0, // G2
+      brass: [],
+      pad: [261.63, 329.63, 392.0, 440.0],
+      arp: [261.63, 349.23, 392.0, 523.25, 440.0, 392.0],
+      timpaniBeat: false,
+    },
+  ];
+
   private ensureContext(): AudioContext | null {
     const sharedCtx = acquireSharedAudioContext();
     if (!sharedCtx) return null;
@@ -3012,13 +3245,15 @@ export class MenuMusicEngine {
           ? 0.38
           : this.mood === 'results'
             ? 0.32
-            : this.mood === 'map'
-              ? 0.30
-              : this.mood === 'training'
-                ? 0.29
-                : this.mood === 'stable'
-                  ? 0.26
-                  : 0.28;
+            : this.mood === 'calm_postrace'
+              ? 0.22
+              : this.mood === 'map'
+                ? 0.30
+                : this.mood === 'training'
+                  ? 0.29
+                  : this.mood === 'stable'
+                    ? 0.26
+                    : 0.28;
     return moodMult * this.masterVolume;
   }
 
@@ -3027,17 +3262,31 @@ export class MenuMusicEngine {
   }
 
   public setMood(
-    mood: 'intro' | 'title' | 'hub' | 'map' | 'stable' | 'training' | 'results'
+    mood: 'intro' | 'title' | 'hub' | 'map' | 'stable' | 'training' | 'results' | 'calm_postrace'
   ) {
     if (mood !== this.mood) {
-      if (mood === 'results' || mood === 'map' || mood === 'stable' || mood === 'training') {
+      if (
+        mood === 'results' ||
+        mood === 'calm_postrace' ||
+        mood === 'map' ||
+        mood === 'stable' ||
+        mood === 'training'
+      ) {
         this.chordIndex = 0;
       }
     }
     this.mood = mood;
     if (this.ctx && this.filterNode && this.masterGain && this.active && this.ctx.state === 'running') {
       const targetCutoff =
-        mood === 'stable' ? 2250 : mood === 'training' ? 4000 : mood === 'map' ? 3600 : 3400;
+        mood === 'calm_postrace'
+          ? 1450
+          : mood === 'stable'
+            ? 2250
+            : mood === 'training'
+              ? 4000
+              : mood === 'map'
+                ? 3600
+                : 3400;
       this.filterNode.frequency.setTargetAtTime(targetCutoff, this.ctx.currentTime, 0.4);
       this.masterGain.gain.setTargetAtTime(this.getTargetGain(), this.ctx.currentTime, 0.45);
     }
@@ -3145,12 +3394,19 @@ export class MenuMusicEngine {
   public setState(
     inMenu: boolean,
     masterVolume: number,
-    mood?: 'intro' | 'title' | 'hub' | 'map' | 'stable' | 'training' | 'results'
+    mood?: 'intro' | 'title' | 'hub' | 'map' | 'stable' | 'training' | 'results' | 'calm_postrace'
   ) {
     this.active = inMenu;
     this.masterVolume = Math.max(0, Math.min(1, masterVolume));
     if (mood) {
-      if (mood !== this.mood && (mood === 'results' || mood === 'map' || mood === 'stable' || mood === 'training')) {
+      if (
+        mood !== this.mood &&
+        (mood === 'results' ||
+          mood === 'calm_postrace' ||
+          mood === 'map' ||
+          mood === 'stable' ||
+          mood === 'training')
+      ) {
         this.chordIndex = 0;
       }
       this.mood = mood;
@@ -3239,21 +3495,24 @@ export class MenuMusicEngine {
     if (this.ctx.state !== 'running') return;
 
     const activeProg =
-      this.mood === 'results'
-        ? this.resultsProgression
-        : this.mood === 'map'
-          ? this.mapProgression
-          : this.mood === 'stable'
-            ? this.stableProgression
-            : this.mood === 'training'
-              ? this.trainingProgression
-              : this.progression;
+      this.mood === 'calm_postrace'
+        ? this.calmPostraceProgression
+        : this.mood === 'results'
+          ? this.resultsProgression
+          : this.mood === 'map'
+            ? this.mapProgression
+            : this.mood === 'stable'
+              ? this.stableProgression
+              : this.mood === 'training'
+                ? this.trainingProgression
+                : this.progression;
     const bar = activeProg[this.chordIndex % activeProg.length];
     const barNum = this.chordIndex;
     this.chordIndex += 1;
 
+    const isCalmPost = this.mood === 'calm_postrace';
     const isResultsMood = this.mood === 'results';
-    const isStableMood = this.mood === 'stable';
+    const isStableMood = this.mood === 'stable' || isCalmPost;
     const isTrainingMood = this.mood === 'training';
     const now = this.ctx.currentTime + 0.04;
     const barDur = 2.8;
@@ -3403,13 +3662,13 @@ export class MenuMusicEngine {
       osc.stop(stepTime + stepDur * 1.55);
     });
 
-    // 5. Cinematic Timpani Pulse (steady training cadence, lighter celebration in results)
-    if (bar.timpaniBeat) {
+    // 5. Cinematic Timpani Pulse (disabled completely in calm_postrace mood)
+    if (bar.timpaniBeat && !isCalmPost) {
       this.triggerTimpani(now, isResultsMood ? 0.62 : isStableMood ? 0.42 : 0.95);
     }
     if (isTrainingMood) {
       this.triggerTimpani(now + barDur * 0.5, 0.68);
-    } else if (!isResultsMood && !isStableMood && barNum % 4 === 3) {
+    } else if (!isResultsMood && !isStableMood && !isCalmPost && barNum % 4 === 3) {
       this.triggerTimpani(now + barDur * 0.5, 0.65);
       this.triggerTimpani(now + barDur * 0.75, 0.85);
     }

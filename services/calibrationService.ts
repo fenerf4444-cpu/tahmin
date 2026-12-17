@@ -482,12 +482,16 @@ function evaluateObjective(
   let mktBrierSum = 0;
   let mktMrrSum = 0;
 
+  let domesticWeightedLogLossSum = 0;
+  let domesticCount = 0;
+
   const calSamples: Array<{ prob: number; won: boolean }> = [];
 
   for (const item of dataset) {
     const ranked = scoreHorsesWithCustomWeights(item.race.horses, weights, temperature, knobs);
     if (ranked.length < 4) continue;
 
+    const isDomestic = isDomesticHippodromeName(`${item.hippodromeName} ${item.city}`);
     let winnerRank = ranked.length;
     const top4Ids = new Set(ranked.slice(0, 4).map((x) => x.horse.id));
     let hasWinner = false;
@@ -527,7 +531,12 @@ function evaluateObjective(
     totalTop3Slots += raceTop3Count;
     winnerRankSum += winnerRank;
     mrrSum += 1 / Math.max(1, winnerRank);
-    logLossSum += -Math.log(Math.max(0.005, winnerProb));
+    const raceLogLoss = -Math.log(Math.max(0.005, winnerProb));
+    logLossSum += raceLogLoss;
+    if (isDomestic) {
+      domesticWeightedLogLossSum += raceLogLoss;
+      domesticCount++;
+    }
     brierSum += raceBrier;
 
     // Market baseline (pure vig-removed AGF/Ganyan ordering)
@@ -606,17 +615,6 @@ function evaluateObjective(
 
   // Composite quantitative objective: rewards ranking accuracy, upset capture, low LogLoss/Brier,
   // with domestic focus check so optimization stays calibrated for Turkish hippodromes.
-  let domesticWeightedLogLossSum = 0;
-  let domesticCount = 0;
-  for (const item of dataset) {
-    if (!isDomesticHippodromeName(`${item.hippodromeName} ${item.city}`)) continue;
-    const ranked = scoreHorsesWithCustomWeights(item.race.horses, weights, temperature, knobs);
-    const wEntry = ranked.find((x) => getOfficialResult(item.officialMap, x.horse)?.rank === 1);
-    if (wEntry) {
-      domesticWeightedLogLossSum += -Math.log(Math.max(0.005, wEntry.winProb));
-      domesticCount++;
-    }
-  }
   const domesticLogLoss = domesticCount > 0 ? domesticWeightedLogLossSum / domesticCount : logLoss;
 
   const objective =
@@ -1138,6 +1136,7 @@ export interface SanitizedAiCalibrationProposal {
   strategySummary: string;
   emphasisDirections: string[];
   humanIntuitionNotes: string[];
+  externalInsights: string[];
   knobChangesSummary: string;
   riskNote: string;
 }
@@ -1193,6 +1192,13 @@ export function sanitizeAndNormalizeAiCalibrationPatch(
         .slice(0, 5)
     : [];
 
+  const externalInsights = Array.isArray(rawResult?.externalInsights)
+    ? rawResult.externalInsights
+        .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x: string) => x.trim())
+        .slice(0, 6)
+    : [];
+
   return {
     weights,
     temperature,
@@ -1203,6 +1209,7 @@ export function sanitizeAndNormalizeAiCalibrationPatch(
         : 'GanyanBot tarihsel kazanan DNA ve sapma raporuna göre kriter ağırlıklarını güncelledi.',
     emphasisDirections,
     humanIntuitionNotes,
+    externalInsights,
     knobChangesSummary:
       typeof rawResult?.knobChangesSummary === 'string' && rawResult.knobChangesSummary.trim()
         ? rawResult.knobChangesSummary.trim()
@@ -2323,12 +2330,35 @@ export async function runMultiDayCalibration(
       return `${h.name}: ${h.races.length} koşu (${surfaces.join('/')})`;
     });
 
-    // Build rich historical hippo/surface/layoff/bot learning context for human-intuition calibration
+    // Build rich historical hippo/surface/layoff/gate/handicap/work/bucket telemetry for AI calibration
     const deepContextLines: string[] = [];
     const surfBuckets = new Map<string, { races: number; upsets: number; fav1Wins: number }>();
     const hippoBuckets = new Map<string, { races: number; upsets: number; fav1Wins: number }>();
     let layoffWins = 0;
     let layoffStarters = 0;
+    let domRaces = 0;
+    let domFav1Wins = 0;
+    let domUpsets = 0;
+    let forRaces = 0;
+    let forFav1Wins = 0;
+    let forUpsets = 0;
+    let sprintInStarters = 0;
+    let sprintInWins = 0;
+    let sprintOutStarters = 0;
+    let sprintOutWins = 0;
+    let hcpLightStarters = 0;
+    let hcpLightWins = 0;
+    let hcpLightTop3 = 0;
+    let hcpHeavyStarters = 0;
+    let hcpHeavyWins = 0;
+    let workMatchStarters = 0;
+    let workMatchWins = 0;
+    let workMatchTop3 = 0;
+    let workUnmatchStarters = 0;
+    let workUnmatchWins = 0;
+    let tightMarginStarters = 0;
+    let tightMarginWins = 0;
+    let tightMarginTop3 = 0;
 
     dataset.forEach((d) => {
       const surfName = (d.race.surfaceLabel || d.race.surface || 'Kum').trim();
@@ -2336,11 +2366,15 @@ export async function runMultiDayCalibration(
       const hEntry = hippoBuckets.get(d.hippodromeName) || { races: 0, upsets: 0, fav1Wins: 0 };
       sEntry.races++;
       hEntry.races++;
+      const isDomesticRace = isDomesticHippodromeName(`${d.hippodromeName} ${d.city}`);
+      const isSprint = (d.race.distanceMeters || 1400) <= 1400;
+      const isHcpRace = /handikap|h-\d+/i.test(`${d.race.type} ${d.race.groupInfo}`);
       const winner = d.race.horses.find((h) => getOfficialResult(d.officialMap, h)?.rank === 1);
       const winOff = winner ? getOfficialResult(d.officialMap, winner) : undefined;
       const winAgfRank = winOff?.agfRank || winner?.agfRank || 0;
       const winGny = winOff?.ganyan || winner?.ganyan || 0;
-      if ((winAgfRank >= 4 && winGny >= 5.0) || winGny >= 7.5) {
+      const isUpset = (winAgfRank >= 4 && winGny >= 5.0) || winGny >= 7.5;
+      if (isUpset) {
         sEntry.upsets++;
         hEntry.upsets++;
       }
@@ -2348,18 +2382,72 @@ export async function runMultiDayCalibration(
         sEntry.fav1Wins++;
         hEntry.fav1Wins++;
       }
+      if (isDomesticRace) {
+        domRaces++;
+        if (winAgfRank === 1) domFav1Wins++;
+        if (isUpset) domUpsets++;
+      } else {
+        forRaces++;
+        if (winAgfRank === 1) forFav1Wins++;
+        if (isUpset) forUpsets++;
+      }
       d.race.horses
         .filter((h) => !h.scratched)
         .forEach((h) => {
+          const off = getOfficialResult(d.officialMap, h);
+          const won = off?.rank === 1;
+          const top3 = Boolean(off && off.rank >= 1 && off.rank <= 3);
           const pm = evaluatePostMonthLayoffState(h, d.race.raceDate);
           if (pm.stepIndexAfterMonthBreak >= 1) {
             layoffStarters++;
-            if (getOfficialResult(d.officialMap, h)?.rank === 1) layoffWins++;
+            if (won) layoffWins++;
+          }
+          if (isSprint) {
+            const gate = h.startGate || parseInt(h.startNumber, 10) || 0;
+            if (gate >= 1 && gate <= 4) {
+              sprintInStarters++;
+              if (won) sprintInWins++;
+            } else if (gate >= 8) {
+              sprintOutStarters++;
+              if (won) sprintOutWins++;
+            }
+          }
+          if (isHcpRace) {
+            const effW = (h.weight || 55) - (h.apprenticeAllowance || 0);
+            if (effW > 30 && effW <= 54.5) {
+              hcpLightStarters++;
+              if (won) hcpLightWins++;
+              if (top3) hcpLightTop3++;
+            } else if (effW >= 59) {
+              hcpHeavyStarters++;
+              if (won) hcpHeavyWins++;
+            }
+          }
+          const wj = evaluateWorkJockeyGallopSignal(h, d.race.raceDate);
+          if (wj.matched) {
+            workMatchStarters++;
+            if (won) workMatchWins++;
+            if (top3) workMatchTop3++;
+          } else if (wj.preRaceWorked) {
+            workUnmatchStarters++;
+            if (won) workUnmatchWins++;
+          }
+          const lastMargin = h.pastRaces?.[0]?.secondsBehindWinner;
+          if (typeof lastMargin === 'number' && lastMargin >= 0 && lastMargin <= 0.85) {
+            tightMarginStarters++;
+            if (won) tightMarginWins++;
+            if (top3) tightMarginTop3++;
           }
         });
       surfBuckets.set(surfName, sEntry);
       hippoBuckets.set(d.hippodromeName, hEntry);
     });
+
+    if (domRaces > 0 || forRaces > 0) {
+      deepContextLines.push(
+        `Yerli vs Yabancı Dağılım: Yerli (${domRaces} koşu: AGF-1 %${((domFav1Wins / Math.max(1, domRaces)) * 100).toFixed(1)}, Sürpriz %${((domUpsets / Math.max(1, domRaces)) * 100).toFixed(1)}) · Yabancı (${forRaces} koşu: AGF-1 %${((forFav1Wins / Math.max(1, forRaces)) * 100).toFixed(1)}, Sürpriz %${((forUpsets / Math.max(1, forRaces)) * 100).toFixed(1)})`
+      );
+    }
 
     Array.from(surfBuckets.entries())
       .sort((a, b) => b[1].races - a[1].races)
@@ -2379,6 +2467,36 @@ export async function runMultiDayCalibration(
         );
       });
 
+    if (sprintInStarters >= 20 && sprintOutStarters >= 15) {
+      deepContextLines.push(
+        `Sprint (<=1400m) Kulvar Etkisi: İç (1-4) %${((sprintInWins / sprintInStarters) * 100).toFixed(1)} galibiyet (${sprintInStarters} start) vs Dış (8+) %${((sprintOutWins / sprintOutStarters) * 100).toFixed(1)} (${sprintOutStarters} start)`
+      );
+    }
+    if (hcpLightStarters >= 15 && hcpHeavyStarters >= 15) {
+      deepContextLines.push(
+        `Handikap Siklet Dengesi: Hafif (<=54.5kg) %${((hcpLightWins / hcpLightStarters) * 100).toFixed(1)} galip / %${((hcpLightTop3 / hcpLightStarters) * 100).toFixed(1)} ilk-3 vs Ağır (>=59kg) %${((hcpHeavyWins / hcpHeavyStarters) * 100).toFixed(1)} galip`
+      );
+    }
+    if (workMatchStarters >= 15 && workUnmatchStarters >= 15) {
+      deepContextLines.push(
+        `Yarış Jokeyi İdmanı: Kendi jokeyi çalıştıranlar %${((workMatchWins / workMatchStarters) * 100).toFixed(1)} galip / %${((workMatchTop3 / workMatchStarters) * 100).toFixed(1)} ilk-3 (${workMatchStarters} start) vs diğer idmanlar %${((workUnmatchWins / workUnmatchStarters) * 100).toFixed(1)} galip`
+      );
+    }
+    if (tightMarginStarters >= 20) {
+      deepContextLines.push(
+        `Yakın Fark (<=0.85sn) Sonrası Form: ${tightMarginStarters} startta %${((tightMarginWins / tightMarginStarters) * 100).toFixed(1)} galibiyet, %${((tightMarginTop3 / tightMarginStarters) * 100).toFixed(1)} ilk-3`
+      );
+    }
+    const worstBucket = quantEval.calibrationBuckets
+      .filter((b) => b.sampleCount >= 25)
+      .sort((a, b) => Math.abs(b.predictedAvgPct - b.actualWinRatePct) - Math.abs(a.predictedAvgPct - a.actualWinRatePct))[0];
+    if (worstBucket) {
+      const gap = worstBucket.actualWinRatePct - worstBucket.predictedAvgPct;
+      deepContextLines.push(
+        `Olasılık Kalibrasyon Sepeti (${worstBucket.rangeLabel}, ${worstBucket.sampleCount} at): Tahmin Ort %${worstBucket.predictedAvgPct} vs Gerçek %${worstBucket.actualWinRatePct} (${gap >= 0 ? 'hafif çekingen +' : 'hafif iyimser '}${gap.toFixed(1)} puan)`
+      );
+    }
+
     if (layoffStarters > 0) {
       deepContextLines.push(
         `1+ Ay Ara Sonrası Koşu Görenler: ${layoffStarters} startta ${layoffWins} birincilik (%${((layoffWins / layoffStarters) * 100).toFixed(1)})`
@@ -2391,7 +2509,7 @@ export async function runMultiDayCalibration(
     }
 
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 22_000);
+    const timer = window.setTimeout(() => controller.abort(), 48_000);
     try {
       const userKey = getInMemoryGeminiApiKey();
       const syncHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2471,6 +2589,20 @@ export async function runMultiDayCalibration(
         strategySummary: patched.strategySummary,
         emphasisDirections: patched.emphasisDirections,
         humanIntuitionNotes: patched.humanIntuitionNotes,
+        externalInsights: patched.externalInsights,
+        externalSources: Array.isArray(syncJson.externalSources)
+          ? syncJson.externalSources
+              .filter(
+                (s: unknown): s is { title: string; url: string } =>
+                  Boolean(
+                    s &&
+                      typeof s === 'object' &&
+                      typeof (s as { url?: unknown }).url === 'string' &&
+                      /^https?:\/\//i.test((s as { url: string }).url)
+                  )
+              )
+              .slice(0, 6)
+          : [],
         knobChangesSummary: patched.knobChangesSummary,
         riskNote: merged.appliedVsQuantitative
           ? patched.riskNote
@@ -2941,7 +3073,7 @@ function formatDayMonth(ymd: string): string {
   return `${ymd.slice(6, 8)}.${ymd.slice(4, 6)}`;
 }
 
-function extractRaceFieldFeatureMatrix(
+export function extractRaceFieldFeatureMatrix(
   item: ParsedHistoricalRace,
   causalStdMap: Map<string, { mean: number; std: number }>
 ): { horses: Horse[]; winnerIdx: number; matrix: number[][] } | null {
@@ -2951,6 +3083,7 @@ function extractRaceFieldFeatureMatrix(
   if (winnerIdx < 0) return null;
 
   const raceSurface = normalizeBenchSurface(item.race.surfaceLabel || item.race.surface);
+  const todaySurfCode = raceSurface === 'Çim' ? 'C' : raceSurface === 'Sentetik' ? 'S' : 'K';
   const raceBreed = normalizeBenchBreed(item.race);
   const raceDist = item.race.distanceMeters || 1400;
   const trackKey = `${normalizeCityHeader(item.city || item.hippodromeName)}|${raceSurface}|${raceBreed}|${Math.round(raceDist / 100) * 100}`;
@@ -2962,16 +3095,19 @@ function extractRaceFieldFeatureMatrix(
 
   const rawRows = active.map((h) => {
     const entries = parseSon6Entries(h.lastSixClean || h.lastSix);
-    const son6Score =
-      entries.length > 0
-        ? entries.reduce((acc, e, i) => {
-            const w = Math.pow(0.78, i);
-            const pts =
-              e.pos === 1 ? 1.0 : e.pos === 2 ? 0.72 : e.pos === 3 ? 0.52 : e.pos === 4 ? 0.34 : 0.1;
-            return acc + pts * w;
-          }, 0) /
-          entries.reduce((acc, _, i) => acc + Math.pow(0.78, i), 0)
-        : 0.35;
+    // SON6 is chronological oldest->newest; anchor recency weight on newest entry and upweight same-surface starts
+    let son6Num = 0;
+    let son6Den = 0;
+    entries.forEach((e, i) => {
+      const recencyIdx = entries.length - 1 - i;
+      const surfMult = e.surfaceCode === todaySurfCode ? 1.35 : 1.0;
+      const w = Math.pow(0.78, recencyIdx) * surfMult;
+      const pts =
+        e.pos === 1 ? 1.0 : e.pos === 2 ? 0.72 : e.pos === 3 ? 0.52 : e.pos === 4 ? 0.34 : 0.1;
+      son6Num += pts * w;
+      son6Den += w;
+    });
+    const son6Score = son6Den > 0 ? son6Num / son6Den : 0.35;
 
     const matchingStat = (h.surfaceStats || []).find((st) => {
       const c = (st.category || '').toLowerCase();
@@ -3007,13 +3143,42 @@ function extractRaceFieldFeatureMatrix(
         : agfP || gnyP || 1 / active.length;
     const mktLogit = clampBenchVal(Math.log(Math.max(0.015, mktP)) - uniformLog, -2.0, 2.0);
 
-    const pastSpeeds = (h.pastRaces || [])
-      .filter((pr) => typeof pr.speedPer100m === 'number' && pr.speedPer100m > 5.0 && pr.speedPer100m < 10.5)
-      .slice(0, 4);
-    const horseMean100m =
-      pastSpeeds.length > 0
-        ? pastSpeeds.reduce((s, pr) => s + (pr.speedPer100m as number), 0) / pastSpeeds.length
-        : null;
+    const speedDecay = [0.45, 0.28, 0.17, 0.10];
+    let spNum = 0;
+    let spDen = 0;
+    (h.pastRaces || []).slice(0, 4).forEach((pr, idx) => {
+      let rawSp = typeof pr.speedPer100m === 'number' ? pr.speedPer100m : 0;
+      if (
+        (!rawSp || rawSp <= 5.0 || rawSp >= 10.5) &&
+        typeof pr.winnerTimeSeconds === 'number' &&
+        pr.winnerTimeSeconds > 35 &&
+        pr.secondsBehindWinner !== null &&
+        pr.secondsBehindWinner !== undefined &&
+        pr.distance >= 800
+      ) {
+        rawSp = (pr.winnerTimeSeconds + Math.max(0, pr.secondsBehindWinner)) / (pr.distance / 100);
+      }
+      if (!rawSp || rawSp <= 5.0 || rawSp >= 10.5) return;
+      let adjSp = rawSp;
+      if (pr.distance >= 800) {
+        adjSp += ((raceDist - pr.distance) / 100) * 0.044;
+      }
+      const pastSurf = normalizeBenchSurface(pr.surfaceType || pr.surface || '');
+      if (pastSurf === 'Kum' && raceSurface === 'Çim') adjSp -= 0.18;
+      else if (pastSurf === 'Çim' && raceSurface === 'Kum') adjSp += 0.18;
+      else if (pastSurf === 'Sentetik' && raceSurface === 'Çim') adjSp -= 0.08;
+      else if (pastSurf === 'Çim' && raceSurface === 'Sentetik') adjSp += 0.08;
+      const cond = (pr.trackCondition || pr.surface || '').toLowerCase();
+      if (cond.includes('ağır') || cond.includes('çok nemli')) adjSp -= 0.17;
+      else if (cond.includes('nemli') || cond.includes('yumuşak')) adjSp -= 0.075;
+      if (typeof pr.weight === 'number' && pr.weight > 40) {
+        adjSp += (effW - pr.weight) * 0.008;
+      }
+      const w = speedDecay[idx] ?? 0.1;
+      spNum += adjSp * w;
+      spDen += w;
+    });
+    const horseMean100m = spDen > 0 ? spNum / spDen : null;
     const speedZ =
       horseMean100m !== null
         ? clampBenchVal((trackStd.mean - horseMean100m) / Math.max(0.14, trackStd.std), -2.2, 2.2)

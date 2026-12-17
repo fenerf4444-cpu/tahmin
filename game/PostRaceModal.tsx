@@ -4,6 +4,7 @@ import {
   Award,
   BarChart3,
   BookmarkPlus,
+  CalendarDays,
   Camera,
   Check,
   ChevronLeft,
@@ -21,6 +22,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import GanyanRadarLogo from '../components/GanyanRadarLogo';
 import { PhotoFinishEntry, RaceResultSummary } from '../types/game';
 import { analyzeRacePerformance } from '../engine/AnalysisEngine';
 import { JOCKEY_LICENSES } from '../engine/TjkAlgoEngine';
@@ -33,12 +35,14 @@ interface PostRaceModalProps {
   hasNextStage: boolean;
   replaySaved?: boolean;
   onSaveReplay10s?: () => Promise<boolean> | boolean;
-  onNextStage: () => void;
+  onNextStage?: () => void;
   onRetry: () => void;
-  onWatchReplay: (scope?: 'last100m' | 'full') => void;
-  onUpgradeHorse: () => void;
+  onWatchReplay: (scope?: 'last200m' | 'full') => void;
+  onUpgradeHorse?: () => void;
   onMainMenu: () => void;
   onBackToTjkProgram?: () => void;
+  onGoHome?: () => void;
+  bulletinOnly?: boolean;
 }
 
 type ResultTabId = 'stats' | 'photo' | 'standings' | 'analysis';
@@ -93,6 +97,8 @@ export const PostRaceModal: React.FC<PostRaceModalProps> = ({
   onUpgradeHorse,
   onMainMenu,
   onBackToTjkProgram,
+  onGoHome,
+  bulletinOnly = false,
 }) => {
   const [activeTab, setActiveTab] = useState<ResultTabId>('stats');
   const [standingsView, setStandingsView] = useState<'sim' | 'official'>('sim');
@@ -342,6 +348,18 @@ export const PostRaceModal: React.FC<PostRaceModalProps> = ({
                 )}
               </div>
             </div>
+            {onGoHome && (
+              <button
+                type="button"
+                onClick={onGoHome}
+                title="Ana Sayfaya Dön"
+                aria-label="Ana Sayfaya Dön"
+                className="min-h-[42px] px-2.5 sm:px-3 clay-btn-cream clay-press flex items-center gap-1.5 shrink-0 text-[11px] font-extrabold text-slate-800"
+              >
+                <GanyanRadarLogo size={22} className="w-[22px] h-[22px]" />
+                <span className="hidden md:inline">Ana Sayfa</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -641,11 +659,11 @@ export const PostRaceModal: React.FC<PostRaceModalProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => onWatchReplay('last100m')}
+                    onClick={() => onWatchReplay('last200m')}
                     className="min-h-[38px] flex items-center gap-1.5 px-3.5 py-1 clay-btn-coral clay-press text-[11px] font-black whitespace-nowrap"
                   >
                     <Play className="w-3.5 h-3.5" />
-                    <span>Son 100m (360° İzle)</span>
+                    <span>Son 200m (360° İzle)</span>
                   </button>
                   {onSaveReplay10s && (
                     <button
@@ -1037,17 +1055,16 @@ export const PostRaceModal: React.FC<PostRaceModalProps> = ({
 
         {/* Pinned Clay Action Footer — symmetric grid on mobile, inline row on desktop */}
         <footer className="shrink-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 border-t border-sky-200/70">
-          <div className="grid grid-cols-3 sm:flex sm:flex-wrap gap-1.5 sm:gap-2 w-full sm:w-auto">
-            {tjkMeta && onBackToTjkProgram ? (
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5 sm:gap-2 w-full sm:w-auto">
+            {(tjkMeta || bulletinOnly) && onBackToTjkProgram ? (
               <button
                 onClick={onBackToTjkProgram}
-                className="min-h-[44px] flex items-center justify-center gap-1.5 px-2 sm:px-4 py-2 clay-btn-emerald clay-press text-[11px] sm:text-xs font-black whitespace-nowrap"
+                className="col-span-2 sm:col-span-1 min-h-[44px] flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 clay-btn-emerald clay-press text-xs font-black whitespace-nowrap"
               >
-                <Flag className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span className="sm:hidden">Program</span>
-                <span className="hidden sm:inline">TJK Programına Dön</span>
+                <CalendarDays className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span>Bültene Dön</span>
               </button>
-            ) : (
+            ) : !bulletinOnly ? (
               <button
                 onClick={onUpgradeHorse}
                 className="min-h-[44px] flex items-center justify-center gap-1.5 px-2 sm:px-4 py-2 clay-btn-sky clay-press text-[11px] sm:text-xs font-extrabold whitespace-nowrap"
@@ -1055,7 +1072,7 @@ export const PostRaceModal: React.FC<PostRaceModalProps> = ({
                 <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Atı Geliştir</span>
               </button>
-            )}
+            ) : null}
             <button
               onClick={onRetry}
               className="min-h-[44px] flex items-center justify-center gap-1.5 px-2 sm:px-4 py-2 clay-btn-cream clay-press text-[11px] sm:text-xs font-extrabold text-slate-800 whitespace-nowrap"
@@ -1069,7 +1086,7 @@ export const PostRaceModal: React.FC<PostRaceModalProps> = ({
               className="min-h-[44px] flex items-center justify-center gap-1.5 px-2 sm:px-4 py-2 clay-btn-cream clay-press text-[11px] sm:text-xs font-extrabold text-slate-800 whitespace-nowrap"
             >
               <Home className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              <span>Ana Menü</span>
+              <span>{bulletinOnly ? 'Oyun Menüsü' : 'Ana Menü'}</span>
             </button>
           </div>
 
@@ -1077,7 +1094,7 @@ export const PostRaceModal: React.FC<PostRaceModalProps> = ({
             [Q / E] veya [◀ / ▶] ile sekmeler arası geç
           </span>
 
-          {hasNextStage && (
+          {hasNextStage && !bulletinOnly && (
             <button
               onClick={onNextStage}
               className="w-full sm:w-auto min-h-[46px] flex items-center justify-center gap-2 px-6 py-2 clay-cushion-amber font-display-turf font-black text-base sm:text-lg tracking-wide whitespace-nowrap"

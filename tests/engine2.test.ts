@@ -28,8 +28,13 @@ import {
 } from '../services/tjkService';
 import { detectWinningCouponsForHippodrome } from '../services/winningCouponService';
 import { buildHippodromeDashboard } from '../services/couponEngine';
-import { computeCalibrationBenchmarkBundle } from '../services/calibrationService';
+import {
+  computeCalibrationBenchmarkBundle,
+  extractRaceFieldFeatureMatrix,
+  sanitizeAndNormalizeAiCalibrationPatch,
+} from '../services/calibrationService';
 import { mergeGanyanBotCaches } from '../services/ganyanBotShareService';
+import { analyzeHorsePastRaces } from '../services/pastRaceAnalysis';
 
 function makePast(overrides: Partial<PastRace> = {}): PastRace {
   return {
@@ -918,5 +923,249 @@ test('Engine 2.0 Test 11: Official 6li Ganyan payout parser ignores horse combos
   assert.equal(jsonParsed?.first?.amountTl, 14520.85);
   assert.equal(jsonParsed?.second?.amountTl, 27310.4);
 });
+
+// 12. Deep Past-Race Analyzer (Hidden Close Form, Class Drop, Weight Drop, Same Jockey & AGF Invariance)
+test('Engine 2.0 Test 12: analyzeHorsePastRaces detects hidden form, class/weight drops and stays AGF-invariant', () => {
+  const hiddenRunner = makeRunner(1, {
+    weight: 54.5,
+    jockey: 'H.KARATAŞ',
+    agfPercentage: 5,
+    agfRank: 7,
+    ganyan: 22.0,
+    pastRaces: [
+      makePast({
+        date: '20.11.2026',
+        dateTimestamp: Date.UTC(2026, 10, 20),
+        city: 'İstanbul',
+        distance: 1400,
+        surface: 'Kum',
+        surfaceType: 'KUM',
+        position: 6,
+        secondsBehindWinner: 0.72,
+        margin: '1 Boy',
+        weight: 58,
+        raceClass: 'KV-7',
+        group: 'KV-7',
+        fieldAvgHp: 78,
+        lateBreak: '2 Boy Geç Çıktı',
+        jockey: 'H.KARATAŞ',
+        speedPer100m: 5.94,
+      }),
+      makePast({
+        date: '02.11.2026',
+        dateTimestamp: Date.UTC(2026, 10, 2),
+        city: 'İstanbul',
+        distance: 1400,
+        surface: 'Kum',
+        surfaceType: 'KUM',
+        position: 1,
+        secondsBehindWinner: 0,
+        weight: 57,
+        raceClass: 'Şartlı 4',
+        jockey: 'H.KARATAŞ',
+        speedPer100m: 6.01,
+      }),
+    ],
+  });
+
+  const peer = makeRunner(2, { handicap: 58 });
+  const race = makeRace([hiddenRunner, peer], {
+    type: 'Şartlı 3',
+    groupInfo: '4 Yaşlı İngilizler',
+    distanceMeters: 1400,
+    surface: 'Kum',
+  });
+
+  const analysis = analyzeHorsePastRaces({ horse: hiddenRunner, race });
+  assert.equal(analysis.totalAnalyzed, 2);
+  assert.equal(analysis.hiddenFormCount, 1);
+  assert.equal(analysis.classAnalysis.trendLabel, 'Sınıf Düşüyor');
+  assert.equal(analysis.weightAnalysis.deltaFromLastKg, 3.5);
+  assert.equal(analysis.sameJockeyStats.starts, 2);
+  assert.equal(analysis.sameJockeyStats.wins, 1);
+  assert.equal(analysis.rowDiagnostics[0].isHiddenStrongRun, true);
+  assert.equal(analysis.rowDiagnostics[0].classDiffLabel, 'Üst Grup');
+  assert.ok(analysis.secretBullets.some((b) => b.title.includes('Gizli Form')));
+
+  // Mutating AGF/Ganyan must not alter analytical deep past-race metrics
+  const mutatedAnalysis = analyzeHorsePastRaces({
+    horse: { ...hiddenRunner, agfPercentage: 55, agfRank: 1, ganyan: 1.4 },
+    race,
+  });
+  assert.equal(mutatedAnalysis.hiddenFormCount, analysis.hiddenFormCount);
+  assert.equal(mutatedAnalysis.classAnalysis.trendLabel, analysis.classAnalysis.trendLabel);
+  assert.deepEqual(
+    mutatedAnalysis.secretBullets.map((b) => b.title),
+    analysis.secretBullets.map((b) => b.title)
+  );
+});
+
+// 13. Engine 2 Empirical Priors Lookup + Chronological SON6 Fallback (Oldest -> Newest)
+test('Engine 2.0 Test 13: resolves canonical empiricalPriors keys and weights newest SON6 finishes highest', () => {
+  const risingForm = makeRunner(1, {
+    pastRaces: [],
+    lastSix: '987111',
+    lastSixClean: '987111',
+    jockey: 'H.KARATAŞ',
+    jockeyCode: '412',
+    trainer: 'M.KAYA',
+    trainerCode: '88',
+    father: 'LUXOR',
+    sireCode: '305',
+    agfPercentage: 4,
+    ganyan: 20,
+  });
+  const fadingForm = makeRunner(2, {
+    pastRaces: [],
+    lastSix: '111789',
+    lastSixClean: '111789',
+    jockey: 'G.KOCAKAYA',
+    jockeyCode: '413',
+    trainer: 'B.YILMAZ',
+    trainerCode: '89',
+    father: 'TEST_WEAK_SIRE',
+    sireCode: '306',
+    agfPercentage: 45,
+    ganyan: 1.5,
+  });
+
+  const priors = {
+    jockeys: {
+      'id:412': { key: 'id:412', label: 'H.KARATAŞ', starts: 40, wins: 14, top3: 28, winRatePct: 35, top3RatePct: 70, shrunkTop3EdgePct: 16 },
+      'name:g kocakaya': { key: 'name:g kocakaya', label: 'G.KOCAKAYA', starts: 30, wins: 3, top3: 8, winRatePct: 10, top3RatePct: 26.7, shrunkTop3EdgePct: -4 },
+    },
+    trainers: {
+      'id:88': { key: 'id:88', label: 'M.KAYA', starts: 25, wins: 8, top3: 16, winRatePct: 32, top3RatePct: 64, shrunkTop3EdgePct: 12 },
+    },
+    sires: {
+      'name:luxor': { key: 'name:luxor', label: 'LUXOR', starts: 20, wins: 6, top3: 13, winRatePct: 30, top3RatePct: 65, shrunkTop3EdgePct: 14 },
+    },
+    computedAtMs: Date.now(),
+    sampleRaces: 50,
+  };
+
+  const race = makeRace([risingForm, fadingForm]);
+  const resRise = evaluateEngine2Factors({
+    horse: risingForm,
+    race,
+    hippodromeCity: 'İstanbul',
+    raceBreed: 'İngiliz',
+    empiricalPriors: priors,
+  });
+  const resFade = evaluateEngine2Factors({
+    horse: fadingForm,
+    race,
+    hippodromeCity: 'İstanbul',
+    raceBreed: 'İngiliz',
+    empiricalPriors: priors,
+  });
+
+  const byKey = (b: typeof resRise, k: string) => b.factors.find((f) => f.key === k)!;
+  assert.equal(byKey(resRise, 'jockeyPerformance').isMissing, false);
+  assert.equal(byKey(resRise, 'trainerPerformance').isMissing, false);
+  assert.equal(byKey(resRise, 'pedigree').isMissing, false);
+  assert.ok(
+    (byKey(resRise, 'recentForm').normalizedScore ?? 0) >
+      (byKey(resFade, 'recentForm').normalizedScore ?? 100),
+    'Newest 111 finish in SON6 (987111) must outscore oldest 111 finish (111789)'
+  );
+  assert.ok(
+    (byKey(resRise, 'jockeyPerformance').normalizedScore ?? 0) >
+      (byKey(resFade, 'jockeyPerformance').normalizedScore ?? 100)
+  );
+});
+
+// 14. Calibration Feature Matrix SON6 Recency, Zero SON800 Leakage & ExternalInsights Patch Sanitizer
+test('Engine 2.0 Test 14: calibration matrix preserves SON6 recency, zero SON800 leak, and sanitizes externalInsights', () => {
+  const h1 = makeRunner(1, {
+    lastSix: '98K11C',
+    lastSixClean: '9811',
+    pastRaces: [
+      makePast({
+        distance: 1200,
+        surface: 'Çim',
+        surfaceType: 'ÇİM',
+        winnerTimeSeconds: 70.0,
+        secondsBehindWinner: 0.4,
+        speedPer100m: undefined as unknown as number,
+        weight: 58,
+      }),
+    ],
+  });
+  const h2 = makeRunner(2, {
+    lastSix: '11C98K',
+    lastSixClean: '1198',
+    pastRaces: [
+      makePast({
+        distance: 1200,
+        surface: 'Kum',
+        surfaceType: 'KUM',
+        winnerTimeSeconds: 75.0,
+        secondsBehindWinner: 1.5,
+        speedPer100m: undefined as unknown as number,
+        weight: 56,
+      }),
+    ],
+  });
+  const h3 = makeRunner(3, { lastSix: '5432', lastSixClean: '5432' });
+  const race = makeRace([h1, h2, h3], { distanceMeters: 1600, surface: 'Çim', surfaceLabel: 'Çim' });
+  const extracted = extractRaceFieldFeatureMatrix(
+    {
+      id: '20261210_ist_1',
+      date: '20261210',
+      dateFormatted: '10.12.2026',
+      hippodromeName: 'İstanbul',
+      city: 'İstanbul',
+      race,
+      officialMap: new Map([
+        [h1.id, { rank: 1, margin: '', time: '1.35.00', ganyan: 4.5, agfRank: 3, agfPct: 12 }],
+      ]),
+    },
+    new Map()
+  );
+
+  assert.ok(extracted);
+  // Feature index 0 = son6Score; h1 (recent 11C on today's Çim) > h2 (recent 98K)
+  assert.ok(extracted.matrix[0][0] > extracted.matrix[1][0], 'SON6 feature must reward recent wins on target surface');
+  // Feature index 7 = speedZ; h1 fast turf sprint derived from winnerTimeSeconds+margin > h2 slower dirt
+  assert.ok(extracted.matrix[0][7] > extracted.matrix[1][7], 'Normalized speedZ should derive from winnerTimeSeconds + margin');
+  // Feature index 13 = ata_ozel_son800 MUST stay strictly 0 (zero race-level leakage)
+  assert.equal(extracted.matrix[0][13], 0);
+  assert.equal(extracted.matrix[1][13], 0);
+
+  const sanitized = sanitizeAndNormalizeAiCalibrationPatch(
+    {
+      coreWeights: {
+        agfWeight: 12,
+        formCloseWeight: 26,
+        layoffTargetWeight: 15,
+        speedGalopWeight: 20,
+        handicapCityWeight: 15,
+        synergyWeight: 12,
+      },
+      externalInsights: [
+        'İzmir kum pisti nemli yapıda ön gruba avantaj veriyor',
+        '   ',
+        'Gulfstream sentetik pistte iç kulvar kazanma oranı yüksek',
+      ],
+    },
+    {
+      agfWeight: 18,
+      formCloseWeight: 22,
+      layoffTargetWeight: 12,
+      speedGalopWeight: 18,
+      handicapCityWeight: 18,
+      synergyWeight: 12,
+    },
+    0.9,
+    {}
+  );
+  assert.deepEqual(sanitized.externalInsights, [
+    'İzmir kum pisti nemli yapıda ön gruba avantaj veriyor',
+    'Gulfstream sentetik pistte iç kulvar kazanma oranı yüksek',
+  ]);
+});
+
+
 
 

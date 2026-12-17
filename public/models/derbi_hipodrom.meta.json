@@ -1,0 +1,24 @@
+{
+  "version": "1.3",
+  "track": {
+    "centreRadius": 143,
+    "straight": 450,
+    "finishX": 30,
+    "dirtInnerRadius": 129,
+    "turfInnerRadius": 102
+  },
+  "corridor": {
+    "intrusions": {
+      "dirt:start_gate_2000__startgate_padding": 1,
+      "dirt:start_gate_1600__startgate_steel": 10,
+      "dirt:start_gate_1600__startgate_padding": 1,
+      "dirt:entrance_parking__hedge": 54,
+      "dirt:start_gate_1200__startgate_padding": 1,
+      "dirt:start_gate_1200__startgate_steel": 31,
+      "turf:entrance_parking__hedge": 122
+    },
+    "removed": [
+      "entrance_parking__hedge"
+    ]
+  }
+}

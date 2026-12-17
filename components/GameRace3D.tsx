@@ -174,41 +174,6 @@ function buildMinimapPaths() {
 
 const MINIMAP_GEOM = buildMinimapPaths();
 
-function createJerseyBadgeSprite(startNumber: string, name: string, silkHex: string, isPlayer: boolean): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 224;
-  canvas.height = 48;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, 224, 48);
-  ctx.fillStyle = isPlayer ? 'rgba(245, 158, 11, 0.94)' : 'rgba(8, 13, 20, 0.88)';
-  ctx.beginPath();
-  ctx.roundRect(4, 5, 216, 38, 9);
-  ctx.fill();
-  ctx.strokeStyle = isPlayer ? '#ffffff' : 'rgba(255,255,255,0.22)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  ctx.fillStyle = silkHex;
-  ctx.fillRect(10, 11, 7, 26);
-
-  ctx.fillStyle = isPlayer ? '#080d14' : '#f59e0b';
-  ctx.font = 'bold 19px JetBrains Mono, monospace';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(`#${startNumber}`, 24, 24);
-
-  ctx.fillStyle = isPlayer ? '#080d14' : '#f8fafc';
-  ctx.font = 'bold 16px Outfit, sans-serif';
-  ctx.fillText(name.slice(0, 11), 70, 24, 142);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.05, 0.44, 1);
-  sprite.position.set(0, 2.32, 0);
-  return sprite;
-}
-
 export const GameRace3D: React.FC<GameRace3DProps> = ({
   snapshot,
   playMode,
@@ -398,7 +363,7 @@ export const GameRace3D: React.FC<GameRace3DProps> = ({
   const replayPlayTimeRef = useRef(0);
   const replayDataRef = useRef<GameReplayFrame[]>([]);
   const statesRef = useRef<GameHorsePhysicsState[]>([]);
-  const rigsRef = useRef<Array<{ id: string; rig: GameHorseRig3D; tag: THREE.Sprite }>>([]);
+  const rigsRef = useRef<Array<{ id: string; rig: GameHorseRig3D }>>([]);
   const lastCommentaryRef = useRef('');
   const lastStrideHapticAtRef = useRef(0);
   const snapshotRef = useRef(snapshot);
@@ -955,17 +920,10 @@ export const GameRace3D: React.FC<GameRace3DProps> = ({
     );
     statesRef.current = states;
 
-    const builtRigs: Array<{ id: string; rig: GameHorseRig3D; tag: THREE.Sprite }> = states.map((st) => {
+    const builtRigs: Array<{ id: string; rig: GameHorseRig3D }> = states.map((st) => {
       const rig = createGameHorseRig3D(st.entry.horse, st.entry.power, st.isPlayer || Boolean(st.isPlayer2), anisotropy);
-      const tag = createJerseyBadgeSprite(
-        st.entry.horse.startNumber,
-        st.entry.horse.name,
-        st.entry.power.silkPrimary,
-        st.isPlayer || Boolean(st.isPlayer2)
-      );
-      rig.root.add(tag);
       scene.add(rig.root);
-      return { id: st.entry.horse.id, rig, tag };
+      return { id: st.entry.horse.id, rig };
     });
     rigsRef.current = builtRigs;
 
@@ -1537,13 +1495,6 @@ export const GameRace3D: React.FC<GameRace3DProps> = ({
           st.sprintTimerSec > 0 || st.tempoSurgeSec > 0
         );
 
-        rigObj.tag.visible =
-          st.isPlayer ||
-          Boolean(st.isPlayer2) ||
-          st.rank <= 3 ||
-          curPhase === 'photofreeze' ||
-          curPhase === 'replay';
-
         if (st.speed > 4) {
           activeParticles.push({
             x: frame.x,
@@ -1883,10 +1834,8 @@ export const GameRace3D: React.FC<GameRace3DProps> = ({
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
-      builtRigs.forEach(({ rig, tag }) => {
+      builtRigs.forEach(({ rig }) => {
         rig.disposables.forEach((d) => d.dispose());
-        (tag.material as THREE.SpriteMaterial).map?.dispose();
-        tag.material.dispose();
       });
       hippo.disposables.forEach((d) => d.dispose());
       envTex.dispose();
