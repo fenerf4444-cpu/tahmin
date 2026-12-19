@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import compression from 'compression';
 import express, { Request, Response, NextFunction } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
@@ -1884,6 +1885,11 @@ function getTtsAiClient(apiKey: string): GoogleGenAI {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use(compression());
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ status: 'ok', uptimeSeconds: Math.round(process.uptime()) });
+  });
   app.use('/api', apiSecurityMiddleware);
   app.use(express.json({ limit: '2mb' }));
   app.use(
@@ -4114,8 +4120,27 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            // Vite emits content-hashed files here, so they can be cached forever.
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(glb|png|jpe?g|svg|ico)$/i.test(filePath)) {
+            // Un-hashed static assets: cache for a day, then revalidate.
+            res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ success: false, error: 'Bulunamadı.' });
+    });
     app.get('/{*splat}', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
