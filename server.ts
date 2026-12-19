@@ -478,6 +478,57 @@ interface CachedUpstreamPayload {
 const upstreamFeedCache = new Map<string, CachedUpstreamPayload>();
 const inFlightUpstreamRequests = new Map<string, Promise<{ ok: boolean; status: number; body: string }>>();
 
+// ---- Upstream protection -------------------------------------------------------------
+// TJK sits behind a CDN that answers bursts with a temporary HTTP 429. Hammering it while it is
+// throttling only extends the block, so direct calls are (a) concurrency/spacing limited,
+// (b) paused for a cool-down after a 429, and (c) short-lived negative-cached when they fail.
+const UPSTREAM_MAX_CONCURRENT = 4;
+const UPSTREAM_MIN_SPACING_MS = 120;
+const UPSTREAM_MAX_QUEUE = 80;
+const UPSTREAM_NEGATIVE_TTL_MS = 8_000;
+let upstreamActive = 0;
+let upstreamNextStartAt = 0;
+const upstreamWaiters: Array<() => void> = [];
+let directCooldownUntil = 0;
+let directThrottleStreak = 0;
+const upstreamNegativeCache = new Map<string, { until: number; status: number }>();
+
+async function acquireUpstreamSlot(): Promise<boolean> {
+  if (upstreamActive >= UPSTREAM_MAX_CONCURRENT) {
+    if (upstreamWaiters.length >= UPSTREAM_MAX_QUEUE) return false;
+    // The releasing request hands its slot over, so `upstreamActive` is unchanged here.
+    await new Promise<void>((resolve) => upstreamWaiters.push(resolve));
+  } else {
+    upstreamActive++;
+  }
+  const now = Date.now();
+  const startAt = Math.max(now, upstreamNextStartAt);
+  upstreamNextStartAt = startAt + UPSTREAM_MIN_SPACING_MS;
+  if (startAt > now) await sleepMs(startAt - now);
+  return true;
+}
+
+function releaseUpstreamSlot(): void {
+  const next = upstreamWaiters.shift();
+  if (next) next();
+  else upstreamActive = Math.max(0, upstreamActive - 1);
+}
+
+function noteDirectThrottled(retryAfterHeader: string | null): void {
+  directThrottleStreak = Math.min(directThrottleStreak + 1, 4);
+  const retryAfterSec = Number(retryAfterHeader);
+  const backoffMs = 15_000 * 2 ** (directThrottleStreak - 1); // 15s, 30s, 60s, 120s
+  const cooldownMs =
+    Number.isFinite(retryAfterSec) && retryAfterSec > 0
+      ? Math.min(Math.max(retryAfterSec * 1000, 1_000), 120_000)
+      : backoffMs;
+  directCooldownUntil = Math.max(directCooldownUntil, Date.now() + cooldownMs);
+}
+
+function isDirectCoolingDown(): boolean {
+  return Date.now() < directCooldownUntil;
+}
+
 function isUpstreamGatewayErrorBody(body: string): boolean {
   if (!body || body.length < 400) {
     return /504 Gateway Time-out|502 Bad Gateway|503 Service|<title>\s*(403|404|502|503|504)\b|Access Denied/i.test(
@@ -495,11 +546,26 @@ async function fetchUpstreamWithFallback(
   const existing = inFlightUpstreamRequests.get(targetUrl);
   if (existing) return existing;
 
+  const negative = upstreamNegativeCache.get(targetUrl);
+  if (negative && negative.until > Date.now()) {
+    return { ok: false, status: negative.status, body: '' };
+  }
+
   const tryOne = async (
     u: string,
     timeoutMs: number,
-    isRelayCall: boolean
+    isRelayCall: boolean,
+    onStart?: () => void
   ): Promise<{ ok: boolean; status: number; body: string }> => {
+    if (!isRelayCall) {
+      if (!(await acquireUpstreamSlot())) return { ok: false, status: 503, body: '' };
+      if (isDirectCoolingDown()) {
+        // Throttled while this request was queued: skip the CDN, let the caller use the relay.
+        releaseUpstreamSlot();
+        return { ok: false, status: 429, body: '' };
+      }
+    }
+    onStart?.();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -514,11 +580,19 @@ async function fetchUpstreamWithFallback(
       const resp = await fetch(u, { signal: controller.signal, headers });
       const body = await resp.text();
       const valid = resp.ok && body.length > 0 && !isUpstreamGatewayErrorBody(body);
+      if (!isRelayCall) {
+        if (resp.status === 429 || resp.status === 403) {
+          noteDirectThrottled(resp.headers.get('retry-after'));
+        } else if (valid) {
+          directThrottleStreak = 0;
+        }
+      }
       return { ok: valid, status: resp.status, body: valid ? body : '' };
     } catch {
       return { ok: false, status: 502, body: '' };
     } finally {
       clearTimeout(timer);
+      if (!isRelayCall) releaseUpstreamSlot();
     }
   };
 
@@ -528,6 +602,11 @@ async function fetchUpstreamWithFallback(
       useRelayFallback && protectedRelayBase
         ? `${protectedRelayBase}${encodeURIComponent(targetUrl)}`
         : null;
+
+    if (isDirectCoolingDown()) {
+      // The CDN is throttling this server: do not touch it, use the relay (if any) or fail fast.
+      return relayUrl ? tryOne(relayUrl, 11500, true) : { ok: false, status: 429, body: '' };
+    }
 
     if (!relayUrl) {
       return tryOne(targetUrl, 5500, false);
@@ -564,13 +643,13 @@ async function fetchUpstreamWithFallback(
         });
       };
 
-      const hedgeTimer = setTimeout(() => {
-        startRelay();
-      }, hedgeAfterMs);
-
-      tryOne(targetUrl, 5500, false).then((res) => {
+      // The hedge clock only starts once the direct call really leaves (not while it queues).
+      let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+      tryOne(targetUrl, 5500, false, () => {
+        hedgeTimer = setTimeout(startRelay, hedgeAfterMs);
+      }).then((res) => {
         directDone = true;
-        clearTimeout(hedgeTimer);
+        if (hedgeTimer) clearTimeout(hedgeTimer);
         if (!settled && res.ok) {
           settled = true;
           resolve(res);
@@ -588,7 +667,20 @@ async function fetchUpstreamWithFallback(
 
   inFlightUpstreamRequests.set(targetUrl, job);
   try {
-    return await job;
+    const result = await job;
+    if (!result.ok) {
+      if (upstreamNegativeCache.size > 2000) {
+        const oldest = upstreamNegativeCache.keys().next().value;
+        if (oldest) upstreamNegativeCache.delete(oldest);
+      }
+      upstreamNegativeCache.set(targetUrl, {
+        until: Date.now() + UPSTREAM_NEGATIVE_TTL_MS,
+        status: result.status === 404 ? 404 : 502,
+      });
+    } else {
+      upstreamNegativeCache.delete(targetUrl);
+    }
+    return result;
   } finally {
     inFlightUpstreamRequests.delete(targetUrl);
   }

@@ -872,10 +872,13 @@ async function fetchHorseHistoryRawHtml(
         }
       }
     } catch {
-      // Fall back to separate feed requests below
+      // Network error or timeout: handled below
     } finally {
       clearTimeout(timer);
     }
+    // The bundle endpoint already tried both upstream pages (with relay fallback). Re-requesting
+    // them through /api/feed-relay would multiply the upstream calls and prolong a CDN rate limit.
+    return { histHtml: null, gallopHtml: null };
   }
 
   const [histHtml, gallopHtml] = await Promise.all([
@@ -898,9 +901,16 @@ function isHistoryDataEnriched(detail: HorseHistoryData): boolean {
   return false;
 }
 
+const HISTORY_FAILURE_RETRY_MS = 45_000;
+const HISTORY_EMPTY_RETRY_MS = 10 * 60_000;
+const historyRetryAfter = new Map<string, number>();
+
 async function fetchRawHorseHistoryParsed(horseId: string): Promise<HorseHistoryData> {
   if (inFlightRawHistory.has(horseId)) {
     return inFlightRawHistory.get(horseId)!;
+  }
+  if ((historyRetryAfter.get(horseId) || 0) > Date.now()) {
+    return { horseId, pastRaces: [], surfaceStats: [], gallops: [], fetchedAt: Date.now() };
   }
 
   const p = (async (): Promise<HorseHistoryData> => {
@@ -921,9 +931,18 @@ async function fetchRawHorseHistoryParsed(horseId: string): Promise<HorseHistory
         fetchedAt: Date.now(),
         rawHash,
       };
-      if (histHtml !== null || pastRaces.length > 0 || gallops.length > 0) {
+      const hasData = pastRaces.length > 0 || gallops.length > 0 || surfaceStats.length > 0;
+      if (hasData) {
+        historyRetryAfter.delete(horseId);
         horseHistoryCache.set(horseId, parsed);
         void saveCachedHorseHistory(parsed);
+      } else {
+        // Nothing usable (blocked/empty page, or a genuine debutant): do NOT cache it as the
+        // answer. Remember it only briefly so a rate-limited period is retried soon, not never.
+        historyRetryAfter.set(
+          horseId,
+          Date.now() + (histHtml === null ? HISTORY_FAILURE_RETRY_MS : HISTORY_EMPTY_RETRY_MS)
+        );
       }
       return parsed;
     } catch {
