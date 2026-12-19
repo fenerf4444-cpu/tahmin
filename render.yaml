@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: tahmin
+    name: yatutarsatjk
     runtime: docker
     plan: free
     region: frankfurt

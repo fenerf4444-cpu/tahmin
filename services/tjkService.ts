@@ -1456,8 +1456,20 @@ async function enrichSingleHippodromeBackground(
     null
   );
 
+  // The TJK feed reports SICAKLIK as 0 (or null) when no reading is available, which the UI
+  // showed as a literal "0°C". Prefer the measured Open-Meteo temperature in that case.
+  const feedTemp = hippo.weather?.temperature;
+  const feedTempMissing = feedTemp === null || feedTemp === undefined || feedTemp === 0;
+  const measuredTemp =
+    typeof hourlyWeather?.tempC === 'number' && Number.isFinite(hourlyWeather.tempC)
+      ? Math.round(hourlyWeather.tempC)
+      : null;
   const weatherInfo: WeatherInfo | undefined = hippo.weather
-    ? { ...hippo.weather, hourly: hourlyWeather || hippo.weather.hourly || undefined }
+    ? {
+        ...hippo.weather,
+        temperature: feedTempMissing && measuredTemp !== null ? measuredTemp : hippo.weather.temperature,
+        hourly: hourlyWeather || hippo.weather.hourly || undefined,
+      }
     : hourlyWeather
       ? {
           text: hourlyWeather.surfaceModifier,
