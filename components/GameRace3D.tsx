@@ -834,7 +834,11 @@ export const GameRace3D: React.FC<GameRace3DProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    const maxDpr = graphicsQuality === 'high' ? 2 : graphicsQuality === 'medium' ? 1.5 : 1;
+    const isCompactViewport =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 640);
+    const maxDpr =
+      graphicsQuality === 'high' ? (isCompactViewport ? 1.5 : 2) : graphicsQuality === 'medium' ? 1.5 : 1;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr));
     renderer.setSize(viewportW, viewportH, false);
     renderer.shadowMap.enabled = !isSoftwareGl && graphicsQuality !== 'low';
@@ -844,6 +848,7 @@ export const GameRace3D: React.FC<GameRace3DProps> = ({
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.display = 'block';
+    canvas.style.touchAction = 'none';
     mount.innerHTML = '';
     mount.appendChild(canvas);
 

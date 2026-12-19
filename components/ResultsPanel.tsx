@@ -40,6 +40,7 @@ import {
   WinningCouponRecord,
 } from '../types';
 import {
+  buildInstantAutopsySummary,
   buildRaceLearningKey,
   computeDeterministicPostRaceDiagnostics,
 } from '../services/aiLearningService';
@@ -849,6 +850,28 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
                     ))}
                   </ul>
                 </div>
+
+                {/* Instant Automated Surprise Autopsy (Zero-Latency) */}
+                {!activeAutopsy && activeBulletinRace && (() => {
+                  const instantAutopsy = buildInstantAutopsySummary(activeBulletinRace, hippodrome);
+                  if (!instantAutopsy) return null;
+                  return (
+                    <div className="neu-card-sm rounded-xl p-3 space-y-2 border border-indigo-300/60 bg-indigo-50/40">
+                      <div className="text-[11px] font-display font-extrabold text-indigo-900 flex items-center gap-1.5">
+                        <Zap className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <span>{instantAutopsy.headline}</span>
+                      </div>
+                      <ul className="space-y-1 text-[11.5px] text-slate-700 list-disc pl-4">
+                        {instantAutopsy.signals.map((sig, idx) => (
+                          <li key={`inst-sig-${idx}`}>{sig}</li>
+                        ))}
+                      </ul>
+                      <div className="text-[10.5px] text-indigo-900/90 bg-white/70 rounded-lg px-2.5 py-1.5 font-medium">
+                        <span className="font-bold">Öneri:</span> {instantAutopsy.actionTip}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Deep AI Post-Race Autopsy Report */}
                 {activeAutopsy && (

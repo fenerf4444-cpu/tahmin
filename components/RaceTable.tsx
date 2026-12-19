@@ -688,7 +688,7 @@ const RaceTable: React.FC<RaceTableProps> = ({
                 <div
                   key={`mobile-strip-${horse.id}-${horse.startNumber}-${index}`}
                   onClick={() => onHorseClick(horse)}
-                  className={`min-h-[58px] px-2.5 py-2 flex items-center gap-1.5 transition-colors cursor-pointer active:bg-white/60 ${
+                  className={`min-h-[62px] px-2.5 py-2.5 flex items-center gap-1.5 transition-colors cursor-pointer active:bg-white/60 ${
                     horse.scratched
                       ? 'opacity-50 bg-slate-200/50'
                       : isStarred
@@ -731,55 +731,10 @@ const RaceTable: React.FC<RaceTableProps> = ({
                     </span>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1 min-w-0">
-                        <div className="flex items-center gap-1 min-w-0">
-                          <span className="font-display font-extrabold text-[13.5px] text-slate-900 truncate leading-tight">
-                            {horse.name}
-                          </span>
-                          {isTopPick && !official && (
-                            <span className="text-[9.5px] font-extrabold text-emerald-700 shrink-0">
-                              1.Aday
-                            </span>
-                          )}
-                          {!isTopPick && recBadge && (
-                            <span
-                              className={`text-[9px] font-extrabold shrink-0 ${
-                                recBadge.text === 'Değerli Sürpriz'
-                                  ? 'text-amber-700'
-                                  : recBadge.text === 'Şişmiş Fav Riski'
-                                    ? 'text-rose-700'
-                                    : 'text-emerald-700'
-                              }`}
-                            >
-                              {recBadge.text === 'Değerli Sürpriz'
-                                ? '· Değer'
-                                : recBadge.text === 'Şişmiş Fav Riski'
-                                  ? '· Risk'
-                                  : '· Onay'}
-                            </span>
-                          )}
-                          {!isTopPick && isSurprise && (
-                            <span className="text-[9px] font-extrabold text-amber-700 shrink-0">
-                              · Sürp
-                            </span>
-                          )}
-                          {!horse.scratched && horse.scoreBreakdown?.longLayoffSeverity === 'risk' && (
-                            <span
-                              className="text-[9px] font-extrabold text-rose-700 shrink-0"
-                              title={horse.scoreBreakdown.longLayoffWarning}
-                            >
-                              · {horse.daysSinceLastRace}g Ara Riski
-                            </span>
-                          )}
-                          {!horse.scratched && horse.scoreBreakdown?.longLayoffSeverity === 'dinclik' && (
-                            <span
-                              className="text-[9px] font-extrabold text-emerald-700 shrink-0"
-                              title={horse.scoreBreakdown.longLayoffWarning}
-                            >
-                              · Dinçlik
-                            </span>
-                          )}
-                        </div>
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <span className="font-display font-extrabold text-[13.5px] text-slate-900 truncate leading-snug">
+                          {horse.name}
+                        </span>
                         {official && (
                           <span className="shrink-0">
                             {renderOfficialRank(horse, official)}
@@ -826,6 +781,55 @@ const RaceTable: React.FC<RaceTableProps> = ({
                           </>
                         )}
                       </div>
+
+                      {!horse.scratched &&
+                        ((isTopPick && !official) ||
+                          (!isTopPick && recBadge) ||
+                          (!isTopPick && isSurprise) ||
+                          horse.scoreBreakdown?.longLayoffSeverity === 'risk' ||
+                          horse.scoreBreakdown?.longLayoffSeverity === 'dinclik') && (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[9.5px] font-extrabold leading-tight">
+                            {isTopPick && !official && (
+                              <span className="text-emerald-700">1. Aday</span>
+                            )}
+                            {!isTopPick && recBadge && (
+                              <span
+                                className={
+                                  recBadge.text === 'Değerli Sürpriz'
+                                    ? 'text-amber-700'
+                                    : recBadge.text === 'Şişmiş Fav Riski'
+                                      ? 'text-rose-700'
+                                      : 'text-emerald-700'
+                                }
+                              >
+                                {recBadge.text === 'Değerli Sürpriz'
+                                  ? 'Değer'
+                                  : recBadge.text === 'Şişmiş Fav Riski'
+                                    ? 'Risk'
+                                    : 'Onay'}
+                              </span>
+                            )}
+                            {!isTopPick && isSurprise && (
+                              <span className="text-amber-700">Sürpriz</span>
+                            )}
+                            {horse.scoreBreakdown?.longLayoffSeverity === 'risk' && (
+                              <span
+                                className="text-rose-700"
+                                title={horse.scoreBreakdown.longLayoffWarning}
+                              >
+                                {horse.daysSinceLastRace}g Ara Riski
+                              </span>
+                            )}
+                            {horse.scoreBreakdown?.longLayoffSeverity === 'dinclik' && (
+                              <span
+                                className="text-emerald-700"
+                                title={horse.scoreBreakdown.longLayoffWarning}
+                              >
+                                Dinçlik
+                              </span>
+                            )}
+                          </div>
+                        )}
                     </div>
                   </div>
 

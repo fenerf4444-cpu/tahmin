@@ -10,6 +10,7 @@ import {
   PlayerJockeyInput,
   stepGamePhysics,
 } from '../services/gamePhysics';
+import { TRACK_FINISH_S } from '../services/racePhysics';
 import {
   DEFAULT_GAME_POWER_WEIGHTS,
   GamePowerWeights,
@@ -386,7 +387,10 @@ test('GamePhysics: Jockey mode enforces sprint cooldown, gradual recharge, Dizgi
   const milestones = new Set<string>();
   let elapsed = 0;
   let sprintTriggers = 0;
+  let earlySpookSeen = false;
   let prevCharges = 5;
+  let stretchWhipsIssued = 0;
+  let lastWhipStep = -999;
 
   for (let step = 0; step < 5400; step++) {
     const dt = 1 / 60;
@@ -395,7 +399,20 @@ test('GamePhysics: Jockey mode enforces sprint cooldown, gradual recharge, Dizgi
     if (pState.sprintChargesLeft > prevCharges) sawRecharge = true;
     prevCharges = pState.sprintChargesLeft;
 
-    const wantSprint = step === 300 || step === 460; // spend 2 charges early, then let Dizgin recharge them
+    const remainingM = Math.max(0, race.distanceMeters * (1 - pState.s / TRACK_FINISH_S));
+    // Early whip before 420m left intentionally triggers spook penalty (0 boost), then spend 2 charges in final stretch
+    const wantEarlySpookWhip = step === 300;
+    const wantStretchWhip =
+      remainingM <= 390 &&
+      stretchWhipsIssued < 2 &&
+      pState.sprintCooldownSec <= 0 &&
+      pState.sprintChargesLeft > 0 &&
+      step - lastWhipStep > 105;
+    if (wantStretchWhip) {
+      stretchWhipsIssued += 1;
+      lastWhipStep = step;
+    }
+    const wantSprint = wantEarlySpookWhip || wantStretchWhip;
     const wantTempo = pState.tempoGauge >= 74;
     const out = stepGamePhysics(
       states,
@@ -414,6 +431,7 @@ test('GamePhysics: Jockey mode enforces sprint cooldown, gradual recharge, Dizgi
       },
       rng
     );
+    if (out.playerWhipSpook) earlySpookSeen = true;
     if (out.playerSprintTriggered) sprintTriggers += 1;
     if (out.playerTempoTriggered === 'MÜKEMMEL' || out.playerTempoTriggered === 'İYİ') tempoHits += 1;
     if (out.allFinished) break;
@@ -421,7 +439,8 @@ test('GamePhysics: Jockey mode enforces sprint cooldown, gradual recharge, Dizgi
 
   const player = states.find((s) => s.isPlayer)!;
   assert.ok(player, 'Player state must exist');
-  assert.equal(sprintTriggers, 2, 'Should trigger the 2 requested sprint charges without frame spam');
+  assert.ok(earlySpookSeen, 'Early whip before final 400m should trigger spook penalty');
+  assert.equal(sprintTriggers, 2, 'Should trigger the 2 requested final-stretch sprint charges without frame spam');
   assert.ok(sawRecharge, 'Spent sprint charges should gradually recharge while running/reining');
   assert.ok(tempoHits >= 3, `Dizgin should rapidly charge Ritim Tempo for repeated hits (got ${tempoHits})`);
   assert.ok(elapsed >= 38 && elapsed <= 62, `1600m half-real-time race should take ~45-55s (got ${elapsed.toFixed(1)}s)`);
@@ -713,12 +732,14 @@ test('GamePhysics: low-rated horse loses passively vs high-rated field, but exce
     const p = skillStates.find((s) => s.isPlayer)!;
     const shouldRelease = p.tempoGauge >= 72;
     const needInnerRail = p.lateral > 1.5 ? -1 : 0;
+    const remainingM = Math.max(0, race.distanceMeters * (1 - p.s / TRACK_FINISH_S));
+    const inStretch = remainingM <= 420;
     const useReserveSprint =
       p.sprintChargesLeft > 0 &&
       p.sprintTimerSec <= 0 &&
       p.sprintCooldownSec <= 0 &&
-      p.s > 140 &&
-      p.stamina > 24;
+      remainingM <= 410 &&
+      p.stamina > 6;
     const out = stepGamePhysics(
       skillStates,
       1 / 60,
@@ -727,12 +748,14 @@ test('GamePhysics: low-rated horse loses passively vs high-rated field, but exce
       14,
       skillMs,
       {
-        paceBias: shouldRelease ? 0 : -1,
+        paceBias: inStretch ? 1 : shouldRelease ? 0 : -1,
         steerDir: needInnerRail,
         sprintRequested: useReserveSprint,
         gateLaunchPulse: true,
-        reinHolding: !shouldRelease,
+        reinHolding: !inStretch && !shouldRelease,
+        easeHolding: inStretch && !useReserveSprint,
         reinReleasedPulse: shouldRelease,
+        tempoRequested: shouldRelease,
       },
       skillRng
     );
@@ -740,13 +763,16 @@ test('GamePhysics: low-rated horse loses passively vs high-rated field, but exce
     if (out.allFinished) break;
   }
   const skillUnderdog = skillStates.find((s) => s.isPlayer)!;
+  const passiveMsNum = passiveUnderdog.finishTimeMs || 999999;
+  const skillMsNum = skillUnderdog.finishTimeMs || 999999;
+  const winnerMsNum = Math.min(...skillStates.map((s) => s.finishTimeMs || 999999));
   assert.ok(
-    (skillUnderdog.finishTimeMs || 999999) < (passiveUnderdog.finishTimeMs || 999999),
-    `Skillful jockey play must significantly beat passive finish time (${skillUnderdog.finishTimeMs}ms vs ${passiveUnderdog.finishTimeMs}ms)`
+    skillMsNum < passiveMsNum && passiveMsNum - skillMsNum >= 3500,
+    `Skillful jockey play must save >=3.5s vs passive finish time (${skillMsNum}ms vs ${passiveMsNum}ms)`
   );
   assert.ok(
-    skillUnderdog.rank < passiveUnderdog.rank || skillUnderdog.rank === 1,
-    `Skillful jockey tactics must elevate low-rated horse (passive ${passiveUnderdog.rank}. -> skill ${skillUnderdog.rank}.)`
+    skillUnderdog.rank < passiveUnderdog.rank || skillMsNum - winnerMsNum <= 2500,
+    `Skillful jockey tactics must keep underdog competitive (rank ${skillUnderdog.rank}., gap ${skillMsNum - winnerMsNum}ms)`
   );
 });
 

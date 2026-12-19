@@ -382,7 +382,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
         onPointerUp={handleJoyUp}
         onPointerCancel={handleJoyUp}
         className={`relative rounded-full clay-card-dark flex items-center justify-center touch-none cursor-pointer ${
-          isCompactLandscape ? 'w-11 h-11' : 'w-12 h-12'
+          isCompactLandscape ? 'w-14 h-14' : 'w-14 h-14'
         }`}
         aria-label="Kulvar Yönlendirme Analog Çubuk"
       >
@@ -437,7 +437,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
             }}
             onPointerLeave={() => controllerRef.current?.setLookYaw(0)}
             onPointerCancel={() => controllerRef.current?.setLookYaw(0)}
-            className="min-h-[26px] px-2 rounded-full clay-card-dark text-[9px] font-extrabold text-slate-100 whitespace-nowrap"
+            className="min-h-[34px] px-2.5 rounded-full clay-card-dark text-[9.5px] font-extrabold text-slate-100 whitespace-nowrap touch-none"
           >
             <Eye className="w-2.5 h-2.5 inline mr-0.5" />Q
           </button>
@@ -453,7 +453,7 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
             }}
             onPointerLeave={() => controllerRef.current?.setLookYaw(0)}
             onPointerCancel={() => controllerRef.current?.setLookYaw(0)}
-            className="min-h-[26px] px-2 rounded-full clay-card-dark text-[9px] font-extrabold text-slate-100 whitespace-nowrap"
+            className="min-h-[34px] px-2.5 rounded-full clay-card-dark text-[9.5px] font-extrabold text-slate-100 whitespace-nowrap touch-none"
           >
             E<Eye className="w-2.5 h-2.5 inline ml-0.5" />
           </button>
@@ -546,8 +546,8 @@ export const RaceHudOverlay: React.FC<RaceHudOverlayProps> = ({
           }}
           aria-label="Denge Kontrolü (Basılı Tut)"
           title="Basılı Tut: Barı yeşil alanda tutarak stamina koru ve viraj çıkışında hız kazan (Space)"
-          className={`relative overflow-visible rounded-full flex items-center justify-center transition-transform active:scale-92 select-none drop-shadow-[0_10px_18px_rgba(12,24,48,0.52)] ${
-            isCompactLandscape || isNarrowPortrait ? 'w-[68px] h-[68px]' : 'w-[78px] h-[78px]'
+          className={`relative overflow-visible rounded-full flex items-center justify-center transition-transform active:scale-92 select-none touch-none drop-shadow-[0_10px_18px_rgba(12,24,48,0.52)] ${
+            isCompactLandscape || isNarrowPortrait ? 'w-[74px] h-[74px]' : 'w-[82px] h-[82px]'
           }`}
         >
           <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full pointer-events-none">

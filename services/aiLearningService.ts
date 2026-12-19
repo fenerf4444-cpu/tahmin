@@ -515,7 +515,7 @@ export async function requestAiPostRaceAutopsy(
     'Content-Type': 'application/json',
   };
   if (userGeminiApiKey && userGeminiApiKey.trim()) {
-    headers['x-user-gemini-key'] = userGeminiApiKey.trim();
+    headers['X-Gemini-Api-Key'] = userGeminiApiKey.trim();
   }
 
   const res = await fetch('/api/ai-learning/analyze-race', {
@@ -537,6 +537,104 @@ export async function requestAiPostRaceAutopsy(
     memory: normalizeAiLearningMemory(data.memory),
     model: data.model,
   };
+}
+
+export interface InstantAutopsySummary {
+  headline: string;
+  signals: string[];
+  actionTip: string;
+}
+
+/**
+ * Zero-latency deterministic surprise autopsy summarizing hidden pre-race clues
+ * (tight prior finish margins, own-jockey gallop, layoff/dinçlik peak, gate draw bias,
+ * and weight/HP relief) when official results arrive before a full AI autopsy is requested.
+ */
+export function buildInstantAutopsySummary(
+  race: Race,
+  hippodrome: Pick<Hippodrome, 'date' | 'key' | 'city' | 'name'>
+): InstantAutopsySummary | null {
+  const diag = computeDeterministicPostRaceDiagnostics(race, hippodrome);
+  if (!diag || !diag.winner) return null;
+
+  const w = diag.winner;
+  const signals: string[] = [];
+
+  // 1) Tight hidden finish margin in recent 3 starts despite unplaced finish
+  const tightClose = (w.pastRaces || [])
+    .slice(0, 3)
+    .find(
+      (pr) =>
+        pr.position >= 4 &&
+        ((typeof pr.secondsBehindWinner === 'number' && pr.secondsBehindWinner > 0 && pr.secondsBehindWinner <= 1.2) ||
+          (typeof pr.margin === 'string' && /^(?:[0-2]\s*(?:boy|by)|[1-2](?:\.|,)\d|baş|burun|yarım)/i.test(pr.margin.trim())))
+    );
+  if (tightClose) {
+    const gapTxt =
+      typeof tightClose.secondsBehindWinner === 'number'
+        ? `${tightClose.secondsBehindWinner.toFixed(2)} sn`
+        : tightClose.margin || 'yakın fark';
+    signals.push(
+      `Gizli Yakın Koşu: Son yarışlarından birinde ${tightClose.position}. olsa da liderin yalnızca ${gapTxt} gerisinde bitirmişti.`
+    );
+  }
+
+  // 2) Own-jockey gallop readiness
+  if (w.scoreBreakdown?.workoutReadiness?.raceJockeyWorked) {
+    signals.push(`Jokeyli İdman: Yarıştaki jokeyi bizzat galobuna bindi (${w.scoreBreakdown.workoutReadiness.label}).`);
+  } else if (w.scoreBreakdown?.workoutReadiness?.preRaceWorked) {
+    signals.push(`Taze İdman: Koşu öncesi hazırlık çalışması kayıtlıydı (${w.scoreBreakdown.workoutReadiness.label}).`);
+  }
+
+  // 3) Layoff / Dinçlik peak signal
+  if (w.scoreBreakdown?.longLayoffSeverity === 'dinclik') {
+    signals.push(`Dinçlik Etkisi: ${w.daysSinceLastRace} günlük araya rağmen dinçlik koşularında etkili profil sergiliyordu.`);
+  } else if (w.daysSinceLastRace >= 12 && w.daysSinceLastRace <= 28) {
+    signals.push(`İdeal Ara: ${w.daysSinceLastRace} gün ile formunu koruyan ideal dinlenme aralığındaydı.`);
+  }
+
+  // 4) Sprint gate / kulvar bias on short trips
+  const gateNum = w.startGate || parseInt(String(w.startNumber || ''), 10);
+  if (race.distanceMeters > 0 && race.distanceMeters <= 1400 && gateNum >= 1 && gateNum <= 3) {
+    signals.push(`İç Kulvar Avantajı: ${race.distanceMeters}m sürat/orta mesafede ${gateNum}. kulvardan ekonomik koşma fırsatı buldu.`);
+  } else if (race.distanceMeters >= 1900 && gateNum >= 8) {
+    signals.push(`Uzun Mesafe Sabır: ${race.distanceMeters}m uzun koşuda dış kulvardan baskısız viraja girme avantajı yakaladı.`);
+  }
+
+  // 5) Fundamental vs Market gap signal
+  const edge = w.scoreBreakdown?.modelVsMarketEdgePct ?? 0;
+  if (edge >= 2.0) {
+    signals.push(`Değer Sinyali: Saf güç modeli kazanana AGF'nin +${edge.toFixed(1)} puan üzerinde olasılık veriyordu.`);
+  } else if (diag.top1Predicted && diag.top1Predicted.id !== w.id && (diag.top1FinishRank || 99) >= 4) {
+    const favLayoff = diag.top1Predicted.scoreBreakdown?.longLayoffSeverity === 'risk';
+    signals.push(
+      favLayoff
+        ? `Favori Zayıflığı: 1. aday ${diag.top1Predicted.name} uzun ara riskiyle yarışa çıkmıştı.`
+        : `Favori Sapması: 1. aday ${diag.top1Predicted.name} ${diag.top1FinishRank || '-'}. sırada kalarak koşunun sürprize açılmasına yol açtı.`
+    );
+  }
+
+  if (signals.length === 0) {
+    signals.push(
+      `Grup Dengesi: #${w.startNumber} ${w.name}, yarış içi tempo ve son düzlük etkinliğiyle tahmin sırasını aşarak ${diag.winnerGanyan > 0 ? `${diag.winnerGanyan.toFixed(2)} ganyanla` : ''} kazandı.`
+    );
+  }
+
+  const headline =
+    diag.surpriseSeverity === 'MAJOR'
+      ? `Otomatik Sürpriz Otopsisi: #${w.startNumber} ${w.name} (${diag.predictedRankOfWinner}. tahminden 1.'liğe)`
+      : diag.surpriseSeverity === 'MODERATE'
+        ? `Otomatik Koşu Özeti: #${w.startNumber} ${w.name} öne çıkan sinyallerle kazandı`
+        : `Otomatik Doğrulama: #${w.startNumber} ${w.name} beklenen sinyalleri teyit etti`;
+
+  const actionTip =
+    diag.recommendedPatternHint === 'LIGHTWEIGHT_HANDICAP'
+      ? 'Sonraki handikap koşularda grup ortalamasının 2+ kg altındaki yakın bitiren safkanları kontrol edin.'
+      : diag.recommendedPatternHint === 'SPARSE_HISTORY_DEVELOPING'
+        ? 'Az koşulu genç safkanlarda idman/galop verisi ve yakın bitiriş farklarına ek dikkat verin.'
+        : 'Son 3 koşusunda 5.-8. olsa da lidere 1.2 sn altında kalan safkanları sürpriz aday havuzuna ekleyin.';
+
+  return { headline, signals, actionTip };
 }
 
 export interface HorseLearningEvaluationContext {

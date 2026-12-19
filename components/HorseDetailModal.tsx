@@ -1438,6 +1438,127 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
                   </section>
                 )}
 
+                {/* Per-Horse Factor Breakdown & Risk Flags */}
+                {breakdown && (breakdown.factors?.length > 0 || breakdown.longLayoffWarning || breakdown.reconciliationTag || breakdown.workoutReadiness || breakdown.dataQualityGrade) && (
+                  <section className="neu-card rounded-xl sm:rounded-2xl p-3 sm:p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-bold text-slate-900">
+                        <Gauge className="w-3.5 h-3.5 text-indigo-600 shrink-0" strokeWidth={2.2} />
+                        <span>Skor Kırılımı &amp; Risk Kontrolü</span>
+                      </h4>
+                      {breakdown.dataQualityGrade && (
+                        <span
+                          className={`font-mono text-[10.5px] font-bold px-2 py-0.5 rounded-md ${
+                            breakdown.dataQualityGrade === 'A'
+                              ? 'bg-emerald-500/15 text-emerald-800'
+                              : breakdown.dataQualityGrade === 'B'
+                                ? 'bg-blue-500/15 text-blue-800'
+                                : 'bg-amber-500/20 text-amber-900'
+                          }`}
+                        >
+                          Veri Kalitesi: {breakdown.dataQualityGrade}
+                          {typeof breakdown.dataQualityScore === 'number' ? ` (${breakdown.dataQualityScore}p)` : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    {breakdown.factors && breakdown.factors.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {breakdown.factors.map((f, fIdx) => {
+                          const safeMax = Math.max(1, f.max || 1);
+                          const pct = Math.max(0, Math.min(100, Math.round((f.score / safeMax) * 100)));
+                          const barColor =
+                            pct >= 72
+                              ? 'bg-emerald-600'
+                              : pct >= 48
+                                ? 'bg-blue-600'
+                                : pct >= 28
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-500';
+                          return (
+                            <div key={`fac-${f.key || f.label}-${fIdx}`} className="neu-inset-sm rounded-xl p-2.5 space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-display font-bold text-slate-800 truncate">{f.label}</span>
+                                <span className="font-mono font-extrabold text-slate-900 tabular-nums shrink-0">
+                                  {f.score.toFixed(1)}/{safeMax.toFixed(0)}
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 rounded-full bg-slate-300/70 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${barColor}`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              {f.note && (
+                                <p className="text-[10.5px] text-slate-600 leading-snug">{f.note}</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Risk & Opportunity Flags */}
+                    {(breakdown.longLayoffWarning ||
+                      breakdown.reconciliationTag ||
+                      breakdown.workoutReadiness?.label ||
+                      (breakdown.surpriseSignals && breakdown.surpriseSignals.length > 0)) && (
+                      <div className="pt-2 border-t border-slate-300/60 space-y-1.5 text-[11px]">
+                        <div className="flex flex-wrap gap-1.5">
+                          {breakdown.reconciliationTag && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md font-bold ${
+                                breakdown.reconciliationTag === 'Şişmiş Favori Riski'
+                                  ? 'bg-rose-500/15 text-rose-800'
+                                  : breakdown.reconciliationTag === 'Değerli Sürpriz'
+                                    ? 'bg-amber-500/20 text-amber-900'
+                                    : 'bg-emerald-500/15 text-emerald-800'
+                              }`}
+                            >
+                              {breakdown.reconciliationTag}
+                            </span>
+                          )}
+                          {breakdown.workoutReadiness?.label && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md font-bold ${
+                                breakdown.workoutReadiness.raceJockeyWorked
+                                  ? 'bg-emerald-500/15 text-emerald-800'
+                                  : breakdown.workoutReadiness.preRaceWorked
+                                    ? 'bg-blue-500/15 text-blue-800'
+                                    : 'bg-slate-300/50 text-slate-700'
+                              }`}
+                            >
+                              İdman: {breakdown.workoutReadiness.label}
+                            </span>
+                          )}
+                          {breakdown.postMonthStateLabel && (
+                            <span className="px-2 py-0.5 rounded-md font-bold bg-indigo-500/15 text-indigo-800">
+                              {breakdown.postMonthStateLabel}
+                            </span>
+                          )}
+                        </div>
+                        {breakdown.longLayoffWarning && (
+                          <div
+                            className={`rounded-lg px-2.5 py-1.5 font-medium ${
+                              breakdown.longLayoffSeverity === 'risk'
+                                ? 'bg-rose-500/10 text-rose-900'
+                                : 'bg-emerald-500/10 text-emerald-900'
+                            }`}
+                          >
+                            {breakdown.longLayoffWarning}
+                          </div>
+                        )}
+                        {breakdown.surpriseSignals && breakdown.surpriseSignals.length > 0 && (
+                          <div className="text-[10.5px] text-amber-900 bg-amber-500/10 rounded-lg px-2.5 py-1.5">
+                            <span className="font-bold">Sürpriz Sinyalleri:</span>{' '}
+                            {breakdown.surpriseSignals.slice(0, 3).join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
+
                 {/* Career & Surface Summary */}
                 {surfaceStats.length > 0 && (
                   <section className="neu-card rounded-xl sm:rounded-2xl overflow-hidden">

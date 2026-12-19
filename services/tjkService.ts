@@ -71,7 +71,7 @@ let warmHistoryPromise: Promise<void> | null = null;
 export function warmHorseHistoryCacheFromDb(): Promise<void> {
   if (typeof window === 'undefined') return Promise.resolve();
   if (warmHistoryPromise) return warmHistoryPromise;
-  warmHistoryPromise = loadAllCachedHorseHistories(400)
+  warmHistoryPromise = loadAllCachedHorseHistories(800)
     .then((entries) => {
       entries.forEach((entry) => {
         if (!entry?.horseId) return;
@@ -1058,7 +1058,7 @@ export async function enrichRaceWithHistories(
 
   let completed = 0;
   const historyMap = new Map<string, HorseHistoryData>();
-  const concurrency = 4;
+  const concurrency = 6;
   let cursor = 0;
 
   async function worker() {
@@ -1120,6 +1120,48 @@ export async function enrichRaceWithHistories(
     hippoBenchmarks,
     referenceDateYmd: updatedRace.raceDate,
     monteCarloIterations: 5000,
+  });
+}
+
+/**
+ * Non-blocking background prefetch for adjacent race horse histories so switching
+ * races feels instantaneous without stalling the active race view.
+ */
+const activePrefetchRaceKeys = new Set<string>();
+export function prefetchRaceHistories(race: Race | undefined | null): void {
+  if (!race || !race.horses?.length) return;
+  const raceKey = `${race.raceDate || ''}_${race.code || race.number}`;
+  if (activePrefetchRaceKeys.has(raceKey)) return;
+
+  const uncached = race.horses.filter(
+    (h) =>
+      !h.scratched &&
+      h.id &&
+      h.id !== '0' &&
+      /^\d+$/.test(h.id) &&
+      !horseHistoryCache.has(h.id) &&
+      !inFlightHistory.has(h.id)
+  );
+  if (uncached.length === 0) return;
+
+  activePrefetchRaceKeys.add(raceKey);
+  let cursor = 0;
+  const workerCount = Math.min(2, uncached.length);
+
+  const worker = async () => {
+    while (cursor < uncached.length) {
+      const idx = cursor++;
+      const horse = uncached[idx];
+      try {
+        await fetchHorseHistoryDetail(horse.id);
+      } catch {
+        // Silently swallow background prefetch errors
+      }
+    }
+  };
+
+  void Promise.all(Array.from({ length: workerCount }, () => worker())).finally(() => {
+    activePrefetchRaceKeys.delete(raceKey);
   });
 }
 
@@ -1865,7 +1907,7 @@ export const fetchRacingData = async (
         const bgResults: Hippodrome[] = new Array(initialHippos.length);
         let bgCompleted = 0;
         let cursor = 0;
-        const workerCount = Math.min(2, initialHippos.length);
+        const workerCount = Math.min(3, initialHippos.length);
 
         const bgWorker = async () => {
           while (cursor < initialHippos.length) {

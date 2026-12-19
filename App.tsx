@@ -28,6 +28,7 @@ import {
   fetchRacingData,
   getDateString,
   pickClosestUpcomingRaceIndex,
+  prefetchRaceHistories,
   raceHasOfficialResults,
   recalculateAllPrograms,
   sortHippodromesByClosestTime,
@@ -3156,6 +3157,10 @@ const App: React.FC = () => {
       .finally(() => {
         inFlightEnrichKeysRef.current.delete(activeEnrichIdentity);
         setIsEnriching(false);
+        const nextRace = hippo.races?.[targetRaceIdx + 1];
+        if (nextRace) {
+          prefetchRaceHistories(nextRace);
+        }
       });
   }, [
     activeEnrichIdentity,

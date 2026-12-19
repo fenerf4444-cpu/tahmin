@@ -450,7 +450,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
       (window.matchMedia?.('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 640);
     const maxDprCap = isCompactGpu || isConstrainedCaps ? 1.5 : 2;
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: !isSoftwareGl && !(isCompactGpu && (effectiveQuality === 'low' || isConstrainedCaps)),
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -468,6 +468,7 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     renderer.setSize(w, h);
+    renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
 
     let isContextLost = renderer.getContext().isContextLost();
@@ -2149,14 +2150,22 @@ export const RaceCanvas3D: React.FC<RaceCanvas3DProps> = ({
         if (frameTick % 90 === 0 && frameTick > 0) {
           const maxTargetDpr = Math.min(
             window.devicePixelRatio || 1,
-            settingsRef.current.graphicsQuality === 'low' ? 1 : 2
+            settingsRef.current.graphicsQuality === 'low' ? 1 : maxDprCap
           );
-          if (frameTimeEmaMs > 22.5 && currentDprScale > 0.78) {
+          const downscaleThresholdMs = isCompactGpu ? 19.5 : 22.5;
+          if (frameTimeEmaMs > downscaleThresholdMs && currentDprScale > 0.78) {
             currentDprScale = Math.max(0.75, Math.round((currentDprScale - 0.15) * 100) / 100);
             renderer.setPixelRatio(currentDprScale);
           } else if (frameTimeEmaMs < 13.0 && currentDprScale < maxTargetDpr) {
             currentDprScale = Math.min(maxTargetDpr, Math.round((currentDprScale + 0.1) * 100) / 100);
             renderer.setPixelRatio(currentDprScale);
+          }
+          if (isCompactGpu) {
+            if (frameTimeEmaMs > 28 && renderer.shadowMap.enabled) {
+              renderer.shadowMap.enabled = false;
+            } else if (frameTimeEmaMs < 14 && !renderer.shadowMap.enabled && effectiveQuality !== 'low') {
+              renderer.shadowMap.enabled = true;
+            }
           }
         }
       }

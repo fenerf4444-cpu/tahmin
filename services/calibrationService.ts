@@ -484,6 +484,8 @@ function evaluateObjective(
 
   let domesticWeightedLogLossSum = 0;
   let domesticCount = 0;
+  let foreignWeightedLogLossSum = 0;
+  let foreignCount = 0;
 
   const calSamples: Array<{ prob: number; won: boolean }> = [];
 
@@ -536,6 +538,9 @@ function evaluateObjective(
     if (isDomestic) {
       domesticWeightedLogLossSum += raceLogLoss;
       domesticCount++;
+    } else {
+      foreignWeightedLogLossSum += raceLogLoss;
+      foreignCount++;
     }
     brierSum += raceBrier;
 
@@ -614,8 +619,13 @@ function evaluateObjective(
   };
 
   // Composite quantitative objective: rewards ranking accuracy, upset capture, low LogLoss/Brier,
-  // with domestic focus check so optimization stays calibrated for Turkish hippodromes.
+  // while balancing domestic TJK vs foreign tracks to prevent cross-domain overfitting.
   const domesticLogLoss = domesticCount > 0 ? domesticWeightedLogLossSum / domesticCount : logLoss;
+  const foreignLogLoss = foreignCount > 0 ? foreignWeightedLogLossSum / foreignCount : logLoss;
+  const domainGapPenalty =
+    domesticCount >= 10 && foreignCount >= 10
+      ? Math.abs(domesticLogLoss - foreignLogLoss) * 2.5
+      : 0;
 
   const objective =
     top1WinRatePct * 0.34 +
@@ -625,6 +635,7 @@ function evaluateObjective(
     meanWinnerRank * 7.2 -
     logLoss * 11.0 -
     domesticLogLoss * 5.0 -
+    domainGapPenalty -
     brierScore * 12.0;
 
   return {
