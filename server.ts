@@ -492,6 +492,21 @@ const upstreamWaiters: Array<() => void> = [];
 let directCooldownUntil = 0;
 let directThrottleStreak = 0;
 const upstreamNegativeCache = new Map<string, { until: number; status: number }>();
+const upstreamStats = new Map<string, { count: number; lastAt: number }>();
+
+function recordUpstreamStat(url: string, isRelayCall: boolean, status: number | 'ERR'): void {
+  let host = 'relay';
+  if (!isRelayCall) {
+    try {
+      host = new URL(url).host;
+    } catch {
+      host = 'unknown';
+    }
+  }
+  const key = `${isRelayCall ? 'relay' : 'direct'} ${host} -> ${status}`;
+  const prev = upstreamStats.get(key);
+  upstreamStats.set(key, { count: (prev?.count || 0) + 1, lastAt: Date.now() });
+}
 
 async function acquireUpstreamSlot(): Promise<boolean> {
   if (upstreamActive >= UPSTREAM_MAX_CONCURRENT) {
@@ -580,6 +595,7 @@ async function fetchUpstreamWithFallback(
       const resp = await fetch(u, { signal: controller.signal, headers });
       const body = await resp.text();
       const valid = resp.ok && body.length > 0 && !isUpstreamGatewayErrorBody(body);
+      recordUpstreamStat(u, isRelayCall, resp.status);
       if (!isRelayCall) {
         if (resp.status === 429 || resp.status === 403) {
           noteDirectThrottled(resp.headers.get('retry-after'));
@@ -589,6 +605,7 @@ async function fetchUpstreamWithFallback(
       }
       return { ok: valid, status: resp.status, body: valid ? body : '' };
     } catch {
+      recordUpstreamStat(u, isRelayCall, 'ERR');
       return { ok: false, status: 502, body: '' };
     } finally {
       clearTimeout(timer);
@@ -3026,6 +3043,80 @@ async function startServer() {
     const token = extractBearerToken(req);
     if (token) adminSessions.delete(token);
     res.json({ success: true });
+  });
+
+  // Read-only diagnostics: what does THIS server get back from TJK (directly and via the relay)?
+  let diagCache: { at: number; body: string } | null = null;
+  app.get('/api/diag/upstream', async (req, res) => {
+    res.type('application/json');
+    if (diagCache && Date.now() - diagCache.at < 60_000) {
+      res.send(diagCache.body);
+      return;
+    }
+    const rawId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const horseId = /^\d{1,12}$/.test(rawId) ? rawId : '112903';
+    const probe = async (label: string, url: string, viaRelay: boolean) => {
+      const relayBase = viaRelay ? resolveProtectedRelayBase() : '';
+      const finalUrl = viaRelay ? (relayBase ? `${relayBase}${encodeURIComponent(url)}` : '') : url;
+      if (!finalUrl) return { label, skipped: 'relay not configured' };
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const resp = await fetch(finalUrl, {
+          signal: controller.signal,
+          headers: {
+            Accept: 'text/html,application/xhtml+xml,application/json,text/plain,*/*',
+            'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          },
+        });
+        const text = await resp.text();
+        return {
+          label,
+          status: resp.status,
+          ms: Date.now() - startedAt,
+          bytes: text.length,
+          looksLikeHistoryPage: /queryTable/i.test(text),
+          looksLikeJson: /^\s*[\[{]/.test(text),
+          retryAfter: resp.headers.get('retry-after'),
+          server: resp.headers.get('server'),
+          preview: text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160),
+        };
+      } catch (err) {
+        return {
+          label,
+          error: err instanceof Error ? err.name : 'error',
+          ms: Date.now() - startedAt,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const todayYmd = getServerRetentionCutoffYmd(0);
+    const probes = await Promise.all([
+      probe('history_direct', `${UPSTREAM_HISTORY_BASE}${horseId}`, false),
+      probe('history_via_relay', `${UPSTREAM_HISTORY_BASE}${horseId}`, true),
+      probe('program_list_direct', `${UPSTREAM_PROGRAM_BASE}/${todayYmd}/yarislar.json`, false),
+    ]);
+    const body = JSON.stringify(
+      {
+        checkedAt: new Date().toISOString(),
+        horseId,
+        directCoolingDown: isDirectCoolingDown(),
+        directCooldownSecondsLeft: Math.max(0, Math.round((directCooldownUntil - Date.now()) / 1000)),
+        probes,
+        recentRealTraffic: Array.from(upstreamStats.entries())
+          .map(([key, v]) => ({ key, count: v.count, lastAt: new Date(v.lastAt).toISOString() }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 20),
+      },
+      null,
+      2
+    );
+    diagCache = { at: Date.now(), body };
+    res.send(body);
   });
 
   app.get('/api/feed-relay', async (req, res) => {
