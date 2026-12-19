@@ -441,7 +441,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
                 </div>
               </div>
             ) : (
-              <p className="text-[11px] text-slate-600 truncate">
+              <p className="hidden sm:block text-[11px] text-slate-600 truncate">
                 At detayları, koşu yorumları ve Altılı şablonları güncel bültenden hazırlanır
                 {lastCalibratedAt
                   ? ` · ${new Date(lastCalibratedAt).toLocaleTimeString('tr-TR', {
@@ -537,7 +537,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
               <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] font-extrabold uppercase shrink-0">
                 Yaklaşan
               </span>
-              <span className="font-display text-xs sm:text-sm font-extrabold truncate">
+              <span className="font-display text-xs sm:text-sm font-extrabold shrink-0 whitespace-nowrap">
                 {upcomingRace.number}. Koşu · {upcomingRace.time}
               </span>
               <span className="font-mono text-[11px] text-slate-300 truncate">
@@ -556,7 +556,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenProgramAtRace(activeSimRaceIdx)}
-                className="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10.5px] font-bold"
+                className="hidden sm:inline-block px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10.5px] font-bold"
               >
                 Programa Git →
               </button>
@@ -1124,7 +1124,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
                   isFullSixHit ? 'ring-2 ring-emerald-500 shadow-lg' : ''
                 }`}
               >
-                <div>
+                <div className="flex flex-col flex-1">
                   {isFullSixHit && (
                     <div className="bg-emerald-600 text-white px-4 py-1.5 flex items-center justify-between gap-2 text-[11px] font-extrabold font-mono">
                       <span className="inline-flex items-center gap-1.5">
@@ -1238,7 +1238,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
                   </div>
 
                   {/* Per-Leg Clean Breakdown */}
-                  <div className="p-4 space-y-3">
+                  <div className="p-4 flex flex-col flex-1 gap-3">
                   <div className="divide-y divide-slate-300/50">
                     {tpl.legs.map((leg, lIdx) => {
                       const outcome = legOutcomes[lIdx];
@@ -1377,7 +1377,7 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
                   </div>
 
                   {/* Classic 6-Column Altılı Kupon Şablon Tablosu */}
-                  <div className="rounded-xl border border-emerald-700/35 bg-white/95 overflow-hidden shadow-sm">
+                  <div className="mt-auto rounded-xl border border-emerald-700/35 bg-white/95 overflow-hidden shadow-sm">
                     <div className="bg-emerald-700 text-white px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold">
                       <span className="truncate">
                         {currentHippodrome.city || currentHippodrome.name} · {tpl.title} Şablonu

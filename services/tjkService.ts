@@ -1467,7 +1467,7 @@ async function enrichSingleHippodromeBackground(
   const weatherInfo: WeatherInfo | undefined = hippo.weather
     ? {
         ...hippo.weather,
-        temperature: feedTempMissing && measuredTemp !== null ? measuredTemp : hippo.weather.temperature,
+        temperature: feedTempMissing ? measuredTemp : hippo.weather.temperature,
         hourly: hourlyWeather || hippo.weather.hourly || undefined,
       }
     : hourlyWeather
