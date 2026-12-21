@@ -2324,8 +2324,12 @@ const App: React.FC = () => {
     );
     if (missingHorses.length === 0) return;
 
+    const enrichId = `${activeHippo.date}_${activeHippo.key}_${activeRace.number}`;
+    if (inFlightEnrichKeysRef.current.has(enrichId)) return;
+
     let cancelled = false;
     const timer = window.setTimeout(() => {
+      if (inFlightEnrichKeysRef.current.has(enrichId)) return;
       void (async () => {
         const fetchedMap = new Map<string, Awaited<ReturnType<typeof fetchHorseHistoryDetail>>>();
         let cursor = 0;
@@ -2333,7 +2337,10 @@ const App: React.FC = () => {
           while (!cancelled && cursor < missingHorses.length) {
             const h = missingHorses[cursor++];
             try {
-              const detail = await fetchHorseHistoryDetail(h.id);
+              const detail = await fetchHorseHistoryDetail(h.id, {
+                raceDate: activeRace.raceDate || activeHippo.date,
+                daysSinceLastRace: h.daysSinceLastRace,
+              });
               if (
                 !cancelled &&
                 (detail.pastRaces.length > 0 || detail.gallops.length > 0 || detail.surfaceStats.length > 0)
@@ -2345,9 +2352,7 @@ const App: React.FC = () => {
             }
           }
         };
-        await Promise.all(
-          Array.from({ length: Math.min(3, missingHorses.length) }, () => worker())
-        );
+        await Promise.all([worker()]);
         if (cancelled || fetchedMap.size === 0) return;
 
         setData((prev) => {
@@ -3153,14 +3158,16 @@ const App: React.FC = () => {
             .then(setRaceArchives)
             .catch(handleCloudError);
         }
+        if (hasAnyLoaded) {
+          const nextRace = hippo.races?.[targetRaceIdx + 1];
+          if (nextRace) {
+            prefetchRaceHistories(nextRace);
+          }
+        }
       })
       .finally(() => {
         inFlightEnrichKeysRef.current.delete(activeEnrichIdentity);
         setIsEnriching(false);
-        const nextRace = hippo.races?.[targetRaceIdx + 1];
-        if (nextRace) {
-          prefetchRaceHistories(nextRace);
-        }
       });
   }, [
     activeEnrichIdentity,
@@ -3578,6 +3585,8 @@ const App: React.FC = () => {
       // Silently upgrade with margin/HP/son800 details if not yet enriched
       void fetchHorseHistoryDetail(clickedHorseId, {
         progressive: true,
+        raceDate: targetDate,
+        daysSinceLastRace: horse.daysSinceLastRace,
         onEnriched: (enriched) => {
           if (selectedHorseIdRef.current === clickedHorseId) {
             setSelectedHorseHistory(
@@ -3596,6 +3605,8 @@ const App: React.FC = () => {
     try {
       const detail = await fetchHorseHistoryDetail(clickedHorseId, {
         progressive: true,
+        raceDate: targetDate,
+        daysSinceLastRace: horse.daysSinceLastRace,
         onEnriched: (enriched) => {
           if (selectedHorseIdRef.current === clickedHorseId) {
             setSelectedHorseHistory(

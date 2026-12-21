@@ -478,24 +478,11 @@ interface CachedUpstreamPayload {
 const upstreamFeedCache = new Map<string, CachedUpstreamPayload>();
 const inFlightUpstreamRequests = new Map<string, Promise<{ ok: boolean; status: number; body: string }>>();
 
-// ---- Upstream protection -------------------------------------------------------------
-// TJK sits behind a CDN that answers bursts with a temporary HTTP 429. Hammering it while it is
-// throttling only extends the block, so direct calls are (a) concurrency/spacing limited,
-// (b) paused for a cool-down after a 429, and (c) short-lived negative-cached when they fail.
-const UPSTREAM_MAX_CONCURRENT = 4;
-const UPSTREAM_MIN_SPACING_MS = 120;
-const UPSTREAM_MAX_QUEUE = 80;
-const UPSTREAM_NEGATIVE_TTL_MS = 8_000;
 // A horse's past races only change after it runs again, so successful pages are kept for hours.
 const HISTORY_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
-let upstreamActive = 0;
-let upstreamNextStartAt = 0;
-const upstreamWaiters: Array<() => void> = [];
-let directCooldownUntil = 0;
-let directThrottleStreak = 0;
-const upstreamNegativeCache = new Map<string, { until: number; status: number }>();
-const upstreamStats = new Map<string, { count: number; lastAt: number }>();
 
+// Counts what the TJK hosts really answer (shown by /api/diag/upstream) to make blocks visible.
+const upstreamStats = new Map<string, { count: number; lastAt: number }>();
 function recordUpstreamStat(url: string, isRelayCall: boolean, status: number | 'ERR'): void {
   let host = 'relay';
   if (!isRelayCall) {
@@ -510,42 +497,6 @@ function recordUpstreamStat(url: string, isRelayCall: boolean, status: number | 
   upstreamStats.set(key, { count: (prev?.count || 0) + 1, lastAt: Date.now() });
 }
 
-async function acquireUpstreamSlot(): Promise<boolean> {
-  if (upstreamActive >= UPSTREAM_MAX_CONCURRENT) {
-    if (upstreamWaiters.length >= UPSTREAM_MAX_QUEUE) return false;
-    // The releasing request hands its slot over, so `upstreamActive` is unchanged here.
-    await new Promise<void>((resolve) => upstreamWaiters.push(resolve));
-  } else {
-    upstreamActive++;
-  }
-  const now = Date.now();
-  const startAt = Math.max(now, upstreamNextStartAt);
-  upstreamNextStartAt = startAt + UPSTREAM_MIN_SPACING_MS;
-  if (startAt > now) await sleepMs(startAt - now);
-  return true;
-}
-
-function releaseUpstreamSlot(): void {
-  const next = upstreamWaiters.shift();
-  if (next) next();
-  else upstreamActive = Math.max(0, upstreamActive - 1);
-}
-
-function noteDirectThrottled(retryAfterHeader: string | null): void {
-  directThrottleStreak = Math.min(directThrottleStreak + 1, 4);
-  const retryAfterSec = Number(retryAfterHeader);
-  const backoffMs = 15_000 * 2 ** (directThrottleStreak - 1); // 15s, 30s, 60s, 120s
-  const cooldownMs =
-    Number.isFinite(retryAfterSec) && retryAfterSec > 0
-      ? Math.min(Math.max(retryAfterSec * 1000, 1_000), 3_600_000)
-      : backoffMs;
-  directCooldownUntil = Math.max(directCooldownUntil, Date.now() + cooldownMs);
-}
-
-function isDirectCoolingDown(): boolean {
-  return Date.now() < directCooldownUntil;
-}
-
 function isUpstreamGatewayErrorBody(body: string): boolean {
   if (!body || body.length < 400) {
     return /504 Gateway Time-out|502 Bad Gateway|503 Service|<title>\s*(403|404|502|503|504)\b|Access Denied/i.test(
@@ -553,6 +504,42 @@ function isUpstreamGatewayErrorBody(body: string): boolean {
     );
   }
   return false;
+}
+
+const MAX_TJK_HTML_CONCURRENCY = 2;
+const TJK_HTML_MIN_GAP_MS = 120;
+let activeTjkHtmlRequests = 0;
+let lastTjkHtmlStartMs = 0;
+let tjkHtmlCooldownUntilMs = 0;
+const tjkHtmlWaitQueue: Array<() => void> = [];
+
+function isTjkHtmlHostUrl(u: string): boolean {
+  return /:\/\/www\.tjk\.org\//i.test(u);
+}
+
+function isValidHorseHtml(body: string): boolean {
+  if (!body || body.length < 180) return false;
+  return /<table|queryTable|AtKosuBilgileri|İdman|Idman|Kayıt bulunamadı|bulunamamıştır/i.test(body);
+}
+
+async function acquireTjkHtmlSlot(): Promise<void> {
+  if (activeTjkHtmlRequests >= MAX_TJK_HTML_CONCURRENCY) {
+    await new Promise<void>((resolve) => {
+      tjkHtmlWaitQueue.push(resolve);
+    });
+  }
+  activeTjkHtmlRequests++;
+  const waitMs = Math.max(0, lastTjkHtmlStartMs + TJK_HTML_MIN_GAP_MS - Date.now());
+  if (waitMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+  lastTjkHtmlStartMs = Date.now();
+}
+
+function releaseTjkHtmlSlot(): void {
+  activeTjkHtmlRequests = Math.max(0, activeTjkHtmlRequests - 1);
+  const next = tjkHtmlWaitQueue.shift();
+  if (next) next();
 }
 
 async function fetchUpstreamWithFallback(
@@ -563,26 +550,20 @@ async function fetchUpstreamWithFallback(
   const existing = inFlightUpstreamRequests.get(targetUrl);
   if (existing) return existing;
 
-  const negative = upstreamNegativeCache.get(targetUrl);
-  if (negative && negative.until > Date.now()) {
-    return { ok: false, status: negative.status, body: '' };
-  }
+  const isHtmlHost = isTjkHtmlHostUrl(targetUrl);
 
   const tryOne = async (
     u: string,
     timeoutMs: number,
-    isRelayCall: boolean,
-    onStart?: () => void
+    isRelayCall: boolean
   ): Promise<{ ok: boolean; status: number; body: string }> => {
-    if (!isRelayCall) {
-      if (!(await acquireUpstreamSlot())) return { ok: false, status: 503, body: '' };
-      if (isDirectCoolingDown()) {
-        // Throttled while this request was queued: skip the CDN, let the caller use the relay.
-        releaseUpstreamSlot();
+    const throttledDirect = !isRelayCall && isHtmlHost;
+    if (throttledDirect) {
+      if (Date.now() < tjkHtmlCooldownUntilMs) {
         return { ok: false, status: 429, body: '' };
       }
+      await acquireTjkHtmlSlot();
     }
-    onStart?.();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -591,27 +572,33 @@ async function fetchUpstreamWithFallback(
         : {
             Accept: 'text/html,application/xhtml+xml,application/json,text/plain,*/*',
             'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
+            Referer: 'https://www.tjk.org/TR/YarisSever/Info/Page/GunlukYarisProgrami',
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
           };
       const resp = await fetch(u, { signal: controller.signal, headers });
+      recordUpstreamStat(u, isRelayCall, resp.status);
+      if (throttledDirect && resp.status === 429) {
+        const retryHdr = Number(resp.headers.get('retry-after') || '0');
+        // MerlinCDN sends Retry-After: 1800. Probing earlier only extends the block, so follow it.
+        const cooldownMs =
+          Number.isFinite(retryHdr) && retryHdr > 0
+            ? Math.min(60 * 60_000, Math.max(30_000, retryHdr * 1000))
+            : 120_000;
+        tjkHtmlCooldownUntilMs = Math.max(tjkHtmlCooldownUntilMs, Date.now() + cooldownMs);
+        return { ok: false, status: 429, body: '' };
+      }
       const body = await resp.text();
       const valid = resp.ok && body.length > 0 && !isUpstreamGatewayErrorBody(body);
-      recordUpstreamStat(u, isRelayCall, resp.status);
-      if (!isRelayCall) {
-        if (resp.status === 429 || resp.status === 403) {
-          noteDirectThrottled(resp.headers.get('retry-after'));
-        } else if (valid) {
-          directThrottleStreak = 0;
-        }
-      }
       return { ok: valid, status: resp.status, body: valid ? body : '' };
     } catch {
       recordUpstreamStat(u, isRelayCall, 'ERR');
       return { ok: false, status: 502, body: '' };
     } finally {
       clearTimeout(timer);
-      if (!isRelayCall) releaseUpstreamSlot();
+      if (throttledDirect) {
+        releaseTjkHtmlSlot();
+      }
     }
   };
 
@@ -621,11 +608,6 @@ async function fetchUpstreamWithFallback(
       useRelayFallback && protectedRelayBase
         ? `${protectedRelayBase}${encodeURIComponent(targetUrl)}`
         : null;
-
-    if (isDirectCoolingDown()) {
-      // The CDN is throttling this server: do not touch it, use the relay (if any) or fail fast.
-      return relayUrl ? tryOne(relayUrl, 11500, true) : { ok: false, status: 429, body: '' };
-    }
 
     if (!relayUrl) {
       return tryOne(targetUrl, 5500, false);
@@ -662,13 +644,13 @@ async function fetchUpstreamWithFallback(
         });
       };
 
-      // The hedge clock only starts once the direct call really leaves (not while it queues).
-      let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
-      tryOne(targetUrl, 5500, false, () => {
-        hedgeTimer = setTimeout(startRelay, hedgeAfterMs);
-      }).then((res) => {
+      const hedgeTimer = setTimeout(() => {
+        startRelay();
+      }, hedgeAfterMs);
+
+      tryOne(targetUrl, 5500, false).then((res) => {
         directDone = true;
-        if (hedgeTimer) clearTimeout(hedgeTimer);
+        clearTimeout(hedgeTimer);
         if (!settled && res.ok) {
           settled = true;
           resolve(res);
@@ -686,20 +668,7 @@ async function fetchUpstreamWithFallback(
 
   inFlightUpstreamRequests.set(targetUrl, job);
   try {
-    const result = await job;
-    if (!result.ok) {
-      if (upstreamNegativeCache.size > 2000) {
-        const oldest = upstreamNegativeCache.keys().next().value;
-        if (oldest) upstreamNegativeCache.delete(oldest);
-      }
-      upstreamNegativeCache.set(targetUrl, {
-        until: Date.now() + UPSTREAM_NEGATIVE_TTL_MS,
-        status: result.status === 404 ? 404 : 502,
-      });
-    } else {
-      upstreamNegativeCache.delete(targetUrl);
-    }
-    return result;
+    return await job;
   } finally {
     inFlightUpstreamRequests.delete(targetUrl);
   }
@@ -3107,12 +3076,32 @@ async function startServer() {
       }
     };
     const todayYmd = getServerRetentionCutoffYmd(0);
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const chainDate = /^\d{8}$/.test(rawDate) ? rawDate : todayYmd;
+    const rawKgs = Number(req.query.kgs || 14);
+    const chainKgs = Number.isFinite(rawKgs) && rawKgs > 0 ? Math.round(rawKgs) : 14;
+    const probeEbayiChain = async () => {
+      const startedAt = Date.now();
+      try {
+        const data = await fetchEbayiPastRacesForHorse(horseId, chainDate, chainKgs, 4);
+        return {
+          label: 'ebayi_kgs_chain',
+          status: data.pastRaces.length > 0 ? 200 : 404,
+          ms: Date.now() - startedAt,
+          pastRacesFound: data.pastRaces.length,
+          sample: data.pastRaces[0] || null,
+        };
+      } catch {
+        return { label: 'ebayi_kgs_chain', error: 'failed', ms: Date.now() - startedAt };
+      }
+    };
     const probes = await Promise.all([
       probe('history_direct', `${UPSTREAM_HISTORY_BASE}${horseId}`, false),
       probe('history_via_relay', `${UPSTREAM_HISTORY_BASE}${horseId}`, true, true),
       probe('program_list_direct', `${UPSTREAM_PROGRAM_BASE}/${todayYmd}/yarislar.json`, false),
       // Known-good URL through the relay: tells "relay broken" apart from "relay blocked by TJK".
       probe('program_list_via_relay', `${UPSTREAM_PROGRAM_BASE}/${todayYmd}/yarislar.json`, true, true),
+      probeEbayiChain(),
     ]);
     const body = JSON.stringify(
       {
@@ -3120,8 +3109,8 @@ async function startServer() {
         commit: (process.env.RENDER_GIT_COMMIT || 'unknown').slice(0, 7),
         uptimeSeconds: Math.round(process.uptime()),
         horseId,
-        directCoolingDown: isDirectCoolingDown(),
-        directCooldownSecondsLeft: Math.max(0, Math.round((directCooldownUntil - Date.now()) / 1000)),
+        directCoolingDown: Date.now() < tjkHtmlCooldownUntilMs,
+        directCooldownSecondsLeft: Math.max(0, Math.round((tjkHtmlCooldownUntilMs - Date.now()) / 1000)),
         probes,
         recentRealTraffic: Array.from(upstreamStats.entries())
           .map(([key, v]) => ({ key, count: v.count, lastAt: new Date(v.lastAt).toISOString() }))
@@ -3158,16 +3147,20 @@ async function startServer() {
     const useRelay = ch !== 'weather';
     const hedgeMs =
       ch === 'history' || ch === 'gallop' || ch === 'results-html'
-        ? 450
+        ? 1800
         : ch === 'program'
           ? 650
           : 950;
     const upstream = await fetchUpstreamWithFallback(target.url, useRelay, hedgeMs);
     if (!upstream.ok || !upstream.body) {
       // Never forward upstream 401/403 so browser client does not trip session-wide auth/circuit blockers
-      const safeStatus = upstream.status === 404 ? 404 : 502;
+      const safeStatus = upstream.status === 404 ? 404 : upstream.status === 429 ? 429 : 502;
       res.status(safeStatus).json({
-        error: 'Veri servisi geçici olarak yanıt veremedi.',
+        error:
+          safeStatus === 429
+            ? 'Veri servisi geçici hız sınırına ulaştı.'
+            : 'Veri servisi geçici olarak yanıt veremedi.',
+        rateLimited: safeStatus === 429,
       });
       return;
     }
@@ -3200,6 +3193,415 @@ async function startServer() {
     res.status(200).send(upstream.body);
   });
 
+  // ==================== EBAYI.TJK.ORG KGS-CHAIN HISTORY FALLBACK ====================
+  // www.tjk.org HTML pages are frequently rate-limited (HTTP 429 retry-after: 1800) by MerlinCDN
+  // on shared cloud IPs (Render / Cloud Run / Cloudflare Workers), while ebayi.tjk.org JSON feeds
+  // respond HTTP 200 in ~150-250ms with complete race results (SONUC, DERECE, FARK, SON800, HP,
+  // KGS, JOKEYADI, TAKI). Chaining backward via (raceDate - KGS) reconstructs each horse's exact
+  // real race history and caches every loaded day for all subsequent horses.
+  interface EbayiPastRaceRecord {
+    date: string;
+    dateTimestamp: number;
+    city: string;
+    distance: number;
+    surface: string;
+    surfaceType: 'KUM' | 'ÇİM' | 'SENTETİK' | 'DİĞER';
+    time: string;
+    timeSeconds: number | null;
+    speedPer100m: number | null;
+    position: number;
+    jockey: string;
+    weight: number;
+    equipment: string;
+    startGate: number;
+    ganyan: number;
+    group: string;
+    raceClass: string;
+    handicap: number;
+    prize: string;
+    s20: number;
+    trackCondition: string;
+    raceType: string;
+    raceCode?: string;
+    margin?: string;
+    winnerTime?: string;
+    winnerTimeSeconds?: number | null;
+    secondsBehindWinner?: number | null;
+    lateBreak?: string;
+    son800?: string;
+    raceSon800?: string;
+    fieldAvgHp?: number;
+    raceRunnerCount?: number;
+    // Internal chain pointer
+    _ymd: string;
+    _nextKgs: number;
+  }
+
+  interface EbayiSurfaceStat {
+    category: string;
+    starts: number;
+    firsts: number;
+    seconds: number;
+    thirds: number;
+    fourths: number;
+    fifths: number;
+    earnings: string;
+    winRate: number;
+    placeRate: number;
+  }
+
+  const MAX_EBAYI_DAY_CACHE = 160;
+  const ebayiDayIndexCache = new Map<
+    string,
+    { expiresAt: number; byHorseId: Map<string, EbayiPastRaceRecord> }
+  >();
+  const ebayiInFlightDays = new Map<
+    string,
+    Promise<Map<string, EbayiPastRaceRecord> | null>
+  >();
+
+  const parseEbayiTimeSeconds = (raw: string | undefined | null): number | null => {
+    if (!raw) return null;
+    const s = String(raw).trim().replace(/,/g, '.');
+    if (!s || /derecesiz|d\.?siz|koşmaz|düş|terk/i.test(s)) return null;
+    const parts = s.split('.');
+    if (parts.length === 3) {
+      const min = Number(parts[0]);
+      const sec = Number(parts[1]);
+      const frac = Number(`0.${parts[2]}`);
+      if (Number.isFinite(min) && Number.isFinite(sec) && Number.isFinite(frac)) {
+        return Number((min * 60 + sec + frac).toFixed(2));
+      }
+    } else if (parts.length === 2) {
+      const sec = Number(parts[0]);
+      const frac = Number(`0.${parts[1]}`);
+      if (Number.isFinite(sec) && Number.isFinite(frac)) {
+        return Number((sec + frac).toFixed(2));
+      }
+    }
+    const n = Number(s);
+    return Number.isFinite(n) && n > 10 && n < 400 ? n : null;
+  };
+
+  const parseEbayiTrNum = (raw: unknown): number => {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+    if (typeof raw !== 'string') return 0;
+    const cleaned = raw.trim().replace(/\./g, '').replace(',', '.');
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const normalizeEbayiSurfaceType = (raw: string): 'KUM' | 'ÇİM' | 'SENTETİK' | 'DİĞER' => {
+    const up = raw.toLocaleUpperCase('tr-TR');
+    if (up.includes('SENTET')) return 'SENTETİK';
+    if (up.includes('ÇİM') || up.includes('CIM') || up.includes('TURF')) return 'ÇİM';
+    if (up.includes('KUM') || up.includes('DIRT')) return 'KUM';
+    return 'DİĞER';
+  };
+
+  const shiftYmdDays = (ymd: string, deltaDays: number): string => {
+    const y = Number(ymd.slice(0, 4));
+    const m = Number(ymd.slice(4, 6)) - 1;
+    const d = Number(ymd.slice(6, 8));
+    const dt = new Date(Date.UTC(y, m, d + deltaDays));
+    return (
+      String(dt.getUTCFullYear()) +
+      String(dt.getUTCMonth() + 1).padStart(2, '0') +
+      String(dt.getUTCDate()).padStart(2, '0')
+    );
+  };
+
+  const formatYmdTr = (ymd: string): string =>
+    `${ymd.slice(6, 8)}.${ymd.slice(4, 6)}.${ymd.slice(0, 4)}`;
+
+  const ymdToUtcMs = (ymd: string): number =>
+    Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(4, 6)) - 1, Number(ymd.slice(6, 8)));
+
+  const fetchEbayiJsonDirect = async (url: string, timeoutMs = 6000): Promise<any | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json, text/plain, */*',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+      });
+      if (!r.ok) return null;
+      const text = await r.text();
+      if (!text || text.length < 2) return null;
+      return JSON.parse(text);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const loadEbayiDayIndex = async (
+    ymd: string
+  ): Promise<Map<string, EbayiPastRaceRecord> | null> => {
+    if (!/^\d{8}$/.test(ymd)) return null;
+    const cached = ebayiDayIndexCache.get(ymd);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.byHorseId;
+    }
+    const existing = ebayiInFlightDays.get(ymd);
+    if (existing) return existing;
+
+    const task = (async (): Promise<Map<string, EbayiPastRaceRecord> | null> => {
+      try {
+        const list = await fetchEbayiJsonDirect(
+          `${UPSTREAM_RESULTS_BASE}/${ymd}/yarislar.json`,
+          5500
+        );
+        if (!Array.isArray(list) || list.length === 0) return null;
+
+        const keys = list
+          .map((h: any) => ({
+            key: typeof h?.KEY === 'string' ? h.KEY.trim() : '',
+            city: String(h?.YER || h?.AD || '').trim(),
+          }))
+          .filter((h: { key: string }) => /^[a-zA-Z0-9_-]{1,64}$/.test(h.key));
+        if (keys.length === 0) return null;
+
+        const byHorseId = new Map<string, EbayiPastRaceRecord>();
+        let loadedAny = false;
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < keys.length) {
+            const item = keys[cursor++];
+            const card = await fetchEbayiJsonDirect(
+              `${UPSTREAM_RESULTS_BASE}/${ymd}/full/${encodeURIComponent(item.key)}.json`,
+              6000
+            );
+            if (!card || !Array.isArray(card.kosular)) continue;
+            loadedAny = true;
+            const cityName = item.city || String(card?.hava?.HIPODROMYERI || card?.hava?.HIPODROMADI || '').trim();
+            const trackCondDefault = String(
+              card?.hava?.PIST_DURUM || card?.hava?.KUM_DURUM || card?.hava?.CIM_DURUM || ''
+            ).trim();
+
+            for (const k of card.kosular) {
+              const runners = Array.isArray(k?.atlar) ? k.atlar : [];
+              const activeRunners = runners.filter((a: any) => !a?.KOSMAZ);
+              if (activeRunners.length === 0) continue;
+
+              const distance = Number(k?.MESAFE || 0) || 0;
+              const surfaceLabel = String(k?.PISTADI_TR || k?.PIST || '').trim();
+              const surfaceType = normalizeEbayiSurfaceType(surfaceLabel);
+              const son800Str = typeof k?.SON800 === 'string' ? k.SON800.trim() : '';
+              const raceType = String(k?.KISALTMA || k?.GRUP_TR || '').trim();
+              const group = String(k?.GRUPKISA || k?.GRUP_TR || '').trim();
+              const raceClass = String(k?.CINSDETAY_TR || '').trim();
+              const prize = String(k?.ikramiyeler?.[0] || '').trim();
+              const raceCode = String(k?.KOD || `${ymd}_${item.key}_${k?.NO || ''}`);
+
+              const hpVals = activeRunners
+                .map((a: any) => parseEbayiTrNum(a?.HANDIKAP))
+                .filter((v: number) => v > 0);
+              const fieldAvgHp =
+                hpVals.length > 0
+                  ? Number((hpVals.reduce((s: number, v: number) => s + v, 0) / hpVals.length).toFixed(1))
+                  : undefined;
+
+              const winner = activeRunners.find((a: any) => Number(a?.SONUC) === 1);
+              const winnerTimeStr = winner?.DERECE ? String(winner.DERECE).trim() : '';
+              const winnerTimeSec = parseEbayiTimeSeconds(winnerTimeStr);
+
+              for (const a of activeRunners) {
+                const hid = String(a?.KOD || '').trim();
+                const pos = Number(a?.SONUC || 0);
+                if (!/^\d{1,12}$/.test(hid) || !Number.isFinite(pos) || pos <= 0) continue;
+
+                const timeStr = a?.DERECE ? String(a.DERECE).trim() : '';
+                const timeSec = parseEbayiTimeSeconds(timeStr);
+                const speedPer100m =
+                  timeSec && distance > 0
+                    ? Number(((timeSec / distance) * 100).toFixed(2))
+                    : null;
+                const secondsBehindWinner =
+                  timeSec !== null && winnerTimeSec !== null
+                    ? Number(Math.max(0, timeSec - winnerTimeSec).toFixed(2))
+                    : null;
+
+                byHorseId.set(hid, {
+                  date: formatYmdTr(ymd),
+                  dateTimestamp: ymdToUtcMs(ymd),
+                  city: cityName,
+                  distance,
+                  surface: surfaceLabel,
+                  surfaceType,
+                  time: timeStr,
+                  timeSeconds: timeSec,
+                  speedPer100m,
+                  position: pos,
+                  jockey: String(a?.JOKEYADI || '').trim(),
+                  weight: parseEbayiTrNum(a?.KILO) || 0,
+                  equipment: String(a?.TAKI || '').trim(),
+                  startGate: Number(a?.START || 0) || 0,
+                  ganyan: parseEbayiTrNum(a?.GANYAN) || 0,
+                  group,
+                  raceClass,
+                  handicap: parseEbayiTrNum(a?.HANDIKAP) || 0,
+                  prize,
+                  s20: parseEbayiTrNum(a?.SON20) || 0,
+                  trackCondition: trackCondDefault || 'Normal',
+                  raceType,
+                  raceCode,
+                  margin: a?.FARK ? String(a.FARK).trim() : undefined,
+                  winnerTime: winnerTimeStr || undefined,
+                  winnerTimeSeconds: winnerTimeSec,
+                  secondsBehindWinner,
+                  lateBreak: a?.GECCIKIS_BOY ? String(a.GECCIKIS_BOY).trim() : undefined,
+                  son800: son800Str || undefined,
+                  raceSon800: son800Str || undefined,
+                  fieldAvgHp,
+                  raceRunnerCount: activeRunners.length,
+                  _ymd: ymd,
+                  _nextKgs: Number(a?.KGS || 0) || 0,
+                });
+              }
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: Math.min(4, keys.length) }, () => worker()));
+        if (!loadedAny || byHorseId.size === 0) return null;
+
+        if (ebayiDayIndexCache.size >= MAX_EBAYI_DAY_CACHE) {
+          const oldest = ebayiDayIndexCache.keys().next().value;
+          if (oldest) ebayiDayIndexCache.delete(oldest);
+        }
+        const todayYmd = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const ttlMs = ymd < todayYmd ? 6 * 60 * 60 * 1000 : 2 * 60 * 1000;
+        ebayiDayIndexCache.set(ymd, { expiresAt: Date.now() + ttlMs, byHorseId });
+        return byHorseId;
+      } catch {
+        return null;
+      } finally {
+        ebayiInFlightDays.delete(ymd);
+      }
+    })();
+
+    ebayiInFlightDays.set(ymd, task);
+    return task;
+  };
+
+  const buildEbayiSurfaceStats = (pastRaces: EbayiPastRaceRecord[]): EbayiSurfaceStat[] => {
+    const groups = new Map<string, EbayiSurfaceStat>();
+    const add = (cat: string, pos: number) => {
+      let row = groups.get(cat);
+      if (!row) {
+        row = {
+          category: cat,
+          starts: 0,
+          firsts: 0,
+          seconds: 0,
+          thirds: 0,
+          fourths: 0,
+          fifths: 0,
+          earnings: '',
+          winRate: 0,
+          placeRate: 0,
+        };
+        groups.set(cat, row);
+      }
+      row.starts += 1;
+      if (pos === 1) row.firsts += 1;
+      else if (pos === 2) row.seconds += 1;
+      else if (pos === 3) row.thirds += 1;
+      else if (pos === 4) row.fourths += 1;
+      else if (pos === 5) row.fifths += 1;
+    };
+    for (const pr of pastRaces) {
+      add('Toplam', pr.position);
+      if (pr.surfaceType === 'ÇİM') add('Çim', pr.position);
+      else if (pr.surfaceType === 'KUM') add('Kum', pr.position);
+      else if (pr.surfaceType === 'SENTETİK') add('Sentetik', pr.position);
+    }
+    const list = Array.from(groups.values());
+    for (const s of list) {
+      s.winRate = s.starts > 0 ? Math.round((s.firsts / s.starts) * 100) : 0;
+      s.placeRate =
+        s.starts > 0
+          ? Math.round(((s.firsts + s.seconds + s.thirds) / s.starts) * 100)
+          : 0;
+    }
+    return list;
+  };
+
+  const fetchEbayiPastRacesForHorse = async (
+    horseId: string,
+    raceDateYmd: string,
+    initialKgs: number,
+    maxHops = 6
+  ): Promise<{ pastRaces: Array<Omit<EbayiPastRaceRecord, '_ymd' | '_nextKgs'>>; surfaceStats: EbayiSurfaceStat[] }> => {
+    if (!/^\d{1,12}$/.test(horseId) || !/^\d{8}$/.test(raceDateYmd) || initialKgs <= 0) {
+      return { pastRaces: [], surfaceStats: [] };
+    }
+    const deadlineMs = Date.now() + 6500;
+    const found: EbayiPastRaceRecord[] = [];
+    const seenDates = new Set<string>();
+    let curYmd = raceDateYmd;
+    let curKgs = initialKgs;
+
+    for (let hop = 0; hop < maxHops && curKgs > 0 && curKgs <= 500; hop++) {
+      if (Date.now() > deadlineMs) break;
+      const targetYmd = shiftYmdDays(curYmd, -curKgs);
+      if (seenDates.has(targetYmd)) break;
+
+      let rec: EbayiPastRaceRecord | undefined;
+      for (const offset of [0, -1, 1]) {
+        if (Date.now() > deadlineMs) break;
+        const probeYmd = offset === 0 ? targetYmd : shiftYmdDays(targetYmd, offset);
+        if (seenDates.has(probeYmd)) continue;
+        const dayIdx = await loadEbayiDayIndex(probeYmd);
+        const hit = dayIdx?.get(horseId);
+        if (hit) {
+          rec = hit;
+          seenDates.add(probeYmd);
+          break;
+        }
+        if (offset === 0 && dayIdx) {
+          seenDates.add(probeYmd);
+        }
+      }
+
+      if (!rec) break;
+      found.push(rec);
+      curYmd = rec._ymd;
+      curKgs = rec._nextKgs;
+    }
+
+    const surfaceStats = buildEbayiSurfaceStats(found);
+    const pastRaces = found.map(({ _ymd, _nextKgs, ...clean }) => clean);
+    return { pastRaces, surfaceStats };
+  };
+
+  app.get('/api/horse-history-ebayi', async (req, res) => {
+    if (req.header('x-ganyanradar-client') !== '1') {
+      res.status(403).json({ error: 'Doğrudan kaynak erişimi kapalı.' });
+      return;
+    }
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const date = typeof req.query.date === 'string' ? req.query.date.trim().replace(/-/g, '') : '';
+    const kgs = Number(req.query.kgs || 0);
+    if (!/^\d{1,12}$/.test(id) || !/^\d{8}$/.test(date) || !Number.isFinite(kgs) || kgs <= 0) {
+      res.status(400).json({ ok: false, error: 'Geçersiz at/tarih/KGS parametresi.' });
+      return;
+    }
+    const data = await fetchEbayiPastRacesForHorse(id, date, Math.round(kgs), 6);
+    res.json({
+      ok: data.pastRaces.length > 0,
+      source: 'ebayi_kgs_chain',
+      pastRaces: data.pastRaces,
+      surfaceStats: data.surfaceStats,
+    });
+  });
+
   app.get('/api/horse-history-bundle', async (req, res) => {
     if (req.header('x-ganyanradar-client') !== '1') {
       res.status(403).json({ error: 'Doğrudan kaynak erişimi kapalı.' });
@@ -3210,6 +3612,8 @@ async function startServer() {
       res.status(400).json({ error: 'Geçersiz at kimliği.' });
       return;
     }
+    const hintDate = typeof req.query.date === 'string' ? req.query.date.trim().replace(/-/g, '') : '';
+    const hintKgs = Number(req.query.kgs || 0);
 
     const histUrl = `${UPSTREAM_HISTORY_BASE}${encodeURIComponent(id)}`;
     const gallopUrl = `${UPSTREAM_GALLOP_BASE}${encodeURIComponent(id)}`;
@@ -3225,11 +3629,14 @@ async function startServer() {
     const [histRes, gallopRes] = await Promise.all([
       hasFreshHist
         ? Promise.resolve({ ok: true, status: 200, body: cachedHist!.body })
-        : fetchUpstreamWithFallback(histUrl, true, 450),
+        : fetchUpstreamWithFallback(histUrl, true, 1800),
       hasFreshGallop
         ? Promise.resolve({ ok: true, status: 200, body: cachedGallop!.body })
-        : fetchUpstreamWithFallback(gallopUrl, true, 450),
+        : fetchUpstreamWithFallback(gallopUrl, true, 1800),
     ]);
+
+    const histValid = histRes.ok && isValidHorseHtml(histRes.body);
+    const gallopValid = gallopRes.ok && isValidHorseHtml(gallopRes.body);
 
     const ttlMs = HISTORY_CACHE_TTL_MS;
     const putCache = (key: string, body: string) => {
@@ -3244,22 +3651,50 @@ async function startServer() {
       });
     };
 
-    if (!hasFreshHist && histRes.ok && histRes.body) {
+    if (!hasFreshHist && histValid) {
       putCache(histCacheKey, histRes.body);
     }
-    if (!hasFreshGallop && gallopRes.ok && gallopRes.body) {
+    if (!hasFreshGallop && gallopValid) {
       putCache(gallopCacheKey, gallopRes.body);
     }
 
-    if (!histRes.ok && !gallopRes.ok) {
-      res.status(502).json({ ok: false, error: 'At geçmişi verisine ulaşılamadı.' });
+    if (!histValid && !gallopValid) {
+      const rateLimited = histRes.status === 429 || gallopRes.status === 429;
+      if (/^\d{8}$/.test(hintDate) && Number.isFinite(hintKgs) && hintKgs > 0) {
+        const ebayiFallback = await fetchEbayiPastRacesForHorse(
+          id,
+          hintDate,
+          Math.round(hintKgs),
+          6
+        );
+        if (ebayiFallback.pastRaces.length > 0) {
+          res.json({
+            ok: true,
+            source: 'ebayi_kgs_chain',
+            serverRateLimited: rateLimited,
+            histHtml: null,
+            gallopHtml: null,
+            fallbackPastRaces: ebayiFallback.pastRaces,
+            fallbackSurfaceStats: ebayiFallback.surfaceStats,
+          });
+          return;
+        }
+      }
+      res.status(rateLimited ? 429 : 502).json({
+        ok: false,
+        rateLimited,
+        error: rateLimited
+          ? 'TJK geçmiş koşu servisi geçici hız sınırına ulaştı.'
+          : 'At geçmişi verisine ulaşılamadı.',
+      });
       return;
     }
 
     res.json({
       ok: true,
-      histHtml: histRes.ok ? histRes.body : null,
-      gallopHtml: gallopRes.ok ? gallopRes.body : null,
+      source: 'tjk_html',
+      histHtml: histValid ? histRes.body : null,
+      gallopHtml: gallopValid ? gallopRes.body : null,
     });
   });
 

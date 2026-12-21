@@ -847,45 +847,193 @@ async function enrichPastRacesWithRaceDetails(
   });
 }
 
+export interface HorseHistoryHint {
+  raceDate?: string;
+  daysSinceLastRace?: number;
+}
+
+let serverHistoryCooldownUntilMs = 0;
+const failedHistoryRetryAfterMs = new Map<string, number>();
+
+function isUsableHorseHtml(html: string | null | undefined): boolean {
+  if (!html || html.length < 180) return false;
+  return /<table|queryTable|AtKosuBilgileri|İdman|Idman|Kayıt bulunamadı|bulunamamıştır/i.test(html);
+}
+
+function normalizeHintDateYmd(raw?: string): string {
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 8) {
+    // Support DD.MM.YYYY -> YYYYMMDD
+    if (/^\d{2}\.\d{2}\.\d{4}$/.test(raw.trim())) {
+      const [d, m, y] = raw.trim().split('.');
+      return `${y}${m}${d}`;
+    }
+    return digits;
+  }
+  return '';
+}
+
+async function fetchDirectTjkHtmlFromBrowser(url: string, timeoutMs = 6000): Promise<string | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      mode: 'cors',
+      credentials: 'omit',
+    });
+    if (!resp.ok) return null;
+    const html = await resp.text();
+    return isUsableHorseHtml(html) ? html : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchEbayiFallbackHistoryFromServer(
+  horseId: string,
+  hint?: HorseHistoryHint
+): Promise<{ pastRaces: PastRace[]; surfaceStats: SurfaceStat[] } | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  const dateYmd = normalizeHintDateYmd(hint?.raceDate);
+  const kgs = Math.round(hint?.daysSinceLastRace || 0);
+  if (!dateYmd || kgs <= 0) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const qs = `id=${encodeURIComponent(horseId)}&date=${encodeURIComponent(dateYmd)}&kgs=${encodeURIComponent(String(kgs))}`;
+    const resp = await fetch(`/api/horse-history-ebayi?${qs}`, {
+      signal: controller.signal,
+      headers: { 'X-GanyanRadar-Client': '1' },
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      ok?: boolean;
+      pastRaces?: PastRace[];
+      surfaceStats?: SurfaceStat[];
+    };
+    if (json?.ok && Array.isArray(json.pastRaces) && json.pastRaces.length > 0) {
+      return {
+        pastRaces: json.pastRaces,
+        surfaceStats: Array.isArray(json.surfaceStats) ? json.surfaceStats : [],
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface RawHorseHistoryPayload {
+  histHtml: string | null;
+  gallopHtml: string | null;
+  fallbackPastRaces?: PastRace[];
+  fallbackSurfaceStats?: SurfaceStat[];
+}
+
 async function fetchHorseHistoryRawHtml(
-  horseId: string
-): Promise<{ histHtml: string | null; gallopHtml: string | null }> {
-  if (typeof window !== 'undefined' && typeof fetch === 'function') {
+  horseId: string,
+  hint?: HorseHistoryHint
+): Promise<RawHorseHistoryPayload> {
+  const isBrowser = typeof window !== 'undefined' && typeof fetch === 'function';
+  const directHistUrl = `https://www.tjk.org/TR/YarisSever/Query/ConnectedPage/AtKosuBilgileri?1=1&QueryParameter_AtId=${encodeURIComponent(horseId)}`;
+  const directGallopUrl = `https://www.tjk.org/TR/YarisSever/Query/Page/IdmanIstatistikleri?QueryParameter_AtId=${encodeURIComponent(horseId)}`;
+  const dateYmd = normalizeHintDateYmd(hint?.raceDate);
+  const kgs = Math.round(hint?.daysSinceLastRace || 0);
+  const hintQs =
+    dateYmd && kgs > 0
+      ? `&date=${encodeURIComponent(dateYmd)}&kgs=${encodeURIComponent(String(kgs))}`
+      : '';
+
+  if (isBrowser && Date.now() >= serverHistoryCooldownUntilMs) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9000);
+    const timer = setTimeout(() => controller.abort(), 11000);
     try {
-      const resp = await fetch(`/api/horse-history-bundle?id=${encodeURIComponent(horseId)}`, {
+      const resp = await fetch(`/api/horse-history-bundle?id=${encodeURIComponent(horseId)}${hintQs}`, {
         signal: controller.signal,
         headers: { 'X-GanyanRadar-Client': '1' },
       });
-      if (resp.ok) {
+      if (resp.status === 429) {
+        serverHistoryCooldownUntilMs = Date.now() + 2 * 60_000;
+      } else if (resp.ok) {
         const json = (await resp.json()) as {
           ok?: boolean;
+          serverRateLimited?: boolean;
           histHtml?: string | null;
           gallopHtml?: string | null;
+          fallbackPastRaces?: PastRace[];
+          fallbackSurfaceStats?: SurfaceStat[];
         };
-        if (json?.ok && (json.histHtml !== null || json.gallopHtml !== null)) {
+        if (json?.serverRateLimited) {
+          serverHistoryCooldownUntilMs = Date.now() + 2 * 60_000;
+        }
+        const hOk = isUsableHorseHtml(json?.histHtml);
+        const gOk = isUsableHorseHtml(json?.gallopHtml);
+        if (json?.ok && (hOk || gOk)) {
           return {
-            histHtml: typeof json.histHtml === 'string' ? json.histHtml : null,
-            gallopHtml: typeof json.gallopHtml === 'string' ? json.gallopHtml : null,
+            histHtml: hOk ? (json.histHtml as string) : null,
+            gallopHtml: gOk ? (json.gallopHtml as string) : null,
+          };
+        }
+        if (json?.ok && Array.isArray(json.fallbackPastRaces) && json.fallbackPastRaces.length > 0) {
+          // Server already recovered real past races via ebayi.tjk.org KGS chain!
+          // Opportunistically grab gallops (and full card if browser IP isn't blocked) via CORS.
+          const [browserHist, browserGallop] = await Promise.all([
+            fetchDirectTjkHtmlFromBrowser(directHistUrl, 3500),
+            fetchDirectTjkHtmlFromBrowser(directGallopUrl, 3500),
+          ]);
+          return {
+            histHtml: browserHist,
+            gallopHtml: browserGallop,
+            fallbackPastRaces: json.fallbackPastRaces,
+            fallbackSurfaceStats: Array.isArray(json.fallbackSurfaceStats) ? json.fallbackSurfaceStats : [],
           };
         }
       }
     } catch {
-      // Network error or timeout: handled below
+      // Fall through to browser direct CORS + ebayi fallback below
     } finally {
       clearTimeout(timer);
     }
-    // The bundle endpoint already tried both upstream pages (with relay fallback). Re-requesting
-    // them through /api/feed-relay would multiply the upstream calls and prolong a CDN rate limit.
-    return { histHtml: null, gallopHtml: null };
+  }
+
+  if (isBrowser) {
+    // 1) Try user's own browser IP (avoids Render/Cloud Run MerlinCDN 429 bans; www.tjk.org sends ACAO: *)
+    const [histHtml, gallopHtml] = await Promise.all([
+      fetchDirectTjkHtmlFromBrowser(directHistUrl),
+      fetchDirectTjkHtmlFromBrowser(directGallopUrl),
+    ]);
+    if (histHtml) {
+      return { histHtml, gallopHtml };
+    }
+    // 2) Guaranteed fallback via server's ebayi.tjk.org KGS chain (never blocked by MerlinCDN)
+    const ebayiFallback = await fetchEbayiFallbackHistoryFromServer(horseId, hint);
+    if (ebayiFallback && ebayiFallback.pastRaces.length > 0) {
+      return {
+        histHtml: null,
+        gallopHtml,
+        fallbackPastRaces: ebayiFallback.pastRaces,
+        fallbackSurfaceStats: ebayiFallback.surfaceStats,
+      };
+    }
+    return { histHtml: null, gallopHtml };
   }
 
   const [histHtml, gallopHtml] = await Promise.all([
     fetchTextFromTJK(`${TJK_HISTORY_HTML}${encodeURIComponent(horseId)}`),
     fetchTextFromTJK(`${TJK_GALLOP_HTML}${encodeURIComponent(horseId)}`).catch(() => null),
   ]);
-  return { histHtml, gallopHtml };
+  return {
+    histHtml: isUsableHorseHtml(histHtml) ? histHtml : null,
+    gallopHtml: isUsableHorseHtml(gallopHtml) ? gallopHtml : null,
+  };
 }
 
 function isHistoryDataEnriched(detail: HorseHistoryData): boolean {
@@ -901,24 +1049,37 @@ function isHistoryDataEnriched(detail: HorseHistoryData): boolean {
   return false;
 }
 
-const HISTORY_FAILURE_RETRY_MS = 45_000;
-const HISTORY_EMPTY_RETRY_MS = 10 * 60_000;
-const historyRetryAfter = new Map<string, number>();
-
-async function fetchRawHorseHistoryParsed(horseId: string): Promise<HorseHistoryData> {
+async function fetchRawHorseHistoryParsed(
+  horseId: string,
+  hint?: HorseHistoryHint
+): Promise<HorseHistoryData> {
   if (inFlightRawHistory.has(horseId)) {
     return inFlightRawHistory.get(horseId)!;
   }
-  if ((historyRetryAfter.get(horseId) || 0) > Date.now()) {
+  const retryAfter = failedHistoryRetryAfterMs.get(horseId) || 0;
+  if (retryAfter > Date.now() && !(hint?.daysSinceLastRace && hint.daysSinceLastRace > 0)) {
     return { horseId, pastRaces: [], surfaceStats: [], gallops: [], fetchedAt: Date.now() };
   }
 
   const p = (async (): Promise<HorseHistoryData> => {
     try {
-      const { histHtml, gallopHtml } = await fetchHorseHistoryRawHtml(horseId);
-      const { pastRaces, surfaceStats } = histHtml
+      const { histHtml, gallopHtml, fallbackPastRaces, fallbackSurfaceStats } =
+        await fetchHorseHistoryRawHtml(horseId, hint);
+      const htmlParsed = histHtml
         ? parseAtKosuBilgileriHTML(histHtml)
         : { pastRaces: [], surfaceStats: [] };
+      const pastRaces =
+        htmlParsed.pastRaces.length > 0
+          ? htmlParsed.pastRaces
+          : Array.isArray(fallbackPastRaces)
+            ? fallbackPastRaces
+            : [];
+      const surfaceStats =
+        htmlParsed.surfaceStats.length > 0
+          ? htmlParsed.surfaceStats
+          : Array.isArray(fallbackSurfaceStats)
+            ? fallbackSurfaceStats
+            : [];
       const gallops = gallopHtml ? parseIdmanIstatistikleriHTML(gallopHtml) : [];
       const rawHash = fnv1aHash(
         `${histHtml?.length || 0}_${gallopHtml?.length || 0}_${pastRaces.length}`
@@ -931,21 +1092,21 @@ async function fetchRawHorseHistoryParsed(horseId: string): Promise<HorseHistory
         fetchedAt: Date.now(),
         rawHash,
       };
-      const hasData = pastRaces.length > 0 || gallops.length > 0 || surfaceStats.length > 0;
-      if (hasData) {
-        historyRetryAfter.delete(horseId);
+      // Only cache/persist when real history HTML or parsed data arrived (never poison cache with 429/empty)
+      const hasRealNoRecordPage = Boolean(
+        histHtml && /Kayıt bulunamadı|bulunamamıştır/i.test(histHtml)
+      );
+      if (pastRaces.length > 0 || gallops.length > 0 || surfaceStats.length > 0 || hasRealNoRecordPage) {
+        failedHistoryRetryAfterMs.delete(horseId);
         horseHistoryCache.set(horseId, parsed);
         void saveCachedHorseHistory(parsed);
       } else {
-        // Nothing usable (blocked/empty page, or a genuine debutant): do NOT cache it as the
-        // answer. Remember it only briefly so a rate-limited period is retried soon, not never.
-        historyRetryAfter.set(
-          horseId,
-          Date.now() + (histHtml === null ? HISTORY_FAILURE_RETRY_MS : HISTORY_EMPTY_RETRY_MS)
-        );
+        // Short 45s retry window on failed fetches so the app recovers promptly
+        failedHistoryRetryAfterMs.set(horseId, Date.now() + 45_000);
       }
       return parsed;
     } catch {
+      failedHistoryRetryAfterMs.set(horseId, Date.now() + 45_000);
       return { horseId, pastRaces: [], surfaceStats: [], gallops: [], fetchedAt: Date.now() };
     } finally {
       inFlightRawHistory.delete(horseId);
@@ -961,7 +1122,10 @@ async function enrichParsedHorseHistory(
   base: HorseHistoryData
 ): Promise<HorseHistoryData> {
   if (base.pastRaces.length === 0) {
-    historyEnrichedSet.add(horseId);
+    // Only lock empty result as enriched if we actually cached a confirmed response
+    if (horseHistoryCache.has(horseId)) {
+      historyEnrichedSet.add(horseId);
+    }
     return base;
   }
   if (inFlightHistory.has(horseId)) {
@@ -992,7 +1156,12 @@ async function enrichParsedHorseHistory(
 
 export const fetchHorseHistoryDetail = async (
   horseId: string,
-  opts?: { progressive?: boolean; onEnriched?: (detail: HorseHistoryData) => void }
+  opts?: {
+    progressive?: boolean;
+    onEnriched?: (detail: HorseHistoryData) => void;
+    raceDate?: string;
+    daysSinceLastRace?: number;
+  }
 ): Promise<HorseHistoryData> => {
   if (!horseId || horseId === '0' || !/^\d+$/.test(horseId)) {
     return { horseId, pastRaces: [], surfaceStats: [], gallops: [], fetchedAt: Date.now() };
@@ -1026,7 +1195,10 @@ export const fetchHorseHistoryDetail = async (
     return inFlightHistory.get(horseId)!;
   }
 
-  const rawDetail = await fetchRawHorseHistoryParsed(horseId);
+  const rawDetail = await fetchRawHorseHistoryParsed(horseId, {
+    raceDate: opts?.raceDate,
+    daysSinceLastRace: opts?.daysSinceLastRace,
+  });
   if (opts?.progressive) {
     if (rawDetail.pastRaces.length > 0) {
       void enrichParsedHorseHistory(horseId, rawDetail).then((enriched) => {
@@ -1077,14 +1249,17 @@ export async function enrichRaceWithHistories(
 
   let completed = 0;
   const historyMap = new Map<string, HorseHistoryData>();
-  const concurrency = 6;
+  const concurrency = 3;
   let cursor = 0;
 
   async function worker() {
     while (cursor < activeWithIds.length) {
       const idx = cursor++;
       const horse = activeWithIds[idx];
-      const detail = await fetchHorseHistoryDetail(horse.id);
+      const detail = await fetchHorseHistoryDetail(horse.id, {
+        raceDate: race.raceDate,
+        daysSinceLastRace: horse.daysSinceLastRace,
+      });
       historyMap.set(horse.id, detail);
       completed++;
       if (onProgress) onProgress(completed, total);
@@ -1165,14 +1340,17 @@ export function prefetchRaceHistories(race: Race | undefined | null): void {
 
   activePrefetchRaceKeys.add(raceKey);
   let cursor = 0;
-  const workerCount = Math.min(2, uncached.length);
+  const workerCount = 1;
 
   const worker = async () => {
     while (cursor < uncached.length) {
       const idx = cursor++;
       const horse = uncached[idx];
       try {
-        await fetchHorseHistoryDetail(horse.id);
+        await fetchHorseHistoryDetail(horse.id, {
+          raceDate: race.raceDate,
+          daysSinceLastRace: horse.daysSinceLastRace,
+        });
       } catch {
         // Silently swallow background prefetch errors
       }
