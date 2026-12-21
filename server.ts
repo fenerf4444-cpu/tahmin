@@ -486,6 +486,8 @@ const UPSTREAM_MAX_CONCURRENT = 4;
 const UPSTREAM_MIN_SPACING_MS = 120;
 const UPSTREAM_MAX_QUEUE = 80;
 const UPSTREAM_NEGATIVE_TTL_MS = 8_000;
+// A horse's past races only change after it runs again, so successful pages are kept for hours.
+const HISTORY_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 let upstreamActive = 0;
 let upstreamNextStartAt = 0;
 const upstreamWaiters: Array<() => void> = [];
@@ -535,7 +537,7 @@ function noteDirectThrottled(retryAfterHeader: string | null): void {
   const backoffMs = 15_000 * 2 ** (directThrottleStreak - 1); // 15s, 30s, 60s, 120s
   const cooldownMs =
     Number.isFinite(retryAfterSec) && retryAfterSec > 0
-      ? Math.min(Math.max(retryAfterSec * 1000, 1_000), 120_000)
+      ? Math.min(Math.max(retryAfterSec * 1000, 1_000), 3_600_000)
       : backoffMs;
   directCooldownUntil = Math.max(directCooldownUntil, Date.now() + cooldownMs);
 }
@@ -3055,7 +3057,7 @@ async function startServer() {
     }
     const rawId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
     const horseId = /^\d{1,12}$/.test(rawId) ? rawId : '112903';
-    const probe = async (label: string, url: string, viaRelay: boolean) => {
+    const probe = async (label: string, url: string, viaRelay: boolean, withHeaders = false) => {
       const relayBase = viaRelay ? resolveProtectedRelayBase() : '';
       const finalUrl = viaRelay ? (relayBase ? `${relayBase}${encodeURIComponent(url)}` : '') : url;
       if (!finalUrl) return { label, skipped: 'relay not configured' };
@@ -3082,6 +3084,16 @@ async function startServer() {
           looksLikeJson: /^\s*[\[{]/.test(text),
           retryAfter: resp.headers.get('retry-after'),
           server: resp.headers.get('server'),
+          contentType: resp.headers.get('content-type'),
+          ...(withHeaders
+            ? {
+                headers: Object.fromEntries(
+                  Array.from(resp.headers.entries())
+                    .filter(([k]) => !/^(set-cookie|cf-ray|report-to|nel)$/i.test(k))
+                    .slice(0, 20)
+                ),
+              }
+            : {}),
           preview: text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160),
         };
       } catch (err) {
@@ -3097,12 +3109,16 @@ async function startServer() {
     const todayYmd = getServerRetentionCutoffYmd(0);
     const probes = await Promise.all([
       probe('history_direct', `${UPSTREAM_HISTORY_BASE}${horseId}`, false),
-      probe('history_via_relay', `${UPSTREAM_HISTORY_BASE}${horseId}`, true),
+      probe('history_via_relay', `${UPSTREAM_HISTORY_BASE}${horseId}`, true, true),
       probe('program_list_direct', `${UPSTREAM_PROGRAM_BASE}/${todayYmd}/yarislar.json`, false),
+      // Known-good URL through the relay: tells "relay broken" apart from "relay blocked by TJK".
+      probe('program_list_via_relay', `${UPSTREAM_PROGRAM_BASE}/${todayYmd}/yarislar.json`, true, true),
     ]);
     const body = JSON.stringify(
       {
         checkedAt: new Date().toISOString(),
+        commit: (process.env.RENDER_GIT_COMMIT || 'unknown').slice(0, 7),
+        uptimeSeconds: Math.round(process.uptime()),
         horseId,
         directCoolingDown: isDirectCoolingDown(),
         directCooldownSecondsLeft: Math.max(0, Math.round((directCooldownUntil - Date.now()) / 1000)),
@@ -3157,7 +3173,7 @@ async function startServer() {
     }
 
     let ttlMs = 0;
-    if (ch === 'history' || ch === 'gallop') ttlMs = 15 * 60 * 1000;
+    if (ch === 'history' || ch === 'gallop') ttlMs = HISTORY_CACHE_TTL_MS;
     else if (ch === 'sonuclar') ttlMs = 10 * 60 * 1000;
     else if (ch === 'results-html') ttlMs = 2 * 60 * 1000;
     else if (ch === 'weather') ttlMs = 60 * 1000;
@@ -3215,7 +3231,7 @@ async function startServer() {
         : fetchUpstreamWithFallback(gallopUrl, true, 450),
     ]);
 
-    const ttlMs = 15 * 60 * 1000;
+    const ttlMs = HISTORY_CACHE_TTL_MS;
     const putCache = (key: string, body: string) => {
       if (upstreamFeedCache.size > 1200) {
         const firstKey = upstreamFeedCache.keys().next().value;
