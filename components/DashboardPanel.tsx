@@ -1256,6 +1256,29 @@ const DashboardPanel: React.FC<DashboardPanelProps> = ({
                               <span className="text-slate-500 font-mono tabular-nums">
                                 ({leg.raceNumber}.K · {leg.distance} {leg.surfaceLabel})
                               </span>
+                              {leg.powerBalanceLabel && (
+                                <span
+                                  title={
+                                    typeof leg.effectiveFieldSize === 'number'
+                                      ? `Etkin rakip sayısı (Shannon entropi): ${leg.effectiveFieldSize.toFixed(1)}`
+                                      : 'Koşu güç dengesi'
+                                  }
+                                  className={`text-[10px] font-semibold ${
+                                    leg.powerBalanceLabel === 'Net Favorili'
+                                      ? 'text-emerald-700'
+                                      : leg.powerBalanceLabel === 'Kaotik'
+                                        ? 'text-rose-700'
+                                        : leg.powerBalanceLabel === 'Çok Dengeli'
+                                          ? 'text-amber-700'
+                                          : 'text-slate-600'
+                                  }`}
+                                >
+                                  · {leg.powerBalanceLabel}
+                                  {typeof leg.effectiveFieldSize === 'number'
+                                    ? ` (Nₑ ${leg.effectiveFieldSize.toFixed(1)})`
+                                    : ''}
+                                </span>
+                              )}
                               {leg.isBanko && (
                                 <span className="font-mono text-[10px] font-extrabold text-emerald-700 uppercase">
                                   · TEK

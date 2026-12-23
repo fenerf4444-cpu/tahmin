@@ -51,7 +51,7 @@ export const WinningTickerBanner: React.FC<WinningTickerBannerProps> = ({
 
   const renderStripItems = (isDuplicate: boolean) => (
     <div
-      className="flex items-center gap-6 px-3 shrink-0"
+      className="flex items-center gap-4 sm:gap-6 px-2 sm:px-3 shrink-0"
       aria-hidden={isDuplicate || undefined}
     >
       {tickerItems.map((wc, idx) => (
@@ -60,14 +60,14 @@ export const WinningTickerBanner: React.FC<WinningTickerBannerProps> = ({
           type="button"
           tabIndex={isDuplicate ? -1 : 0}
           onClick={() => setSelectedCoupon(wc)}
-          className="inline-flex items-center gap-2 text-xs sm:text-[13px] font-bold text-white hover:text-amber-200 transition-colors whitespace-nowrap py-1 focus:outline-none focus-visible:underline"
+          className="inline-flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-[13px] font-bold text-white hover:text-amber-200 transition-colors whitespace-nowrap py-0.5 sm:py-1 focus:outline-none focus-visible:underline"
         >
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-mono text-[10px] font-black uppercase tracking-wide shrink-0">
-            <Trophy className="w-3 h-3 shrink-0" />
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-mono text-[9.5px] sm:text-[10px] font-black uppercase tracking-wide shrink-0">
+            <Trophy className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
             TUTTU
           </span>
           <span>{buildTickerHeadline(wc)}</span>
-          <span className="font-mono text-[11px] bg-white/15 hover:bg-white/25 text-amber-100 px-1.5 py-0.5 rounded">
+          <span className="font-mono text-[10px] sm:text-[11px] bg-white/15 hover:bg-white/25 text-amber-100 px-1.5 py-0.5 rounded">
             Şablonu Gör →
           </span>
         </button>
@@ -82,7 +82,7 @@ export const WinningTickerBanner: React.FC<WinningTickerBannerProps> = ({
         aria-label="Tutan Altılı Duyuruları"
         className="w-full bg-gradient-to-r from-red-700 via-rose-600 to-red-700 text-white border-b border-rose-900/40 shadow-sm"
       >
-        <div className="max-w-7xl mx-auto flex items-center h-10 px-2 sm:px-4 gap-2">
+        <div className="max-w-7xl mx-auto flex items-center h-7 sm:h-9 px-1.5 sm:px-4 gap-1.5 sm:gap-2">
           <div className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/25 text-[10.5px] font-extrabold tracking-wide uppercase shrink-0">
             <Award className="w-3.5 h-3.5 text-amber-300" />
             <span>6/6 TUTTU</span>
@@ -100,10 +100,10 @@ export const WinningTickerBanner: React.FC<WinningTickerBannerProps> = ({
             onClick={onDismiss}
             title="Animasyonu Kapat"
             aria-label="Tutan kupon duyuru şeridini kapat"
-            className="min-h-[32px] px-2.5 rounded-lg bg-black/20 hover:bg-black/35 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition-colors"
+            className="h-6 w-6 sm:w-auto sm:h-7 sm:px-2.5 rounded-md sm:rounded-lg bg-black/25 hover:bg-black/40 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 shrink-0 transition-colors"
           >
             <span className="hidden sm:inline">Kapat</span>
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
           </button>
         </div>
       </div>

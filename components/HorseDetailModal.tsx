@@ -554,9 +554,9 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
                   role="tab"
                   aria-selected={mobileTab === t.id}
                   onClick={() => setMobileTab(t.id)}
-                  className={`min-h-[44px] px-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap transition-all ${
+                  className={`min-h-[44px] px-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all ${
                     mobileTab === t.id
-                      ? 'bg-slate-900 text-white shadow-sm'
+                      ? 'neu-btn-active'
                       : 'text-slate-700 hover:text-slate-950'
                   }`}
                 >
@@ -664,10 +664,10 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
                       return (
                         <div
                           key={`secret-${sbIdx}`}
-                          className={`rounded-lg border px-2.5 py-1.5 text-[11.5px] leading-snug ${toneBar[sb.tone]}`}
+                          className={`rounded-lg border px-3 py-2 text-[11.5px] leading-relaxed ${toneBar[sb.tone]}`}
                         >
-                          <div className="font-extrabold text-[11px]">{sb.title}</div>
-                          <div className="text-slate-700 text-[11px] mt-0.5">{sb.detail}</div>
+                          <div className="font-bold text-[11.5px]">{sb.title}</div>
+                          <div className="text-slate-700 text-[11px] mt-0.5 leading-snug">{sb.detail}</div>
                         </div>
                       );
                     })}
@@ -993,10 +993,10 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
           <section
             className={`${
               mobileTab === 'summary' ? 'block' : 'hidden sm:block'
-            } neu-card rounded-xl sm:rounded-2xl p-3.5 space-y-2 bg-gradient-to-br from-white/60 to-emerald-50/35`}
+            } neu-card rounded-xl sm:rounded-2xl p-3.5 sm:p-4 space-y-2`}
           >
             <div className="flex items-center justify-between gap-2">
-              <h4 className="inline-flex items-center gap-1.5 font-display text-[13.5px] sm:text-sm font-extrabold text-slate-900">
+              <h4 className="inline-flex items-center gap-1.5 font-display text-[13.5px] sm:text-sm font-bold text-slate-900">
                 <Sparkles className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={2.2} />
                 <span>Öne Çıkan Analiz Özeti</span>
               </h4>
@@ -1006,7 +1006,7 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
                 </span>
               )}
             </div>
-            <p className="text-[13px] sm:text-[13.5px] font-medium text-slate-800 leading-relaxed">
+            <p className="theme-prose text-[13px] sm:text-[13.5px] font-normal text-slate-800 leading-relaxed">
               {punchySummary.join(' ')}
             </p>
           </section>
@@ -1722,7 +1722,7 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
                   onClose();
                   onPlayInGame();
                 }}
-                className="neu-btn min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                className="neu-btn-emerald min-h-[44px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 <Play className="w-3 h-3 fill-current shrink-0" strokeWidth={2.2} />
                 <span>3D Oyun</span>
@@ -1731,7 +1731,7 @@ export const HorseDetailModal: React.FC<HorseDetailModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="neu-btn-active min-h-[44px] px-3 sm:px-4 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition whitespace-nowrap"
+              className="neu-btn min-h-[44px] px-3 sm:px-4 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition whitespace-nowrap"
             >
               Kapat
             </button>

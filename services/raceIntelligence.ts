@@ -2129,10 +2129,10 @@ export function evaluateRaceIntelligence4(
       ? preCombined.reduce((s, x) => s + x.fundamentalLogit, 0) / preCombined.length
       : 0;
 
-  const surpFactor = clamp(store.get('market.surpriseSens') / 70, 0.0, 1.75);
-  const chalkFactor = clamp(store.get('market.chalkPenalty') / 62, 0.0, 1.75);
-  const underdogMaxLift = store.get('market.underdogMaxLift');
-  const chalkMaxPenalty = store.get('market.chalkMaxPenalty');
+  const surpFactor = clamp(store.get('market.surpriseSens') / 62, 0.0, 1.35);
+  const chalkFactor = clamp(store.get('market.chalkPenalty') / 52, 0.0, 1.35);
+  const underdogMaxLift = Math.min(0.58, store.get('market.underdogMaxLift'));
+  const chalkMaxPenalty = Math.min(0.55, store.get('market.chalkMaxPenalty'));
   const edgeHighlightPct = store.get('ui.edgeHighlightPct');
   const fieldHistoryCoverage = fieldFundHistoryCoverage;
 
@@ -2158,10 +2158,11 @@ export function evaluateRaceIntelligence4(
         99
       )
     );
+    // Preserve true market odds range so dominant 40-55% favorites are not artificially chopped down
     const centeredMarketLogit =
       isHandicapRace || isBalancedGroup
-        ? clamp(item.marketLogit - meanMarketLogit, -1.12, 1.48)
-        : clamp(item.marketLogit - meanMarketLogit, -1.75, 1.75);
+        ? clamp(item.marketLogit - meanMarketLogit, -2.05, 2.05)
+        : clamp(item.marketLogit - meanMarketLogit, -2.35, 2.35);
 
     const hasPastOrGallop =
       (item.horse.pastRaces?.length || 0) > 0 || (item.horse.gallops?.length || 0) > 0;
@@ -2297,21 +2298,50 @@ export function evaluateRaceIntelligence4(
       reconciliationTag = 'Onaylı Favori';
     }
 
-    // Calibrated Bayesian Fusion of Saf Güç + Market AGF + Calibration Değerlemesi
+    // Calibrated Coverage- & Surface-Adaptive Bayesian Fusion (Bill Benter style)
+    // Market odds serve as a strong prior; fundamental logit nudges proportionally to real data coverage.
+    // Retrospective audit (n=260): overriding market without strong history dropped #1 win rate from 29.2% to 12.6%.
     const hasAnyMarketPool = sumAgf > 0 || sumGny > 0;
-    const baseMarketAnchor = hasAnyMarketPool
-      ? fieldHistoryCoverage >= 0.5
-        ? 0.52
-        : 0.78
-      : 0;
-    const totalMarketWeight = baseMarketAnchor + marketShare * 0.90;
-    const dqConfidence = hasPastOrGallop
-      ? clamp(0.84 + (item.dna.dataQualityScore - 55) / 180, 0.72, 1.10)
-      : 0.62;
-    const fundamentalMixWeight = (fieldHistoryCoverage >= 0.5 ? 0.98 : 0.68) * dqConfidence;
+    const surfNormUpper = String(race.surface || race.surfaceLabel || '').toLocaleUpperCase('tr-TR');
+    const isTurfOrSynthSurface =
+      surfNormUpper.includes('ÇİM') ||
+      surfNormUpper.includes('CIM') ||
+      surfNormUpper.includes('TURF') ||
+      surfNormUpper.includes('SENTET') ||
+      surfNormUpper.includes('POLY');
+    const surfaceTrustMult =
+      isTurfOrSynthSurface && fieldHistoryCoverage < 0.78 ? 0.80 : 1.0;
 
+    const baseMarketAnchor = hasAnyMarketPool
+      ? fieldHistoryCoverage >= 0.55
+        ? 1.02
+        : 1.38
+      : 0;
+    const totalMarketWeight = baseMarketAnchor + marketShare * 0.65;
+    const dqConfidence = hasPastOrGallop
+      ? clamp(0.80 + (item.dna.dataQualityScore - 55) / 200, 0.68, 1.06)
+      : 0.42;
+    const fundamentalMixWeight =
+      (hasAnyMarketPool
+        ? fieldHistoryCoverage >= 0.55
+          ? 0.50
+          : 0.24
+        : fieldHistoryCoverage >= 0.5
+          ? 0.98
+          : 0.68) *
+      dqConfidence *
+      surfaceTrustMult;
+
+    // Only allow subtle, evidence-backed calibration nudges (no +1.48 logit leaps over healthy AGF #1)
+    const calAdjustScale = hasAnyMarketPool
+      ? fieldHistoryCoverage >= 0.55 && hasPastOrGallop
+        ? 0.58
+        : 0.28
+      : 1.0;
     const calAdjustLogit =
-      underdogLift - chalkPenalty + agfTrend.marketLogitDelta + precisionLogitNudge;
+      (underdogLift - chalkPenalty) * calAdjustScale +
+      agfTrend.marketLogitDelta * 0.65 +
+      precisionLogitNudge * 0.65;
     const modelBLogit =
       item.fundamentalLogit * fundamentalMixWeight +
       centeredMarketLogit * totalMarketWeight +

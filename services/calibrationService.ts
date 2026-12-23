@@ -78,7 +78,7 @@ import { getInMemoryGeminiApiKey } from './sessionSecrets';
 import { runChronologicalEngine2Backtest } from './engine2/backtester';
 
 const WEIGHT_META: Array<{ key: AlgorithmWeightKey; label: string; min: number; max: number }> = [
-  { key: 'agfWeight', label: 'AGF & Piyasa Temeli', min: 6, max: 24 },
+  { key: 'agfWeight', label: 'AGF & Piyasa Temeli', min: 10, max: 40 },
   { key: 'formCloseWeight', label: 'Koşu Görmüşlük & Yakın Form', min: 14, max: 32 },
   { key: 'layoffTargetWeight', label: 'Tarih Aralığı & 45g Hedef', min: 8, max: 22 },
   { key: 'speedGalopWeight', label: 'Z-Skor Derece & Galop', min: 12, max: 30 },
@@ -238,9 +238,9 @@ function normalizeWeightsTo100(weights: Record<AlgorithmWeightKey, number>): Rec
       running += val;
     }
   });
-  if (scaled.agfWeight > 24) {
-    const excess = scaled.agfWeight - 24;
-    scaled.agfWeight = 24;
+  if (scaled.agfWeight > 40) {
+    const excess = scaled.agfWeight - 40;
+    scaled.agfWeight = 40;
     scaled.handicapCityWeight += Math.floor(excess / 2);
     scaled.formCloseWeight += Math.ceil(excess / 2);
   }

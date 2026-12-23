@@ -1871,31 +1871,20 @@ export function scoreRaceHorses(
       ? Math.max(5, Math.min(99, Math.round((100 * horseIntel.winProbPct) / maxWinProbPct)))
       : v1LegacyScore;
 
-    // 1) Kalibre Edilmiş Olasılık Puanı (Saf Güç + Piyasa AGF + Hassas Kalibrasyon Değerlemesi)
+    // 1) Kalibre Edilmiş Olasılık Puanı — strictly anchored on calibrated P_win without double-counting
+    // factors already fused inside modelBLogit (prevents noisy rank inversions vs winProbPct!)
     const selfcalScore = horseIntel
       ? Math.max(
           8,
           Math.min(
             99,
             Math.round(
-              28 +
-                Math.pow(Math.max(0.2, horseIntel.winProbPct) / 44, 0.52) * 44 +
-                (horseIntel.top3ProbPct / 100) * 11 +
-                (horseIntel.top4ProbPct / 100) * 6 +
-                (horseIntel.safGucScore - 50) * 0.14 +
-                (v1LegacyScore - 50) * 0.14 +
-                horseIntel.calibratedDetail.calibrationDeltaPts * 0.12 +
-                postLayoffCycleAlgoBoost * 0.24 +
-                learnedWeightSignalBoost * 0.55 +
-                aiLearningEval.scoreDelta * 0.65 -
-                longLayoffPenaltyPts * 0.72 +
-                (horseIntel.reconciliationTag === 'Değerli Sürpriz'
-                  ? 2.2
-                  : horseIntel.reconciliationTag === 'Onaylı Favori'
-                    ? 1.4
-                    : horseIntel.reconciliationTag === 'Şişmiş Favori Riski'
-                      ? -2.4
-                      : 0)
+              24 +
+                Math.pow(Math.max(0.2, horseIntel.winProbPct) / 45, 0.54) * 56 +
+                (horseIntel.top3ProbPct / 100) * 10 +
+                (horseIntel.top4ProbPct / 100) * 5 +
+                Math.max(-3.5, Math.min(3.5, aiLearningEval.scoreDelta * 0.25)) +
+                Math.max(-2.0, Math.min(2.0, (horseIntel.safGucScore - 50) * 0.03))
             )
           )
         )

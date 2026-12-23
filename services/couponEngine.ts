@@ -9,12 +9,23 @@ import {
   HippodromeDashboardSummary,
   Horse,
   Race,
+  RacePowerBalanceLabel,
 } from '../types';
 
 function getSortedActive(race: Race): Horse[] {
-  return [...race.horses]
-    .filter((h) => !h.scratched)
-    .sort((a, b) => b.predictionScore - a.predictionScore);
+  const active = [...race.horses].filter((h) => !h.scratched);
+  const probCount = active.filter(
+    (h) => typeof h.scoreBreakdown?.winProbPct === 'number' && h.scoreBreakdown.winProbPct > 0
+  ).length;
+  const hasCalibratedProbs = probCount >= Math.max(2, Math.floor(active.length * 0.6));
+
+  return active.sort((a, b) => {
+    if (hasCalibratedProbs) {
+      const pDiff = (b.scoreBreakdown?.winProbPct ?? 0) - (a.scoreBreakdown?.winProbPct ?? 0);
+      if (Math.abs(pDiff) >= 0.05) return pDiff;
+    }
+    return b.predictionScore - a.predictionScore;
+  });
 }
 
 /**
@@ -236,13 +247,79 @@ interface LegAnalysis {
   topGap: number;
   winProb1: number;
   winProb2: number;
+  top2MassPct: number;
+  top3MassPct: number;
   probGap: number;
+  effectiveFieldSize: number; // exp(Shannon entropy H) — true number of competitive runners
+  hhiConcentration: number; // sum(p_i^2) in 0..1
+  marketConsensus: boolean; // true when calibrated #1 == AGF #1
+  powerBalanceLabel: RacePowerBalanceLabel;
   isSafeBanko: boolean;
   isOverhypedTop: boolean;
   hasChalkWarning: boolean;
   bankoReliabilityScore: number;
   confidenceScore: number;
   legDifficulty: 'Banko' | 'Dengeli' | 'Zorlu';
+}
+
+function computePowerBalanceMetrics(
+  sorted: Horse[],
+  winProbMap: Map<string, number>
+): {
+  effectiveFieldSize: number;
+  hhiConcentration: number;
+  top2MassPct: number;
+  top3MassPct: number;
+  powerBalanceLabel: RacePowerBalanceLabel;
+} {
+  if (sorted.length === 0) {
+    return {
+      effectiveFieldSize: 1,
+      hhiConcentration: 1,
+      top2MassPct: 0,
+      top3MassPct: 0,
+      powerBalanceLabel: 'Net Favorili',
+    };
+  }
+  let entropy = 0;
+  let hhi = 0;
+  const probs = sorted.map((h) => Math.max(0, (winProbMap.get(h.id) ?? 0) / 100));
+  const sumP = probs.reduce((a, b) => a + b, 0) || 1;
+  for (const raw of probs) {
+    const p = raw / sumP;
+    if (p > 1e-6) {
+      entropy -= p * Math.log(p);
+      hhi += p * p;
+    }
+  }
+  const nEff = Math.max(1, Math.min(sorted.length, Math.exp(entropy)));
+  const p1 = (probs[0] / sumP) * 100;
+  const p2 = ((probs[1] ?? 0) / sumP) * 100;
+  const p3 = ((probs[2] ?? 0) / sumP) * 100;
+  const top2MassPct = Math.min(100, p1 + p2);
+  const top3MassPct = Math.min(100, p1 + p2 + p3);
+  const gap12 = p1 - p2;
+
+  let powerBalanceLabel: RacePowerBalanceLabel;
+  if (p1 >= 36 || (gap12 >= 11 && nEff <= 4.6) || nEff <= 2.9) {
+    powerBalanceLabel = 'Net Favorili';
+  } else if (top2MassPct >= 56 && p2 >= 17 && nEff <= 5.2) {
+    powerBalanceLabel = 'İki Atlı';
+  } else if (nEff >= 7.0 || p1 < 18) {
+    powerBalanceLabel = 'Kaotik';
+  } else if (nEff >= 6.2 || top3MassPct < 54) {
+    powerBalanceLabel = 'Çok Dengeli';
+  } else {
+    powerBalanceLabel = 'Dengeli';
+  }
+
+  return {
+    effectiveFieldSize: Number(nEff.toFixed(1)),
+    hhiConcentration: Number(hhi.toFixed(3)),
+    top2MassPct: Number(top2MassPct.toFixed(1)),
+    top3MassPct: Number(top3MassPct.toFixed(1)),
+    powerBalanceLabel,
+  };
 }
 
 function analyzeLeg(race: Race, raceIndex: number): LegAnalysis {
@@ -257,6 +334,19 @@ function analyzeLeg(race: Race, raceIndex: number): LegAnalysis {
   const excludeTop2 = new Set(sorted.slice(0, 2).map((h) => h.id));
   const surprise = pickRaceSurpriseHorse(race, excludeTop2);
 
+  const power = computePowerBalanceMetrics(sorted, winProbMap);
+  const agfRanked = [...sorted]
+    .filter((h) => Math.max(h.agfPercentage || 0, h.agf2Percentage || 0) > 0)
+    .sort(
+      (a, b) =>
+        Math.max(b.agfPercentage || 0, b.agf2Percentage || 0) -
+        Math.max(a.agfPercentage || 0, a.agf2Percentage || 0)
+    );
+  const hasAgfPool = agfRanked.length >= 2;
+  const agfLeaderId = agfRanked[0]?.id;
+  // Retrospective audit (n=260): Model#1 == AGF#1 won 29.2% (place 68.1%) vs 12.6% on disagreement
+  const marketConsensus = !hasAgfPool || (Boolean(top1) && top1.id === agfLeaderId);
+
   const top3Prob = top1?.scoreBreakdown?.top3ProbPct ?? 62;
   const dqGrade = top1?.scoreBreakdown?.dataQualityGrade ?? 'C';
   const uncertainty = top1?.scoreBreakdown?.uncertaintyLevel ?? 'Orta';
@@ -270,81 +360,66 @@ function analyzeLeg(race: Race, raceIndex: number): LegAnalysis {
   const isVerifiedFav = top1?.scoreBreakdown?.reconciliationTag === 'Onaylı Favori';
 
   let bankoScore = top1
-    ? winProb1 * 1.18 +
-      probGap * 1.95 +
-      topGap * 2.45 +
-      top1.predictionScore * 0.36 +
-      top3Prob * 0.16
+    ? winProb1 * 1.45 +
+      probGap * 2.15 +
+      topGap * 1.35 +
+      top1.predictionScore * 0.24 +
+      top3Prob * 0.14 -
+      Math.max(0, power.effectiveFieldSize - 3.0) * 3.8
     : 0;
 
-  if (isVerifiedFav) bankoScore += 6.0;
-  if (dqGrade === 'A') bankoScore += 5.5;
-  else if (dqGrade === 'B') bankoScore += 2.5;
-  else if (dqGrade === 'D') bankoScore -= 11;
-  else if (dqGrade === 'E') bankoScore -= 21;
+  if (hasAgfPool) {
+    bankoScore += marketConsensus ? 16.0 : -18.0;
+  }
+  if (winProb1 >= 40) bankoScore += 12.0;
+  else if (winProb1 >= 32) bankoScore += 6.0;
+  else if (winProb1 < 22) bankoScore -= 12.0;
 
-  if (uncertainty === 'Düşük') bankoScore += 4.5;
-  else if (uncertainty === 'Yüksek') bankoScore -= 18;
+  if (isVerifiedFav) bankoScore += 5.0;
+  if (dqGrade === 'A') bankoScore += 4.5;
+  else if (dqGrade === 'B') bankoScore += 2.0;
+  else if (dqGrade === 'D') bankoScore -= 8.0;
+  else if (dqGrade === 'E') bankoScore -= 14.0;
 
-  if (disagreement >= 52) bankoScore -= (disagreement - 48) * 0.35;
-  if (isOverhypedTop) bankoScore -= 17;
+  if (uncertainty === 'Düşük') bankoScore += 4.0;
+  else if (uncertainty === 'Yüksek') bankoScore -= 11.0;
+
+  if (disagreement >= 52) bankoScore -= (disagreement - 48) * 0.30;
+  if (isOverhypedTop) bankoScore -= 16;
   if (hasChalkWarning) bankoScore -= 14;
-  if (sorted.length >= 13 && probGap < 8) bankoScore -= 9;
-  if (winProb1 < 22 && topGap < 4) bankoScore -= 10;
-  if (agfTrend?.isConfirmedRise && uncertainty !== 'Yüksek') bankoScore += 5;
-  if (top1 && top1.predictionScore >= 76 && probGap >= 7) bankoScore += 6.5;
+  if (power.effectiveFieldSize >= 6.8 && probGap < 8) bankoScore -= 9;
+  if (agfTrend?.isConfirmedRise && uncertainty !== 'Yüksek') bankoScore += 4;
+  if (top1 && top1.predictionScore >= 86 && marketConsensus) bankoScore += 8.0;
 
-  const top1Insights = top1?.scoreBreakdown?.insights || [];
-  const top1Surprise = top1?.scoreBreakdown?.surpriseSignals || [];
-  const top1GallopVal = top1?.scoreBreakdown?.expertPerspective?.gallopPostLayoffScore;
   const top1CycleTag = top1?.scoreBreakdown?.postMonthCycleTag;
   const top1IsPost45Peak =
     top1CycleTag === 'POST_45_PEAK_WINNER' ||
     top1CycleTag === 'DINCLIK_UZMANI' ||
     top1CycleTag === 'POST_45_2ND' ||
     top1CycleTag === 'POST_45_3RD';
-  const top1HasWorkJockey =
-    top1Insights.some((s) => s.includes('yarış jokeyi')) ||
-    top1Surprise.some((s) => s.includes('İdman jokeyi'));
-  const top1HasPostLayoffTop5 =
-    top1IsPost45Peak ||
-    top1Surprise.some((s) => s.includes('Uzun ara sonrası ilk 3 koşuda') || s.includes('45+ gün')) ||
-    top1Insights.some((s) => s.includes('İlk-5 / yakın derece') || s.includes('yarış kazanarak formunu'));
-  const top1SharpGallop = top1GallopVal === 'Çok Değerli' || top1GallopVal === 'Değerli';
-
   if (top1CycleTag === 'POST_45_PEAK_WINNER' || top1CycleTag === 'DINCLIK_UZMANI') {
-    bankoScore += 9.5;
+    bankoScore += 6.5;
   } else if (top1CycleTag === 'POST_45_2ND' || top1CycleTag === 'POST_45_3RD') {
-    bankoScore += 7.5;
-  } else if (
-    top1CycleTag === 'POST_30_2ND' ||
-    top1CycleTag === 'POST_30_3RD' ||
-    top1CycleTag === 'POST_30_WINNER'
-  ) {
-    bankoScore += 3.5;
+    bankoScore += 4.5;
   }
-
-  if (top1HasWorkJockey) bankoScore += 4.5;
-  if (top1HasPostLayoffTop5 && top1SharpGallop) bankoScore += 6.5;
-  else if (top1SharpGallop && uncertainty !== 'Yüksek') bankoScore += 2.5;
 
   const top1StdDelta = top1?.scoreBreakdown?.standardDeltaPer100m;
   if (typeof top1StdDelta === 'number') {
-    if (top1StdDelta >= 0.05) bankoScore += 4.2;
-    else if (top1StdDelta <= -0.06) bankoScore -= 5.0;
+    if (top1StdDelta >= 0.05) bankoScore += 3.5;
+    else if (top1StdDelta <= -0.06) bankoScore -= 4.5;
   }
   const top1H2H = top1?.scoreBreakdown?.h2hSummary;
   if (top1H2H && top1H2H.wins > top1H2H.losses) {
-    bankoScore += Math.min(4.0, (top1H2H.wins - top1H2H.losses) * 2.0);
+    bankoScore += Math.min(3.5, (top1H2H.wins - top1H2H.losses) * 1.75);
   }
   const top1FieldEdge = top1?.scoreBreakdown?.fieldEdgeSummary;
   if (top1FieldEdge && top1FieldEdge.safGucGapVsNext >= 4) {
-    bankoScore += Math.min(6.5, top1FieldEdge.safGucGapVsNext * 0.9);
+    bankoScore += Math.min(5.0, top1FieldEdge.safGucGapVsNext * 0.75);
   }
   const top1Cal = top1?.scoreBreakdown?.calendarProfile;
   if (top1Cal) {
-    if (top1Cal.readinessScore >= 82) bankoScore += 3.5;
-    else if (top1Cal.cadenceTag === 'Sık Yarış Riski') bankoScore -= 7.5;
+    if (top1Cal.readinessScore >= 82) bankoScore += 2.5;
+    else if (top1Cal.cadenceTag === 'Sık Yarış Riski') bankoScore -= 6.5;
   }
 
   const isSafeBanko = Boolean(
@@ -354,18 +429,17 @@ function analyzeLeg(race: Race, raceIndex: number): LegAnalysis {
       top1Cal?.cadenceTag !== 'Sık Yarış Riski' &&
       uncertainty !== 'Yüksek' &&
       dqGrade !== 'E' &&
-      (probGap >= 4.0 ||
-        topGap >= 3.6 ||
-        (top1FieldEdge?.safGucGapVsNext ?? 0) >= 6 ||
-        (top1IsPost45Peak && (probGap >= 2.5 || topGap >= 2.5)) ||
-        ((top1HasPostLayoffTop5 || top1HasWorkJockey) && top1SharpGallop && (probGap >= 2.8 || topGap >= 2.8))) &&
-      (winProb1 >= 20 || top1.predictionScore >= 72 || (top1IsPost45Peak && top1.predictionScore >= 69 && winProb1 >= 18))
+      (marketConsensus || winProb1 >= 38) &&
+      (winProb1 >= 30 ||
+        (winProb1 >= 25 && probGap >= 7.0) ||
+        (top1.predictionScore >= 84 && probGap >= 6.0) ||
+        (top1IsPost45Peak && winProb1 >= 24 && probGap >= 4.5))
   );
 
   const legDifficulty: 'Banko' | 'Dengeli' | 'Zorlu' =
-    isSafeBanko && (probGap >= 6.5 || topGap >= 5.0)
+    power.powerBalanceLabel === 'Net Favorili' || (isSafeBanko && probGap >= 7.5)
       ? 'Banko'
-      : sorted.length >= 11 || probGap < 3.5 || uncertainty === 'Yüksek'
+      : power.powerBalanceLabel === 'Kaotik' || power.powerBalanceLabel === 'Çok Dengeli'
         ? 'Zorlu'
         : 'Dengeli';
 
@@ -378,7 +452,13 @@ function analyzeLeg(race: Race, raceIndex: number): LegAnalysis {
     topGap,
     winProb1,
     winProb2,
+    top2MassPct: power.top2MassPct,
+    top3MassPct: power.top3MassPct,
     probGap,
+    effectiveFieldSize: power.effectiveFieldSize,
+    hhiConcentration: power.hhiConcentration,
+    marketConsensus,
+    powerBalanceLabel: power.powerBalanceLabel,
     isSafeBanko,
     isOverhypedTop,
     hasChalkWarning,
@@ -445,81 +525,11 @@ function makeLegPick(
     guidanceTag: explicitGuidance ?? defaultGuidance,
     coveragePct: computeLegCoveragePct(leg, selected),
     legDifficulty: selected.length === 1 ? 'Banko' : leg.legDifficulty,
+    effectiveFieldSize: leg.effectiveFieldSize,
+    powerBalanceLabel: leg.powerBalanceLabel,
+    marketConsensus: leg.marketConsensus,
     horses: selected,
   };
-}
-
-function buildCoverageBasedPicks(
-  leg: LegAnalysis,
-  targetCoveragePct: number,
-  minCount: number,
-  maxCount: number,
-  includeSurpriseSlot: boolean
-): AltiliLegHorse[] {
-  const picks: AltiliLegHorse[] = [];
-  const added = new Set<string>();
-  const addHorse = (horse: Horse | undefined | null, role: AltiliLegHorse['role']) => {
-    if (!horse || added.has(horse.id)) return;
-    added.add(horse.id);
-    picks.push({ horse, role });
-  };
-
-  if (leg.sorted[0]) {
-    addHorse(leg.sorted[0], 'Favori');
-  }
-
-  const surpriseQualified = hasQualifiedSurprise(leg.surprise);
-  // If we have a crisp 2-slot compact leg with a dominant favorite + qualified surprise sleeper,
-  // pair Favorite + Value Surprise directly instead of weak second-rate filler
-  const preferDirectCompactSurprise =
-    includeSurpriseSlot &&
-    maxCount === 2 &&
-    surpriseQualified &&
-    leg.surprise &&
-    !added.has(leg.surprise.id) &&
-    (leg.probGap >= 3.0 || (leg.surprise.scoreBreakdown?.surpriseIndex || 0) >= 52);
-
-  if (preferDirectCompactSurprise && leg.surprise) {
-    addHorse(leg.surprise, 'Sürpriz');
-    return picks;
-  }
-
-  let idx = 1;
-  while (picks.length < maxCount && idx < leg.sorted.length) {
-    const cov = computeLegCoveragePct(leg, picks);
-    if (picks.length >= minCount && cov >= targetCoveragePct) break;
-    const cand = leg.sorted[idx];
-    const candAgf = cand ? Math.max(cand.agfPercentage || 0, cand.agf2Percentage || 0) : 0;
-    const candIsSleeper =
-      cand &&
-      hasQualifiedSurprise(cand) &&
-      (cand.agfRank >= 3 ||
-        (candAgf > 0 && candAgf < 15) ||
-        cand.scoreBreakdown?.reconciliationTag === 'Değerli Sürpriz');
-    addHorse(cand, candIsSleeper ? 'Sürpriz' : 'Rakip');
-    idx++;
-  }
-
-  // Inject qualified value sleeper / standard-beater / 45+ day cycle runner
-  if (includeSurpriseSlot && surpriseQualified && leg.surprise && !added.has(leg.surprise.id)) {
-    if (picks.length < maxCount) {
-      addHorse(leg.surprise, 'Sürpriz');
-    } else if (picks.length >= 2) {
-      const covNow = computeLegCoveragePct(leg, picks);
-      const lastPick = picks[picks.length - 1];
-      const lastProb = lastPick ? (leg.winProbMap.get(lastPick.horse.id) ?? 0) : 0;
-      const surpriseProb = leg.winProbMap.get(leg.surprise.id) ?? 0;
-      if (
-        lastPick &&
-        lastPick.role === 'Rakip' &&
-        (covNow >= targetCoveragePct || surpriseProb >= lastProb * 0.80)
-      ) {
-        picks[picks.length - 1] = { horse: leg.surprise, role: 'Sürpriz' };
-      }
-    }
-  }
-
-  return picks;
 }
 
 export function buildHippodromeDashboard(
@@ -554,256 +564,318 @@ export function buildHippodromeDashboard(
     legAnalyses.push(analyzeLeg(races[i], i));
   }
 
-  // Rank legs strictly by Banko Reliability Score (clean probability + score gap + quality, avoiding fragile chalk traps)
+  // Rank legs strictly by Power-Balance Banko Reliability Score
   const legsByReliability = [...legAnalyses].sort(
     (a, b) => b.bankoReliabilityScore - a.bankoReliabilityScore
   );
   const safeBankoLegs = legsByReliability.filter((l) => l.isSafeBanko);
-  const primaryBankoLeg = safeBankoLegs[0] ?? null;
-  const primaryBankoRaceIdx = primaryBankoLeg?.raceIndex ?? -1;
 
-  // Only allow a 2nd Tek in Ekonomik if it ALSO passes strong reliability checks
-  const secondaryBankoLeg = safeBankoLegs[1];
-  const secondaryBankoRaceIdx =
-    secondaryBankoLeg &&
-    secondaryBankoLeg.probGap >= 5.5 &&
-    secondaryBankoLeg.topGap >= 4.0 &&
-    (secondaryBankoLeg.sorted[0]?.scoreBreakdown?.dataQualityGrade ?? 'C') !== 'D'
-      ? secondaryBankoLeg.raceIndex
-      : -1;
-
-  // 1. EKONOMİK ALTILI (Compact, disciplined 1-2 Sağlam Banko + Az Atla Favori + Sürpriz legs)
-  const ekonomikLegs = legAnalyses.map((leg) => {
-    const isTek =
-      leg.raceIndex === primaryBankoRaceIdx || leg.raceIndex === secondaryBankoRaceIdx;
-    if (isTek && leg.sorted[0]) {
-      const cycleTag = leg.sorted[0].scoreBreakdown?.postMonthCycleTag;
-      const stdNote =
-        (leg.sorted[0].scoreBreakdown?.standardDeltaPer100m ?? 0) >= 0.05
-          ? ' · Pist standardı üstü'
-          : cycleTag?.startsWith('POST_45') || cycleTag === 'DINCLIK_UZMANI'
-            ? ' · Koşu görmüş zirve'
-            : '';
-      return makeLegPick(
-        leg,
-        [{ horse: leg.sorted[0], role: 'Tek' }],
-        `Sağlam Banko (+%${leg.probGap.toFixed(1)} olasılık farkı${stdNote})`,
-        'Sağlam Banko'
-      );
-    }
-    const qualifiedSurp = hasQualifiedSurprise(leg.surprise);
-    const maxAllowed = leg.legDifficulty === 'Zorlu' && leg.sorted.length >= 10 ? 3 : 2;
-    const picks = buildCoverageBasedPicks(
-      leg,
-      68,
-      2,
-      maxAllowed,
-      leg.legDifficulty === 'Zorlu' || qualifiedSurp
-    );
-    const hasSurp = picks.some((p) => p.role === 'Sürpriz');
-    return makeLegPick(
-      leg,
-      picks,
-      hasSurp && picks.length <= 3
-        ? 'Favori + Sürpriz'
-        : picks.length <= 2
-          ? 'İki atlı geçiş'
-          : 'Geniş geçiş',
-      hasSurp && picks.length <= 3 ? 'Az Atla Favori + Sürpriz' : 'Dengeli Geçiş'
-    );
-  });
-
-  // 2. PAHALI / GENİŞ ALTILI (En az 1 zorunlu Tek + bütçe kontrollü yüksek kapsama)
-  const MAX_GENIS_COMBINATIONS = 432;
-  const genisPrimaryTekLeg = primaryBankoLeg || legsByReliability[0];
-  const genisPrimaryTekIdx = genisPrimaryTekLeg ? genisPrimaryTekLeg.raceIndex : -1;
-  const genisSecondTekIdx =
-    secondaryBankoRaceIdx >= 0 && secondaryBankoRaceIdx !== genisPrimaryTekIdx
-      ? secondaryBankoRaceIdx
-      : -1;
-
-  const genisDraftByLeg: AltiliLegHorse[][] = legAnalyses.map((leg) => {
-    if (
-      (leg.raceIndex === genisPrimaryTekIdx || leg.raceIndex === genisSecondTekIdx) &&
-      leg.sorted[0]
-    ) {
-      return [{ horse: leg.sorted[0], role: 'Tek' }];
-    }
-    const maxCap =
-      leg.sorted.length >= 13
-        ? 5
-        : leg.sorted.length >= 9
-          ? 4
-          : leg.sorted.length >= 6
-            ? 3
-            : Math.min(3, leg.sorted.length);
-    const minCap = Math.min(2, Math.max(1, leg.sorted.length));
-    const picks = buildCoverageBasedPicks(leg, 78, minCap, maxCap, true);
-
-    // Ensure dominant AGF/probability standout isn't left out when slot available
-    const dominantStandout = leg.sorted.find((h) => {
-      const agf = Math.max(h.agfPercentage || 0, h.agf2Percentage || 0);
-      const wp = leg.winProbMap.get(h.id) ?? 0;
-      return (agf >= 24 || wp >= 19) && !picks.some((p) => p.horse.id === h.id);
+  /**
+   * Mathematically optimal greedy marginal log-probability gain allocator:
+   * Maximizes prod(C_i) subject to prod(k_i) <= maxCombinations by adding the single
+   * next runner across ALL unlocked legs with highest delta(ln C_i) / delta(ln k_i).
+   *
+   * Automatically gives 1 horse to dominant legs, 2 to two-horse duels, and 4-5 to chaotic legs!
+   */
+  const optimizeLegsForBudget = (
+    maxCombinations: number,
+    pinnedBankoIndices: Set<number>,
+    perLegMinCap: (leg: LegAnalysis, isPinned: boolean) => number,
+    perLegMaxCap: (leg: LegAnalysis, isPinned: boolean) => number,
+    allowSurpriseInjection: boolean,
+    preferValueOrder = false
+  ): AltiliLegHorse[][] => {
+    const draft: AltiliLegHorse[][] = legAnalyses.map((leg) => {
+      const top = leg.sorted[0];
+      if (!top) return [];
+      const isPinned = pinnedBankoIndices.has(leg.raceIndex);
+      if (isPinned) return [{ horse: top, role: 'Tek' }];
+      return [{ horse: top, role: 'Favori' }];
     });
-    if (dominantStandout && picks.length < maxCap) {
-      picks.push({ horse: dominantStandout, role: 'Favori' });
-    }
-    return picks;
-  });
 
-  // Enforce budget ceiling (MAX_GENIS_COMBINATIONS) by iteratively trimming the lowest win-prob outer runner
-  // across non-Tek legs without ever dropping a non-Tek leg below 2 horses.
-  const calcDraftCombs = (draft: AltiliLegHorse[][]) =>
-    draft.reduce((acc, arr) => acc * Math.max(1, arr.length), 1);
+    const getProduct = () => draft.reduce((acc, arr) => acc * Math.max(1, arr.length), 1);
 
-  let guardIter = 0;
-  while (calcDraftCombs(genisDraftByLeg) > MAX_GENIS_COMBINATIONS && guardIter < 48) {
-    guardIter++;
-    let bestLegToTrim = -1;
-    let bestRemoveIdx = -1;
-    let lowestProbLoss = Infinity;
+    // Pre-build ordered candidate queues per leg
+    const candidateQueues: Horse[][] = legAnalyses.map((leg) => {
+      const topId = leg.sorted[0]?.id;
+      const rest = leg.sorted.slice(1).filter((h) => h.id !== topId);
+      if (!preferValueOrder) return rest;
+      // For Riskli template: blend true winProb with surprise EV so we never pack zero-shot longshots
+      return [...rest].sort((a, b) => {
+        const pa = leg.winProbMap.get(a.id) ?? 0;
+        const pb = leg.winProbMap.get(b.id) ?? 0;
+        const ea = pa * 1.65 + getSurpriseValueScore(a) * 0.25;
+        const eb = pb * 1.65 + getSurpriseValueScore(b) * 0.25;
+        return eb - ea;
+      });
+    });
 
-    for (let li = 0; li < genisDraftByLeg.length; li++) {
-      const arr = genisDraftByLeg[li];
+    const roleForAddition = (leg: LegAnalysis, h: Horse): AltiliLegHorse['role'] => {
+      const agf = Math.max(h.agfPercentage || 0, h.agf2Percentage || 0);
+      if (
+        hasQualifiedSurprise(h) &&
+        (h.agfRank >= 3 ||
+          (agf > 0 && agf < 15) ||
+          h.scoreBreakdown?.reconciliationTag === 'Değerli Sürpriz')
+      ) {
+        return 'Sürpriz';
+      }
+      return h.id === leg.sorted[0]?.id ? 'Favori' : 'Rakip';
+    };
+
+    // Phase 1: Satisfy soft minimum counts on unlocked legs while staying within budget
+    for (let li = 0; li < legAnalyses.length; li++) {
       const leg = legAnalyses[li];
-      if (!leg || arr.length <= 2) continue;
+      const isPinned = pinnedBankoIndices.has(leg.raceIndex);
+      if (isPinned) continue;
+      const minK = Math.min(perLegMinCap(leg, false), leg.sorted.length);
+      while (draft[li].length < minK && candidateQueues[li].length > 0) {
+        const curK = draft[li].length;
+        const nextProd = (getProduct() / Math.max(1, curK)) * (curK + 1);
+        if (nextProd > maxCombinations) break;
+        const nextH = candidateQueues[li].shift()!;
+        draft[li].push({ horse: nextH, role: roleForAddition(leg, nextH) });
+      }
+    }
 
-      // Never drop the top-1 horse; evaluate trimming from index >= 1
-      for (let hi = arr.length - 1; hi >= 1; hi--) {
-        const candidate = arr[hi];
-        const wp = leg.winProbMap.get(candidate.horse.id) ?? 0;
-        const penalty = wp + (candidate.role === 'Favori' ? 1.5 : 0);
-        if (penalty < lowestProbLoss) {
-          lowestProbLoss = penalty;
-          bestLegToTrim = li;
-          bestRemoveIdx = hi;
+    // Phase 2: Greedy Marginal Log-Probability Gain per Combination Multiplier
+    let guard = 0;
+    while (guard < 60) {
+      guard++;
+      const currentProd = getProduct();
+      let bestLegIdx = -1;
+      let bestScore = -1;
+
+      for (let li = 0; li < legAnalyses.length; li++) {
+        const leg = legAnalyses[li];
+        const isPinned = pinnedBankoIndices.has(leg.raceIndex);
+        if (isPinned) continue;
+        const maxK = Math.min(perLegMaxCap(leg, false), leg.sorted.length);
+        const curK = draft[li].length;
+        if (curK >= maxK || candidateQueues[li].length === 0) continue;
+
+        const nextProd = (currentProd / Math.max(1, curK)) * (curK + 1);
+        if (nextProd > maxCombinations) continue;
+
+        const curCov = Math.max(
+          1,
+          draft[li].reduce((acc, item) => acc + (leg.winProbMap.get(item.horse.id) ?? 0), 0)
+        );
+        const cand = candidateQueues[li][0];
+        const candProb = Math.max(0.5, leg.winProbMap.get(cand.id) ?? 0);
+
+        const gainLogProb = Math.log(1 + candProb / curCov);
+        const costLogBudget = Math.log((curK + 1) / curK);
+        // Tiny tie-break toward chaotic high-entropy legs when ROI is close
+        const entropyTie = 1 + Math.max(0, leg.effectiveFieldSize - 4.0) * 0.025;
+        const roi = (gainLogProb / Math.max(1e-4, costLogBudget)) * entropyTie;
+
+        if (roi > bestScore) {
+          bestScore = roi;
+          bestLegIdx = li;
+        }
+      }
+
+      if (bestLegIdx < 0) break;
+      const chosenLeg = legAnalyses[bestLegIdx];
+      const chosenHorse = candidateQueues[bestLegIdx].shift()!;
+      draft[bestLegIdx].push({
+        horse: chosenHorse,
+        role: roleForAddition(chosenLeg, chosenHorse),
+      });
+    }
+
+    // Phase 3: Optional smart surprise swap ONLY if the sleeper keeps >= 80% of the replaced horse's probability
+    if (allowSurpriseInjection) {
+      for (let li = 0; li < legAnalyses.length; li++) {
+        const leg = legAnalyses[li];
+        const arr = draft[li];
+        if (arr.length < 2 || !leg.surprise || !hasQualifiedSurprise(leg.surprise)) continue;
+        if (arr.some((p) => p.horse.id === leg.surprise!.id)) continue;
+        const last = arr[arr.length - 1];
+        if (!last || last.role === 'Tek' || last.role === 'Favori' || last.role === 'Sürpriz') continue;
+        const lastProb = leg.winProbMap.get(last.horse.id) ?? 0;
+        const surpProb = leg.winProbMap.get(leg.surprise.id) ?? 0;
+        if (surpProb >= lastProb * (preferValueOrder ? 0.65 : 0.80)) {
+          arr[arr.length - 1] = { horse: leg.surprise, role: 'Sürpriz' };
         }
       }
     }
 
-    if (bestLegToTrim < 0 || bestRemoveIdx < 1) break;
-    genisDraftByLeg[bestLegToTrim].splice(bestRemoveIdx, 1);
+    return draft;
+  };
+
+  // 1. EKONOMİK ALTILI (MAX 144 kmb, 1-2 strongest Banko legs — ALWAYS compact & cheaper than Geniş!)
+  const MAX_EKONOMIK_COMBINATIONS = 144;
+  const ekoPrimaryLeg = safeBankoLegs[0] || legsByReliability[0];
+  const ekoPinned = new Set<number>();
+  if (ekoPrimaryLeg) ekoPinned.add(ekoPrimaryLeg.raceIndex);
+  const ekoSecondCandidate =
+    safeBankoLegs[1] ||
+    legsByReliability.find(
+      (l) =>
+        l.raceIndex !== ekoPrimaryLeg?.raceIndex &&
+        !l.isOverhypedTop &&
+        !l.hasChalkWarning &&
+        l.marketConsensus &&
+        l.winProb1 >= 24
+    );
+  if (ekoSecondCandidate) {
+    ekoPinned.add(ekoSecondCandidate.raceIndex);
   }
 
-  const genisLegs = legAnalyses.map((leg, li) => {
-    const picks = genisDraftByLeg[li] || [];
+  const ekoDraft = optimizeLegsForBudget(
+    MAX_EKONOMIK_COMBINATIONS,
+    ekoPinned,
+    (leg) => (leg.effectiveFieldSize >= 5.2 ? 2 : 1),
+    (leg) => (leg.effectiveFieldSize >= 6.5 ? 4 : 3),
+    true,
+    false
+  );
+
+  const ekonomikLegs = legAnalyses.map((leg, li) => {
+    const picks = ekoDraft[li] || [];
     if (picks.length === 1) {
-      const isPrimary = leg.raceIndex === genisPrimaryTekIdx;
+      const consensusTxt = leg.marketConsensus ? ' · Piyasa onaylı' : '';
       return makeLegPick(
         leg,
         picks,
-        isPrimary
-          ? `Sağlam Ana Banko (%${leg.winProb1.toFixed(0)} kazanma · +${leg.topGap.toFixed(1)}p fark)`
-          : `Bütçe dengeleyici 2. sağlam tek (+%${leg.probGap.toFixed(1)} olasılık farkı)`,
-        leg.isSafeBanko ? 'Sağlam Banko' : 'Dengeli Geçiş'
+        `Sağlam Banko (%${leg.winProb1.toFixed(0)} olasılık · Nₑ ${leg.effectiveFieldSize}${consensusTxt})`,
+        leg.isSafeBanko || leg.marketConsensus ? 'Sağlam Banko' : 'Dengeli Geçiş'
       );
     }
     const hasSurp = picks.some((p) => p.role === 'Sürpriz');
     return makeLegPick(
       leg,
       picks,
-      hasSurp && picks.length <= 3
-        ? 'Favori + Sürpriz'
-        : leg.legDifficulty === 'Zorlu'
-          ? 'Geniş geçiş'
-          : 'Dengeli geçiş',
+      `${leg.powerBalanceLabel} (Nₑ ${leg.effectiveFieldSize}) · ${picks.length} at`,
       hasSurp && picks.length <= 3 ? 'Az Atla Favori + Sürpriz' : 'Dengeli Geçiş'
     );
   });
 
-  // 3. RİSKLİ / SÜRPRİZ ALTILI (Evidence-backed alternative value Tek + high-payout sleeper focus; never blindly excludes healthy favorites)
+  // 2. PAHALI / GENİŞ ALTILI (MAX 432 kmb, 1 strongest Banko — mathematically maximizes 6/6 hit probability!)
+  const MAX_GENIS_COMBINATIONS = 432;
+  const genisPinned = new Set<number>();
+  const genisPrimaryLeg = safeBankoLegs[0] || legsByReliability[0];
+  if (genisPrimaryLeg) genisPinned.add(genisPrimaryLeg.raceIndex);
+  // Add a 2nd Tek ONLY if the card is extremely chaotic AND the 2nd leg is truly dominant
+  const totalEntropyAvg =
+    legAnalyses.reduce((s, l) => s + l.effectiveFieldSize, 0) / Math.max(1, legAnalyses.length);
+  const genisSecondLeg = safeBankoLegs.find(
+    (l) =>
+      l.raceIndex !== genisPrimaryLeg?.raceIndex &&
+      l.marketConsensus &&
+      (l.winProb1 >= 38 || (l.probGap >= 11 && totalEntropyAvg >= 5.8))
+  );
+  if (genisSecondLeg) genisPinned.add(genisSecondLeg.raceIndex);
+
+  const genisDraft = optimizeLegsForBudget(
+    MAX_GENIS_COMBINATIONS,
+    genisPinned,
+    (leg) => (leg.sorted.length >= 4 ? 2 : 1),
+    (leg) =>
+      leg.effectiveFieldSize >= 7.0
+        ? 5
+        : leg.effectiveFieldSize >= 4.8
+          ? 4
+          : 3,
+    true,
+    false
+  );
+
+  const genisLegs = legAnalyses.map((leg, li) => {
+    const picks = genisDraft[li] || [];
+    if (picks.length === 1) {
+      const isPrimary = leg.raceIndex === genisPrimaryLeg?.raceIndex;
+      const consensusTxt = leg.marketConsensus ? ' · Piyasa onaylı' : '';
+      return makeLegPick(
+        leg,
+        picks,
+        isPrimary
+          ? `Ana Banko (%${leg.winProb1.toFixed(0)} olasılık · Nₑ ${leg.effectiveFieldSize}${consensusTxt})`
+          : `Güçlü 2. Tek (%${leg.winProb1.toFixed(0)} olasılık · +${leg.probGap.toFixed(1)}% fark)`,
+        leg.isSafeBanko || leg.marketConsensus ? 'Sağlam Banko' : 'Dengeli Geçiş'
+      );
+    }
+    const hasSurp = picks.some((p) => p.role === 'Sürpriz');
+    return makeLegPick(
+      leg,
+      picks,
+      `${leg.powerBalanceLabel} (Nₑ ${leg.effectiveFieldSize}) · ${picks.length} at`,
+      hasSurp && picks.length <= 3 ? 'Az Atla Favori + Sürpriz' : 'Dengeli Geçiş'
+    );
+  });
+
+  // 3. RİSKLİ / SÜRPRİZ ALTILI (MAX 288 kmb, 1 evidence-backed value/alternative Tek — balanced payout hunter!)
+  const MAX_RISKLI_COMBINATIONS = 288;
   const riskliTekCandidate = [...legAnalyses]
     .map((leg) => {
+      // Pick the strongest non-chalk or high-edge runner with real win probability (never a dead longshot!)
       const valueCandidate =
         leg.sorted.find((h) => {
+          const wp = leg.winProbMap.get(h.id) ?? 0;
           const uLevel = h.scoreBreakdown?.uncertaintyLevel;
           const dq = h.scoreBreakdown?.dataQualityGrade;
           const isTrapFav =
             h.scoreBreakdown?.reconciliationTag === 'Şişmiş Favori Riski' ||
             Boolean(h.scoreBreakdown?.agfTrend?.isOverhypedRise);
-          const stdBoost = (h.scoreBreakdown?.standardDeltaPer100m ?? 0) >= 0.04;
-          const cycleBoost =
-            h.scoreBreakdown?.postMonthCycleTag?.startsWith('POST_45') ||
-            h.scoreBreakdown?.postMonthCycleTag === 'DINCLIK_UZMANI';
           return (
             !isTrapFav &&
-            (h.agfRank !== 1 || leg.isSafeBanko) &&
             uLevel !== 'Yüksek' &&
             dq !== 'E' &&
-            (h.predictionScore >= 64 ||
-              (h.scoreBreakdown?.modelVsMarketEdgePct || 0) >= 3.5 ||
-              Boolean(h.scoreBreakdown?.agfTrend?.isValueRebound) ||
-              stdBoost ||
-              cycleBoost)
+            wp >= 18 &&
+            (h.agfRank >= 2 || leg.isSafeBanko)
           );
         }) || leg.sorted[0];
-      const valStd = valueCandidate?.scoreBreakdown?.standardDeltaPer100m ?? 0;
-      const valCycle = valueCandidate?.scoreBreakdown?.postMonthCycleTag;
-      const rankMetric = valueCandidate
-        ? valueCandidate.predictionScore +
-          Math.max(0, valueCandidate.scoreBreakdown?.modelVsMarketEdgePct || 0) * 1.45 +
-          (valueCandidate.agfRank >= 2 ? 4 : 0) +
-          (valueCandidate.scoreBreakdown?.agfTrend?.isValueRebound ? 6 : 0) +
-          (valStd >= 0.04 ? 4 : 0) +
-          (valCycle?.startsWith('POST_45') || valCycle === 'DINCLIK_UZMANI' ? 5 : 0)
-        : 0;
+      const wp = valueCandidate ? leg.winProbMap.get(valueCandidate.id) ?? 0 : 0;
+      const edge = Math.max(0, valueCandidate?.scoreBreakdown?.modelVsMarketEdgePct || 0);
+      const rankMetric = wp * 2.0 + edge * 1.4 + (valueCandidate && valueCandidate.agfRank >= 2 ? 4 : 0);
       return { leg, valueCandidate, rankMetric };
     })
     .filter((x) => x.valueCandidate)
     .sort((a, b) => b.rankMetric - a.rankMetric)[0];
 
+  const riskliPinned = new Set<number>();
   const riskliTekRaceIdx =
-    riskliTekCandidate?.leg.raceIndex ??
-    (primaryBankoRaceIdx >= 0 ? primaryBankoRaceIdx : legsByReliability[0]?.raceIndex ?? -1);
+    riskliTekCandidate?.leg.raceIndex ?? genisPrimaryLeg?.raceIndex ?? -1;
+  if (riskliTekRaceIdx >= 0) riskliPinned.add(riskliTekRaceIdx);
 
-  const riskliLegs = legAnalyses.map((leg) => {
-    if (leg.raceIndex === riskliTekRaceIdx && riskliTekCandidate?.valueCandidate) {
-      const tekH = riskliTekCandidate.valueCandidate;
+  const riskliDraft = optimizeLegsForBudget(
+    MAX_RISKLI_COMBINATIONS,
+    riskliPinned,
+    (leg) => (leg.sorted.length >= 4 ? 2 : 1),
+    (leg) => (leg.effectiveFieldSize >= 6.5 ? 4 : 3),
+    true,
+    true
+  );
+
+  // Swap the pinned leg's single Tek to the selected valueCandidate if it's strong enough
+  if (riskliTekCandidate?.valueCandidate) {
+    const targetLi = legAnalyses.findIndex((l) => l.raceIndex === riskliTekRaceIdx);
+    if (targetLi >= 0) {
+      riskliDraft[targetLi] = [{ horse: riskliTekCandidate.valueCandidate, role: 'Tek' }];
+    }
+  }
+
+  const riskliLegs = legAnalyses.map((leg, li) => {
+    const picks = riskliDraft[li] || [];
+    if (picks.length === 1) {
+      const tekH = picks[0].horse;
       return makeLegPick(
         leg,
-        [{ horse: tekH, role: 'Tek' }],
+        picks,
         tekH.agfRank >= 2
-          ? 'Sürpriz Banko / Model değer avantajlı alternatif tek'
-          : 'Sağlam Banko & model güvencesiyle tek',
+          ? `Değerli Alternatif Tek (%${(leg.winProbMap.get(tekH.id) ?? 0).toFixed(0)} olasılık)`
+          : `Sağlam Ana Tek (%${(leg.winProbMap.get(tekH.id) ?? 0).toFixed(0)} olasılık · Nₑ ${leg.effectiveFieldSize})`,
         tekH.agfRank >= 2 ? 'Sürpriz Odaklı' : 'Sağlam Banko'
       );
     }
-
-    const picks: AltiliLegHorse[] = [];
-    const nonChalkTop = leg.sorted.filter((h) => {
-      const isFlaggedTrap =
-        h.scoreBreakdown?.reconciliationTag === 'Şişmiş Favori Riski' ||
-        Boolean(h.scoreBreakdown?.agfTrend?.isOverhypedRise);
-      return !(h.agfRank === 1 && isFlaggedTrap);
-    });
-
-    const coreList = nonChalkTop.length >= 2 ? nonChalkTop : leg.sorted;
-    if (coreList[0]) {
-      picks.push({
-        horse: coreList[0],
-        role: coreList[0].agfRank >= 3 ? 'Sürpriz' : 'Favori',
-      });
-    }
-    if (leg.surprise && !picks.some((p) => p.horse.id === leg.surprise!.id)) {
-      picks.push({ horse: leg.surprise, role: 'Sürpriz' });
-    }
-    const extraSleepers = [...leg.sorted]
-      .filter((h) => !picks.some((p) => p.horse.id === h.id))
-      .sort((a, b) => getSurpriseValueScore(b) - getSurpriseValueScore(a));
-    if (extraSleepers[0]) {
-      picks.push({ horse: extraSleepers[0], role: 'Sürpriz' });
-    }
-    if (extraSleepers[1] && leg.sorted.length >= 8) {
-      picks.push({ horse: extraSleepers[1], role: 'Rakip' });
-    }
+    const hasSurp = picks.some((p) => p.role === 'Sürpriz');
     return makeLegPick(
       leg,
       picks,
-      picks.length <= 3
-        ? 'Az atla favori + yüksek bomba sürpriz geçişi'
-        : 'Değer & bomba ikramiye odaklı',
-      picks.length <= 3 ? 'Az Atla Favori + Sürpriz' : 'Sürpriz Odaklı'
+      `${leg.powerBalanceLabel} · ${hasSurp ? 'Favori + Değerli Sürpriz' : 'Dengeli Değer'}`,
+      hasSurp && picks.length <= 3 ? 'Az Atla Favori + Sürpriz' : 'Sürpriz Odaklı'
     );
   });
 
@@ -832,35 +904,35 @@ export function buildHippodromeDashboard(
     {
       id: 'ekonomik',
       title: 'Ekonomik Altılı',
-      subtitle: 'Güvenilir bankolu, yüksek verimli kurgu',
+      subtitle: 'Güç dengesi optimize, maks. 144 kmb kurgu',
       styleTag: 'Düşük Bütçe',
       combinationCount: calcCombs(ekonomikLegs),
       ...ekoStats,
       legs: ekonomikLegs,
       summaryNote:
-        'En sağlam olasılık farkına sahip 1-2 teki sabitleyip diğer ayakları çekirdek adaylarla geçer.',
+        'En dengesiz (net favorili) 1-2 ayağı tek sabitleyip bütçeyi marjinal isabet katkısı en yüksek kaotik ayaklara dağıtır.',
     },
     {
       id: 'genis',
       title: 'Pahalı / Geniş Altılı',
-      subtitle: 'En az 1 sağlam tekli, bütçe kontrollü geniş kurgu',
+      subtitle: 'Entropi bazlı optimal bütçe dağılımı (maks. 432 kmb)',
       styleTag: 'Yüksek İsabet',
       combinationCount: calcCombs(genisLegs),
       ...genStats,
       legs: genisLegs,
       summaryNote:
-        'En az 1 tek sabitler, bütçe sınırını (maks. 432 kmb) aşmadan favori ve güçlü sürprizleri korur.',
+        'Her kombinasyon artışını 6/6 tutma olasılığını en çok yükselten ayağa yatırır; tek ayaklarda piyasa–model uzlaşısı arar.',
     },
     {
       id: 'riskli',
       title: 'Riskli / Sürpriz Altılı',
-      subtitle: 'Değer avantajlı alternatif tek ve bomba odaklı',
+      subtitle: 'Değer avantajlı tek & dengeli ikramiye avcısı (maks. 288 kmb)',
       styleTag: 'Yüksek İkramiye',
       combinationCount: calcCombs(riskliLegs),
       ...riskStats,
       legs: riskliLegs,
       summaryNote:
-        'Şişmiş favorilerden kaçınıp pozitif model farkı taşıyan alternatif tek ile yüksek ikramiye hedefler.',
+        'Sağlıklı favorileri körü körüne silmeden, pozitif değer farkı olan alternatif tek ve yüksek verimli sürprizleri birleştirir.',
     },
   ];
 

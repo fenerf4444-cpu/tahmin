@@ -498,10 +498,10 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
                 <span className="neu-inset-sm px-2.5 py-1 rounded-lg font-mono text-[11px] font-bold text-slate-700 self-start sm:self-auto shrink-0">
                   Aktif:{' '}
                   {uiTheme === 'rams'
-                    ? 'Dieter Rams'
+                    ? 'Gece Stüdyo'
                     : uiTheme === 'eink'
-                      ? 'E-Ink Kağıt'
-                      : 'Ana Arayüz'}
+                      ? 'Gazete Bülteni'
+                      : 'Gündüz Paddock'}
                 </span>
               </div>
 
@@ -510,33 +510,42 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
                   [
                     {
                       id: 'neumorphic' as UiThemeMode,
-                      badge: 'Varsayılan · Ana Arayüz',
-                      title: 'Neumorphic Soft UI',
-                      desc: 'Yumuşak derinlikli kartlar, akıcı geçişler ve ikonlarla zenginleştirilmiş standart tasarım.',
-                      previewBg: '#e7ecf3',
-                      previewCard: '#eef2f8',
-                      previewText: '#131c2e',
-                      previewAccent: '#dc2626',
+                      badge: 'Varsayılan · Açık & Sade',
+                      title: 'Gündüz Paddock',
+                      fontLabel: 'Plus Jakarta Sans + Inter',
+                      fontClass: 'font-display',
+                      bodyClass: 'font-sans',
+                      desc: 'Göz yormayan yumuşak açık zemin, net kart sınırları ve dengeli bordo yarış vurguları.',
+                      previewBg: '#edf0f5',
+                      previewCard: '#f7f9fc',
+                      previewText: '#172033',
+                      previewAccent: '#b4234a',
                     },
                     {
                       id: 'rams' as UiThemeMode,
-                      badge: 'Braun Donanım & Keskin Hat',
-                      title: 'Dieter Rams Tactile Telemetry',
-                      desc: 'Perforajlı mat antrasit zemin, keskin 6px alüminyum çerçeveler, girintili veri pencereleri ve yüksek kontrastlı teknik turuncu kontroller.',
-                      previewBg: '#0d0f13',
-                      previewCard: '#1a1e26',
-                      previewText: '#f8fafc',
-                      previewAccent: '#ea580c',
+                      badge: 'Koyu Grafit · Gece Modu',
+                      title: 'Gece Stüdyo',
+                      fontLabel: 'DM Sans + Inter',
+                      fontClass: 'font-grotesk',
+                      bodyClass: 'font-sans',
+                      desc: 'Sert siyah yerine yumuşak kömür grisi yüzeyler, düşük parlama ve sıcak bakır vurgularla rahat gece okuması.',
+                      previewBg: '#14171c',
+                      previewCard: '#1c2129',
+                      previewText: '#e8edf4',
+                      previewAccent: '#c86429',
                     },
                     {
                       id: 'eink' as UiThemeMode,
-                      badge: 'Gazete Bülteni & E-Ink',
-                      title: 'Broadsheet E-Ink Paper',
-                      desc: 'Kırık parşömen kağıt dokusu (#F4EFE4), mürekkep siyahı gazete sütun çizgileri, Fraunces editoryal serif başlıklar ve sıfır parlama.',
-                      previewBg: '#f4efe4',
-                      previewCard: '#fcf9f2',
-                      previewText: '#161614',
-                      previewAccent: '#c2410c',
+                      badge: 'Kağıt Dokusu · Editoryal',
+                      title: 'Gazete Bülteni',
+                      fontLabel: 'Newsreader + Inter',
+                      fontClass: 'font-editorial',
+                      bodyClass: 'font-serif',
+                      desc: 'Sıcak fildişi kağıt zemini, zarif gazete başlıkları, İngiliz yarış yeşili ve yüksek okunabilirlik.',
+                      previewBg: '#f6f1e7',
+                      previewCard: '#fcfaf5',
+                      previewText: '#22201d',
+                      previewAccent: '#1e5638',
                     },
                   ]
                 ).map((item) => {
@@ -546,13 +555,13 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => onUiThemeChange(item.id)}
-                      className={`text-left rounded-2xl p-3.5 transition-all flex flex-col justify-between gap-3 ${
+                      className={`text-left rounded-2xl p-3.5 sm:p-4 transition-all flex flex-col justify-between gap-3 ${
                         isSelected
-                          ? 'neu-btn-active ring-2 ring-rose-500/40'
+                          ? 'neu-btn-active ring-2 ring-amber-400/50'
                           : 'neu-card-sm hover:translate-y-[-1px]'
                       }`}
                     >
-                      <div className="space-y-2">
+                      <div className="space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <span
                             className={`text-[10px] font-bold uppercase tracking-wider ${
@@ -561,42 +570,50 @@ export const AlgorithmSettingsPanel: React.FC<AlgorithmSettingsPanelProps> = ({
                           >
                             {item.badge}
                           </span>
-                          {/* Mini palette strip */}
                           <span
-                            className="inline-flex items-center gap-1 p-1 rounded-md border border-slate-400/30"
+                            className="inline-flex items-center gap-1 p-1 rounded-md border border-slate-400/35 shrink-0"
                             style={{ backgroundColor: item.previewBg }}
                             aria-hidden="true"
                           >
                             <span
-                              className="w-2.5 h-2.5 rounded-xs"
+                              className="w-3 h-3 rounded-sm"
                               style={{ backgroundColor: item.previewCard }}
                             />
                             <span
-                              className="w-2.5 h-2.5 rounded-xs"
+                              className="w-3 h-3 rounded-sm"
                               style={{ backgroundColor: item.previewText }}
                             />
                             <span
-                              className="w-2.5 h-2.5 rounded-xs"
+                              className="w-3 h-3 rounded-sm"
                               style={{ backgroundColor: item.previewAccent }}
                             />
                           </span>
                         </div>
-                        <div
-                          className={`font-display text-sm font-extrabold leading-snug ${
-                            isSelected ? 'text-white' : 'text-slate-900'
-                          }`}
-                        >
-                          {item.title}
+                        <div className="space-y-1">
+                          <div
+                            className={`${item.fontClass} text-base font-extrabold leading-snug ${
+                              isSelected ? 'text-white' : 'text-slate-900'
+                            }`}
+                          >
+                            {item.title}
+                          </div>
+                          <div
+                            className={`font-mono text-[10px] font-semibold ${
+                              isSelected ? 'text-slate-300' : 'text-slate-500'
+                            }`}
+                          >
+                            {item.fontLabel}
+                          </div>
                         </div>
                         <p
-                          className={`text-[11.5px] leading-relaxed ${
+                          className={`${item.bodyClass} text-[12px] leading-relaxed ${
                             isSelected ? 'text-slate-200' : 'text-slate-600'
                           }`}
                         >
                           {item.desc}
                         </p>
                       </div>
-                      <div className="flex items-center justify-between pt-2 border-t border-slate-400/20 text-[11px] font-bold">
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-400/25 text-[11px] font-bold">
                         <span>{isSelected ? 'Seçili Tema' : 'Bu Temaya Geç'}</span>
                         {isSelected && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
                       </div>

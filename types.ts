@@ -379,20 +379,20 @@ export interface AlgorithmSettings {
 }
 
 export const DEFAULT_ALGORITHM_SETTINGS: AlgorithmSettings = {
-  agfWeight: 18,
-  formCloseWeight: 22,
-  layoffTargetWeight: 12,
-  speedGalopWeight: 18,
-  handicapCityWeight: 18,
-  synergyWeight: 12,
+  agfWeight: 26,
+  formCloseWeight: 20,
+  layoffTargetWeight: 11,
+  speedGalopWeight: 16,
+  handicapCityWeight: 16,
+  synergyWeight: 11,
   simulationLuckPct: 20,
   softmaxTemperature: 0.90,
-  agfCeilingPct: 16,
-  surpriseSensitivity: 72,
+  agfCeilingPct: 28,
+  surpriseSensitivity: 42,
   kosuGormeSensitivity: 74,
   gallopSharpnessWeight: 70,
   conditionFitSensitivity: 74,
-  chalkPenaltyStrength: 62,
+  chalkPenaltyStrength: 38,
   altiliUnitPrice: 1.25,
 };
 
@@ -463,6 +463,13 @@ export interface AltiliLegHorse {
   role: 'Tek' | 'Favori' | 'Rakip' | 'Sürpriz';
 }
 
+export type RacePowerBalanceLabel =
+  | 'Net Favorili'
+  | 'İki Atlı'
+  | 'Dengeli'
+  | 'Çok Dengeli'
+  | 'Kaotik';
+
 export interface AltiliLegPick {
   raceIndex: number;
   raceNumber: number;
@@ -474,6 +481,9 @@ export interface AltiliLegPick {
   guidanceTag?: 'Sağlam Banko' | 'Az Atla Favori + Sürpriz' | 'Sürpriz Odaklı' | 'Dengeli Geçiş';
   coveragePct?: number;
   legDifficulty?: 'Banko' | 'Dengeli' | 'Zorlu';
+  effectiveFieldSize?: number;
+  powerBalanceLabel?: RacePowerBalanceLabel;
+  marketConsensus?: boolean;
   horses: AltiliLegHorse[];
 }
 

@@ -601,6 +601,11 @@ const App: React.FC = () => {
     } else {
       document.documentElement.dataset.uiTheme = uiTheme;
     }
+    const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.content =
+        uiTheme === 'rams' ? '#14171c' : uiTheme === 'eink' ? '#f6f1e7' : '#edf0f5';
+    }
     try {
       localStorage.setItem(UI_THEME_STORAGE_KEY, uiTheme);
     } catch {
@@ -4217,27 +4222,27 @@ const App: React.FC = () => {
       <header className="pt-0 md:pt-4 px-0 md:px-6">
         <div className="max-w-7xl mx-auto neu-card rounded-none md:rounded-2xl border-x-0 md:border-x px-2.5 sm:px-5 py-1.5 sm:py-3 space-y-1.5 sm:space-y-2">
           {/* ROW 1: Brand + Date/Weather (left) & Compact Actions + Top-Right Home Logo (right) */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 overflow-hidden">
               <button
                 type="button"
                 onClick={handleGoHome}
                 title="Ana Sayfaya Dön"
                 aria-label="GanyanRadar Ana Sayfa"
-                className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 text-left rounded-xl px-1 py-0.5 -ml-1 hover:bg-slate-200/55 active:scale-[0.98] transition cursor-pointer"
+                className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 max-w-full overflow-hidden text-left rounded-xl px-1 py-0.5 -ml-1 hover:bg-slate-200/55 active:scale-[0.98] transition cursor-pointer"
               >
                 <GanyanRadarLogo
-                  size={32}
-                  className="w-7 h-7 sm:w-9 sm:h-9 shrink-0 drop-shadow-sm"
+                  size={30}
+                  className="w-6 h-6 sm:w-9 sm:h-9 shrink-0 drop-shadow-sm"
                 />
-                <div className="min-w-0">
-                  <span className="font-display text-[15px] sm:text-lg font-extrabold tracking-tight whitespace-nowrap block shrink-0 leading-tight">
+                <div className="min-w-0 overflow-hidden">
+                  <span className="font-display text-[14.5px] sm:text-lg font-extrabold tracking-tight whitespace-nowrap truncate block leading-tight">
                     <span className="text-slate-900">Ganyan</span>
-                    <span className="text-rose-600">Radar</span>
+                    <span className="theme-brand-accent">Radar</span>
                   </span>
                   {/* Mobile ultra-compact date/weather subline */}
-                  <div className="flex lg:hidden items-center gap-1 text-[10px] text-slate-600 whitespace-nowrap leading-none">
-                    <span>
+                  <div className="flex lg:hidden items-center gap-1 text-[10px] text-slate-600 whitespace-nowrap leading-none truncate max-w-full overflow-hidden mt-0.5">
+                    <span className="shrink-0">
                       {new Date().toLocaleDateString('tr-TR', {
                         day: 'numeric',
                         month: 'short',
@@ -4245,12 +4250,12 @@ const App: React.FC = () => {
                     </span>
                     {currentHippodrome.weather && (
                       <>
-                        <span aria-hidden="true">·</span>
+                        <span aria-hidden="true" className="shrink-0">·</span>
                         <WeatherTrackBadge
                           weather={currentHippodrome.weather}
                           compact={true}
                           showTrackConditions={false}
-                          className="text-[10px]"
+                          className="text-[10px] truncate min-w-0"
                         />
                       </>
                     )}
@@ -4337,22 +4342,8 @@ const App: React.FC = () => {
                 </button>
               </nav>
 
-              {/* Mobile Slim Utility Cluster (Simüle + 3D + Kalibre + Ayarlar + Yenile in 1 compact row) */}
+              {/* Mobile Slim Utility Cluster (zero overlap even at 320px; Koşu Simülasyonu sits inside Program) */}
               <div className="flex md:hidden items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHasChosenHippodrome(true);
-                    setIsMobileSimPickerOpen(true);
-                  }}
-                  disabled={!currentHippodrome || currentHippodrome.races.length === 0}
-                  aria-label="Koşu Simüle Et"
-                  title="Koşu Simüle Et"
-                  className="neu-btn-accent min-h-[32px] px-2 rounded-lg inline-flex items-center justify-center gap-1 text-[10.5px] font-bold whitespace-nowrap disabled:opacity-50"
-                >
-                  <Play className="w-3 h-3 fill-current" strokeWidth={2.2} />
-                  <span>Simüle</span>
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -4361,7 +4352,7 @@ const App: React.FC = () => {
                   }}
                   aria-label="3D Oyun"
                   title="3D Oyun"
-                  className="min-h-[32px] px-2 rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 neu-btn text-emerald-700"
+                  className="h-8 px-2 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 neu-btn text-emerald-700 whitespace-nowrap shrink-0"
                 >
                   <Gamepad2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.1} />
                   <span>3D</span>
@@ -4374,7 +4365,7 @@ const App: React.FC = () => {
                   }}
                   aria-label="Ayarlar"
                   title="Ayarlar"
-                  className={`w-[32px] h-[32px] rounded-lg flex items-center justify-center ${
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
                     activeTab === 'settings' ? 'neu-btn-active' : 'neu-btn text-slate-700'
                   }`}
                 >
@@ -4385,20 +4376,9 @@ const App: React.FC = () => {
                   onClick={loadAllData}
                   aria-label="Programı Yenile"
                   title="Programı Yenile"
-                  className="neu-btn w-[32px] h-[32px] rounded-lg flex items-center justify-center text-slate-700 shrink-0"
+                  className="neu-btn w-8 h-8 rounded-lg flex items-center justify-center text-slate-700 shrink-0"
                 >
                   <RefreshCw className="w-3.5 h-3.5" strokeWidth={2.1} />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleGoHome}
-                  aria-label="Ana Sayfaya Dön"
-                  title="Ana Sayfaya Dön"
-                  className={`w-[32px] h-[32px] rounded-lg flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
-                    activeTab === 'dashboard' ? 'neu-btn-active' : 'neu-btn'
-                  }`}
-                >
-                  <GanyanRadarLogo size={20} className="w-5 h-5" />
                 </button>
               </div>
             </div>
@@ -4468,13 +4448,13 @@ const App: React.FC = () => {
       {activeTab !== 'game' && activeTab !== 'settings' && currentHippodrome && (
         <div
           aria-label="Sabit Hipodrom ve Koşu Seçici"
-          className="sticky top-0 z-40 mt-0 md:mt-1 px-2 sm:px-6 py-1.5 bg-[#e7ecf3]/95 backdrop-blur-md border-b md:border-y border-slate-300/75 shadow-sm"
+          className="sticky top-0 z-40 mt-0 md:mt-1 px-2 sm:px-6 py-1 md:py-1.5 theme-sticky-bar border-b md:border-y shadow-sm"
         >
-          <div className="max-w-7xl mx-auto space-y-1">
+          <div className="max-w-7xl mx-auto space-y-1 md:space-y-1.5">
             {/* Row 1: Hipodromlar */}
             <div
               ref={stickyCityScrollRef}
-              className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5"
+              className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar scroll-smooth py-0.5 pr-2"
             >
               {orderedHippodromeEntries.map(({ hippo: h, idx, domestic }) => {
                 const isActiveCity = selectedHippodromeIndex === idx;
@@ -4493,15 +4473,15 @@ const App: React.FC = () => {
                         scrollBulletinIntoViewIfNeeded();
                       }
                     }}
-                    className={`h-[28px] sm:h-[26px] px-2.5 sm:px-2 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 ${
+                    className={`min-h-[30px] sm:min-h-[28px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 ${
                       isActiveCity ? 'neu-btn-active' : 'neu-btn text-slate-700 hover:text-slate-900'
                     }`}
                     title={firstRaceTime ? `${h.name} · İlk Koşu ${firstRaceTime}` : h.name}
                   >
                     <MapPin
-                      className={`w-2.5 h-2.5 shrink-0 ${
+                      className={`w-3 h-3 shrink-0 ${
                         isActiveCity
-                          ? 'text-rose-300'
+                          ? 'text-amber-300'
                           : domestic
                             ? 'text-rose-600'
                             : 'text-slate-400'
@@ -4511,7 +4491,7 @@ const App: React.FC = () => {
                     <span>{shortCity}</span>
                     {firstRaceTime && (
                       <span
-                        className={`font-mono text-[9.5px] tabular-nums ${
+                        className={`font-mono text-[10px] sm:text-[9.5px] tabular-nums ${
                           isActiveCity ? 'text-slate-200' : 'text-slate-500'
                         }`}
                       >
@@ -4528,7 +4508,7 @@ const App: React.FC = () => {
                     )}
                     {hippoWeatherVis && (
                       <hippoWeatherVis.Icon
-                        className={`w-2.5 h-2.5 shrink-0 ${
+                        className={`w-3 h-3 shrink-0 ${
                           isActiveCity ? 'text-amber-300' : hippoWeatherVis.colorClass
                         }`}
                         strokeWidth={2.1}
@@ -4539,14 +4519,16 @@ const App: React.FC = () => {
               })}
             </div>
 
-            {/* Row 2: Active Hippodrome's Races (Koşular) */}
+            {/* Row 2: Active Hippodrome's Races (Koşular — clicking opens Program tab directly) */}
             {currentHippodrome.races.length > 0 && (
               <div
                 ref={stickyRaceScrollRef}
-                className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1 border-t border-slate-300/55"
+                className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar scroll-smooth pt-1 md:pt-1.5 pr-2 border-t border-slate-300/55"
               >
                 {currentHippodrome.races.map((race, rIdx) => {
                   const isActiveRace = selectedRaceIndex === rIdx;
+                  const isProgramRaceActive = isActiveRace && activeTab === 'program';
+                  const isRaceFocusedElsewhere = isActiveRace && activeTab !== 'program' && activeTab !== 'results';
                   const isOfficial = Boolean(
                     race.hasOfficialResults || race.horses.some((h) => Boolean(h.officialResult))
                   );
@@ -4557,18 +4539,26 @@ const App: React.FC = () => {
                     <button
                       key={`sticky-race-${race.code || race.number}-${rIdx}`}
                       type="button"
-                      data-sticky-active={isActiveRace && activeTab !== 'results' ? 'true' : undefined}
+                      data-sticky-active={isProgramRaceActive || isRaceFocusedElsewhere ? 'true' : undefined}
                       onClick={() => {
+                        setHasChosenHippodrome(true);
+                        setCalibModalHippoIdx(null);
                         setSelectedRaceIndex(rIdx);
-                        if (activeTab === 'program') {
+                        setActiveTab('program');
+                        window.requestAnimationFrame(() => {
                           scrollBulletinIntoViewIfNeeded();
-                        }
+                        });
+                        window.setTimeout(() => {
+                          scrollBulletinIntoViewIfNeeded();
+                        }, 90);
                       }}
-                      title={`${race.number}. Koşu · ${race.time} (${race.distance} ${race.surfaceLabel})`}
-                      className={`h-[26px] sm:h-[24px] px-2.5 sm:px-2 rounded-md font-mono text-[10.5px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 tabular-nums leading-none ${
-                        isActiveRace && activeTab !== 'results'
+                      title={`${race.number}. Koşu · ${race.time} (${race.distance} ${race.surfaceLabel}) — Programı aç`}
+                      className={`min-h-[28px] sm:min-h-[26px] px-2 rounded-md font-mono text-[10.5px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 tabular-nums leading-none ${
+                        isProgramRaceActive
                           ? 'neu-btn-accent'
-                          : 'neu-btn text-slate-700 hover:text-slate-900'
+                          : isRaceFocusedElsewhere
+                            ? 'neu-btn-race-focus'
+                            : 'neu-btn text-slate-700 hover:text-slate-900'
                       }`}
                     >
                       <span>
@@ -4577,14 +4567,14 @@ const App: React.FC = () => {
                       {isOfficial ? (
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isActiveRace && activeTab !== 'results' ? 'bg-emerald-300' : 'bg-emerald-600'
+                            isProgramRaceActive ? 'bg-emerald-300' : 'bg-emerald-600'
                           }`}
                           aria-label="Resmi sonuç var"
                         />
                       ) : isSim ? (
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isActiveRace && activeTab !== 'results' ? 'bg-amber-300' : 'bg-amber-500'
+                            isProgramRaceActive ? 'bg-amber-300' : 'bg-amber-500'
                           }`}
                           aria-label="Simüle edildi"
                         />
@@ -4607,17 +4597,17 @@ const App: React.FC = () => {
                         setActiveTab('results');
                       }}
                       title={`${currentHippodrome.name} resmi sonuçlar ve karne ekranı`}
-                      className={`h-[26px] sm:h-[24px] px-2.5 sm:px-2 rounded-md text-[10.5px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 leading-none ${
+                      className={`min-h-[28px] sm:min-h-[26px] px-2 rounded-md text-[10.5px] font-bold whitespace-nowrap transition-all inline-flex items-center gap-1 shrink-0 leading-none ${
                         isResultsTabActive
-                          ? 'bg-emerald-700 text-white shadow-sm'
+                          ? 'neu-btn-emerald'
                           : 'neu-btn text-emerald-800 hover:text-emerald-950'
                       }`}
                     >
-                      <Trophy className="w-2.5 h-2.5 shrink-0" strokeWidth={2.3} />
+                      <Trophy className="w-3 h-3 shrink-0" strokeWidth={2.3} />
                       <span>Sonuçlar</span>
                       {officialCount > 0 && (
                         <span
-                          className={`font-mono text-[9.5px] tabular-nums ${
+                          className={`font-mono text-[10px] sm:text-[9.5px] tabular-nums ${
                             isResultsTabActive ? 'text-emerald-100' : 'text-emerald-700'
                           }`}
                         >
@@ -5068,9 +5058,9 @@ const App: React.FC = () => {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4, transition: { duration: 0.12 } }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="space-y-1.5 md:space-y-4"
+            className="space-y-1 md:space-y-4"
           >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-3 px-2 md:px-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 px-2 md:px-0">
               <div className="hidden md:flex items-center gap-2 text-xs text-slate-600">
                 <span className="font-display text-sm font-extrabold text-slate-900">
                   {currentHippodrome.name} · {currentRace ? `${currentRace.number}. Koşu` : ''}
@@ -5086,13 +5076,13 @@ const App: React.FC = () => {
                 <button
                   onClick={() => handleFetchOfficialResults(currentHippodrome)}
                   disabled={resultsRefreshing}
-                  className={`min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-4 rounded-xl text-[11.5px] sm:text-xs font-bold transition whitespace-nowrap disabled:opacity-60 inline-flex items-center justify-center gap-1.5 ${
+                  className={`min-h-[34px] sm:min-h-[40px] px-2.5 sm:px-4 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold transition whitespace-nowrap disabled:opacity-60 inline-flex items-center justify-center gap-1.5 ${
                     showOfficialResults
-                      ? 'neu-btn-emerald'
+                      ? 'neu-btn text-emerald-700 ring-1 ring-emerald-500/40 md:neu-btn-emerald md:ring-0'
                       : 'neu-btn text-slate-800'
                   }`}
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600 md:text-current" strokeWidth={2.2} />
                   <span>{resultsRefreshing ? 'Alınıyor...' : 'Resmi Sonuç'}</span>
                 </button>
                 <button
@@ -5105,7 +5095,7 @@ const App: React.FC = () => {
                 <button
                   onClick={handleOpenSimulation}
                   disabled={!currentRace}
-                  className="neu-btn-active min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-5 rounded-xl text-[11.5px] sm:text-xs font-bold tracking-wide whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+                  className="neu-btn-active min-h-[34px] sm:min-h-[40px] px-2.5 sm:px-5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold tracking-wide whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                 >
                   <Tv className="w-3.5 h-3.5 shrink-0 text-rose-400" strokeWidth={2.2} />
                   <span>Koşu Simülasyonu</span>
@@ -5113,11 +5103,11 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Top 3 Picks: Single-row horizontal rail on mobile so RaceTable rows stay above the fold; 3-col grid on desktop */}
+            {/* Top 3 Picks: Compact horizontal chip rail on mobile so 4–5 RaceTable runners appear above the fold */}
             {top3Picks.length > 0 && (
               <section
                 aria-label="Öne Çıkan Adaylar"
-                className="flex md:grid md:grid-cols-3 gap-1.5 md:gap-2 overflow-x-auto no-scrollbar px-2 md:px-0 pb-0.5 md:pb-0"
+                className="flex md:grid md:grid-cols-3 gap-1.5 md:gap-2 overflow-x-auto no-scrollbar px-2 md:px-0 pb-0"
               >
                 {top3Picks.map(({ horse: pick, isSurpriseSlot }, idx) => {
                   const winPct = pick.scoreBreakdown?.winProbPct ?? pick.scoreBreakdown?.impliedWinProbPct ?? 0;
@@ -5130,13 +5120,13 @@ const App: React.FC = () => {
                   <button
                     key={`${pick.id}-${idx}`}
                     onClick={() => handleHorseClick(pick)}
-                    className={`neu-card-sm rounded-xl px-2.5 md:px-3 py-1.5 md:py-2.5 text-left transition hover:translate-y-[-1px] active:scale-[0.99] flex items-center justify-between gap-2 shrink-0 min-w-[205px] md:min-w-0 ${
+                    className={`neu-card-sm rounded-lg md:rounded-xl px-2 md:px-3 py-1 md:py-2.5 text-left transition hover:translate-y-[-1px] active:scale-[0.99] flex items-center justify-between gap-1.5 md:gap-2 shrink-0 min-w-[162px] md:min-w-0 ${
                       isSurpriseSlot ? 'ring-1 ring-amber-400/50' : ''
                     }`}
                   >
                     <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
                       <div
-                        className={`w-6 h-6 md:w-7 md:h-7 rounded-lg flex items-center justify-center shrink-0 font-mono text-xs font-extrabold ${
+                        className={`w-5 h-5 md:w-7 md:h-7 rounded-md md:rounded-lg flex items-center justify-center shrink-0 font-mono text-[10px] md:text-xs font-extrabold ${
                           idx === 0
                             ? 'bg-emerald-600 text-white'
                             : idx === 1
@@ -5145,13 +5135,13 @@ const App: React.FC = () => {
                         }`}
                       >
                         {isSurpriseSlot ? (
-                          <Sparkles className="w-3 h-3 md:w-3.5 md:h-3.5" strokeWidth={2.3} />
+                          <Sparkles className="w-2.5 h-2.5 md:w-3.5 md:h-3.5" strokeWidth={2.3} />
                         ) : (
-                          <Award className="w-3 h-3 md:w-3.5 md:h-3.5" strokeWidth={2.3} />
+                          <Award className="w-2.5 h-2.5 md:w-3.5 md:h-3.5" strokeWidth={2.3} />
                         )}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-[10px] md:text-[10.5px] font-semibold text-slate-500 truncate leading-tight">
+                        <div className="text-[9.5px] md:text-[10.5px] font-semibold text-slate-500 truncate leading-none md:leading-tight">
                           {isSurpriseSlot ? (
                             <span className="text-amber-800 font-bold">Sürpriz</span>
                           ) : (
@@ -5162,7 +5152,7 @@ const App: React.FC = () => {
                             <span className="hidden md:inline"> · {workoutNote}</span>
                           ) : null}
                         </div>
-                        <div className="font-display font-bold text-xs md:text-sm text-slate-900 truncate leading-tight">
+                        <div className="font-display font-bold text-[11.5px] md:text-sm text-slate-900 truncate leading-tight mt-0.5 md:mt-0">
                           {pick.name}
                           <span className="hidden md:inline font-sans font-normal text-[11px] text-slate-600 ml-1.5">
                             {pick.jockey}
@@ -5172,19 +5162,19 @@ const App: React.FC = () => {
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <div className="text-right neu-inset-sm px-2 md:px-2.5 py-0.5 md:py-1 rounded-lg font-mono tabular-nums">
+                      <div className="text-right neu-inset-sm px-1.5 md:px-2.5 py-0.5 md:py-1 rounded-md md:rounded-lg font-mono tabular-nums">
                         <div
-                          className={`text-xs md:text-sm font-extrabold leading-none ${
+                          className={`text-[11px] md:text-sm font-extrabold leading-none ${
                             isSurpriseSlot ? 'text-amber-800' : 'text-emerald-700'
                           }`}
                         >
                           %{winPct.toFixed(1)}
                         </div>
-                        <div className="text-[9.5px] md:text-[10px] font-bold text-slate-600 mt-0.5">
+                        <div className="hidden md:block text-[10px] font-bold text-slate-600 mt-0.5">
                           {Math.round(pick.predictionScore)}p
                         </div>
                       </div>
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 hidden md:hidden" />
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 hidden" />
                     </div>
                   </button>
                   );
@@ -5224,22 +5214,22 @@ const App: React.FC = () => {
         aria-label="Mobil Alt Navigasyon"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 neu-bottom-bar pb-safe"
       >
-        <div className="grid grid-cols-6 items-center px-1 pt-1 pb-1 max-w-lg mx-auto">
+        <div className="grid grid-cols-6 items-center px-1 pt-0.5 pb-1 max-w-lg mx-auto">
           <button
             type="button"
             onClick={() => {
               setCalibModalHippoIdx(null);
               setActiveTab('dashboard');
             }}
-            className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-              activeTab === 'dashboard' ? 'text-slate-950' : 'text-slate-500'
+            className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              activeTab === 'dashboard' ? 'theme-nav-active' : 'text-slate-500'
             }`}
           >
             <LayoutDashboard
-              className={`w-[17px] h-[17px] ${activeTab === 'dashboard' ? 'text-rose-600' : ''}`}
+              className={`w-[18px] h-[18px] ${activeTab === 'dashboard' ? 'theme-nav-active-icon' : ''}`}
               strokeWidth={activeTab === 'dashboard' ? 2.4 : 1.9}
             />
-            <span className="text-[9.5px] font-bold tracking-tight whitespace-nowrap">Panel</span>
+            <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">Panel</span>
           </button>
 
           <button
@@ -5249,15 +5239,15 @@ const App: React.FC = () => {
               setCalibModalHippoIdx(null);
               setActiveTab('program');
             }}
-            className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-              activeTab === 'program' ? 'text-slate-950' : 'text-slate-500'
+            className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              activeTab === 'program' ? 'theme-nav-active' : 'text-slate-500'
             }`}
           >
             <CalendarDays
-              className={`w-[17px] h-[17px] ${activeTab === 'program' ? 'text-rose-600' : ''}`}
+              className={`w-[18px] h-[18px] ${activeTab === 'program' ? 'theme-nav-active-icon' : ''}`}
               strokeWidth={activeTab === 'program' ? 2.4 : 1.9}
             />
-            <span className="text-[9.5px] font-bold tracking-tight whitespace-nowrap">Program</span>
+            <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">Program</span>
           </button>
 
           <button
@@ -5267,15 +5257,15 @@ const App: React.FC = () => {
               setCalibModalHippoIdx(null);
               setActiveTab('altili');
             }}
-            className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-              activeTab === 'altili' ? 'text-slate-950' : 'text-slate-500'
+            className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              activeTab === 'altili' ? 'theme-nav-active' : 'text-slate-500'
             }`}
           >
             <Ticket
-              className={`w-[17px] h-[17px] ${activeTab === 'altili' ? 'text-rose-600' : ''}`}
+              className={`w-[18px] h-[18px] ${activeTab === 'altili' ? 'theme-nav-active-icon' : ''}`}
               strokeWidth={activeTab === 'altili' ? 2.4 : 1.9}
             />
-            <span className="text-[9.5px] font-bold tracking-tight whitespace-nowrap">Altılı</span>
+            <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">Altılı</span>
           </button>
 
           <button
@@ -5285,22 +5275,22 @@ const App: React.FC = () => {
               setCalibModalHippoIdx(null);
               setActiveTab('ganyanbot');
             }}
-            className={`min-h-[46px] relative flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-              activeTab === 'ganyanbot' ? 'text-slate-950' : 'text-slate-500'
+            className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              activeTab === 'ganyanbot' ? 'theme-nav-active' : 'text-slate-500'
             }`}
           >
             {activeGanyanBotJob ? (
               <RefreshCw
-                className="w-[17px] h-[17px] text-rose-600 animate-spin"
+                className="w-[18px] h-[18px] theme-nav-active-icon animate-spin"
                 strokeWidth={2.4}
               />
             ) : (
               <Bot
-                className={`w-[17px] h-[17px] ${activeTab === 'ganyanbot' ? 'text-rose-600' : ''}`}
+                className={`w-[18px] h-[18px] ${activeTab === 'ganyanbot' ? 'theme-nav-active-icon' : ''}`}
                 strokeWidth={activeTab === 'ganyanbot' ? 2.4 : 1.9}
               />
             )}
-            <span className="text-[9.5px] font-bold tracking-tight whitespace-nowrap">
+            <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">
               {activeGanyanBotJob ? 'Çalışıyor' : 'Bot'}
             </span>
           </button>
@@ -5312,13 +5302,13 @@ const App: React.FC = () => {
               setCalibModalHippoIdx(null);
               setActiveTab('winning');
             }}
-            className={`min-h-[46px] relative flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-              activeTab === 'winning' ? 'text-slate-950' : 'text-slate-500'
+            className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              activeTab === 'winning' ? 'theme-nav-active' : 'text-slate-500'
             }`}
           >
             <div className="relative">
               <Award
-                className={`w-[17px] h-[17px] ${activeTab === 'winning' ? 'text-emerald-600' : 'text-amber-600'}`}
+                className={`w-[18px] h-[18px] ${activeTab === 'winning' ? 'text-emerald-600' : 'text-amber-600'}`}
                 strokeWidth={activeTab === 'winning' ? 2.4 : 2.0}
               />
               {winningCoupons.length > 0 && (
@@ -5327,7 +5317,7 @@ const App: React.FC = () => {
                 </span>
               )}
             </div>
-            <span className="text-[9.5px] font-bold tracking-tight whitespace-nowrap">Tutanlar</span>
+            <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">Tutanlar</span>
           </button>
 
           <button
@@ -5338,13 +5328,13 @@ const App: React.FC = () => {
               setResultsSubTabReq((prev) => ({ tab: 'bulletin', nonce: prev.nonce + 1 }));
               setActiveTab('results');
             }}
-            className={`min-h-[46px] relative flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
-              activeTab === 'results' ? 'text-slate-950' : 'text-slate-500'
+            className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              activeTab === 'results' ? 'theme-nav-active' : 'text-slate-500'
             }`}
           >
             <div className="relative">
               <Trophy
-                className={`w-[17px] h-[17px] ${activeTab === 'results' ? 'text-rose-600' : ''}`}
+                className={`w-[18px] h-[18px] ${activeTab === 'results' ? 'theme-nav-active-icon' : ''}`}
                 strokeWidth={activeTab === 'results' ? 2.4 : 1.9}
               />
               {resultsBadgeCount > 0 && (
@@ -5353,7 +5343,7 @@ const App: React.FC = () => {
                 </span>
               )}
             </div>
-            <span className="text-[9.5px] font-bold tracking-tight whitespace-nowrap">Sonuç</span>
+            <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">Sonuç</span>
           </button>
         </div>
       </nav>

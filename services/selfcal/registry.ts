@@ -189,20 +189,20 @@ export const DEFAULT_TJK_PARAM_SPECS: ParamSpec[] = [
   { key: 'sim.luckPct', group: 'sim', prior: 20, priorSd: 8, lo: 0, hi: 45, step: 2, neutral: 20, doc: '3D simülasyon senaryo şans katsayısı %' },
 
   // Market & Anti-Chalk Reconciliation (Model A vs AGF)
-  { key: 'market.agfCeilingPct', group: 'market', prior: 16, priorSd: 5.5, lo: 5, hi: 35, step: 1, neutral: 16, doc: 'AGF maksimum karışım tavanı (%)' },
-  { key: 'market.surpriseSens', group: 'market', prior: 72, priorSd: 16, lo: 0, hi: 100, step: 4, neutral: 0, doc: 'Kanıta dayalı sürpriz at yükseltme gücü' },
-  { key: 'market.chalkPenalty', group: 'market', prior: 62, priorSd: 16, lo: 0, hi: 100, step: 4, neutral: 0, doc: 'Şişkin AGF favori törpüleme gücü' },
-  { key: 'market.agfShare', group: 'market', prior: 0.62, priorSd: 0.12, lo: 0.2, hi: 0.95, step: 0.05, neutral: 0.62, doc: 'AGF vs Ganyan havuz ağırlığı' },
-  { key: 'market.underdogMaxLift', group: 'market', prior: 1.48, priorSd: 0.35, lo: 0.0, hi: 2.2, step: 0.08, neutral: 0.0, doc: 'Sürpriz at azami logit sıçraması' },
-  { key: 'market.chalkMaxPenalty', group: 'market', prior: 0.92, priorSd: 0.25, lo: 0.0, hi: 1.4, step: 0.06, neutral: 0.0, doc: 'Kırılgan favori azami logit cezası' },
+  { key: 'market.agfCeilingPct', group: 'market', prior: 28, priorSd: 6.5, lo: 10, hi: 45, step: 1, neutral: 28, doc: 'AGF maksimum karışım tavanı (%)' },
+  { key: 'market.surpriseSens', group: 'market', prior: 42, priorSd: 14, lo: 0, hi: 100, step: 4, neutral: 0, doc: 'Kanıta dayalı sürpriz at yükseltme gücü' },
+  { key: 'market.chalkPenalty', group: 'market', prior: 38, priorSd: 14, lo: 0, hi: 100, step: 4, neutral: 0, doc: 'Şişkin AGF favori törpüleme gücü' },
+  { key: 'market.agfShare', group: 'market', prior: 0.72, priorSd: 0.12, lo: 0.25, hi: 0.95, step: 0.05, neutral: 0.72, doc: 'AGF vs Ganyan havuz ağırlığı' },
+  { key: 'market.underdogMaxLift', group: 'market', prior: 0.46, priorSd: 0.18, lo: 0.0, hi: 1.2, step: 0.04, neutral: 0.0, doc: 'Sürpriz at azami logit sıçraması' },
+  { key: 'market.chalkMaxPenalty', group: 'market', prior: 0.42, priorSd: 0.16, lo: 0.0, hi: 0.95, step: 0.04, neutral: 0.0, doc: 'Kırılgan favori azami logit cezası' },
 
   // Legacy Scoring Weights (normalized to 100 in scorer, stored here as priors!)
-  { key: 'legacy.agfWeight', group: 'legacy', prior: 18, priorSd: 6, lo: 5, hi: 45, step: 1, neutral: 18, doc: 'AGF & piyasa temel ağırlığı' },
-  { key: 'legacy.formCloseWeight', group: 'legacy', prior: 22, priorSd: 6, lo: 8, hi: 45, step: 1, neutral: 22, doc: 'Koşu görmüşlük & yakın form ağırlığı' },
-  { key: 'legacy.layoffTargetWeight', group: 'legacy', prior: 12, priorSd: 4, lo: 4, hi: 30, step: 1, neutral: 12, doc: 'Dinlenme & hedef koşu ağırlığı' },
-  { key: 'legacy.speedGalopWeight', group: 'legacy', prior: 18, priorSd: 5, lo: 6, hi: 40, step: 1, neutral: 18, doc: 'Derece & galop ağırlığı' },
-  { key: 'legacy.handicapCityWeight', group: 'legacy', prior: 18, priorSd: 5, lo: 6, hi: 40, step: 1, neutral: 18, doc: 'HP, kilo & şehir ağırlığı' },
-  { key: 'legacy.synergyWeight', group: 'legacy', prior: 12, priorSd: 4, lo: 4, hi: 30, step: 1, neutral: 12, doc: 'Pist, tempo, jokey & takı uyumu' },
+  { key: 'legacy.agfWeight', group: 'legacy', prior: 26, priorSd: 7, lo: 8, hi: 48, step: 1, neutral: 26, doc: 'AGF & piyasa temel ağırlığı' },
+  { key: 'legacy.formCloseWeight', group: 'legacy', prior: 20, priorSd: 6, lo: 8, hi: 45, step: 1, neutral: 20, doc: 'Koşu görmüşlük & yakın form ağırlığı' },
+  { key: 'legacy.layoffTargetWeight', group: 'legacy', prior: 11, priorSd: 4, lo: 4, hi: 30, step: 1, neutral: 11, doc: 'Dinlenme & hedef koşu ağırlığı' },
+  { key: 'legacy.speedGalopWeight', group: 'legacy', prior: 16, priorSd: 5, lo: 6, hi: 40, step: 1, neutral: 16, doc: 'Derece & galop ağırlığı' },
+  { key: 'legacy.handicapCityWeight', group: 'legacy', prior: 16, priorSd: 5, lo: 6, hi: 40, step: 1, neutral: 16, doc: 'HP, kilo & şehir ağırlığı' },
+  { key: 'legacy.synergyWeight', group: 'legacy', prior: 11, priorSd: 4, lo: 4, hi: 30, step: 1, neutral: 11, doc: 'Pist, tempo, jokey & takı uyumu' },
 
   // L7 Meta-Calibration Gates
   { key: 'gates.promoMinRaces', group: 'gates', prior: 300, priorSd: 60, lo: 100, hi: 1000, step: 50, frozen: true, doc: 'Terfi için asgari doğrulama koşusu' },
@@ -243,12 +243,12 @@ export function buildParamStoreFromSettings(
     'legacy.synergyWeight': settings.synergyWeight,
     'sim.luckPct': settings.simulationLuckPct,
     'calib.temperature': settings.softmaxTemperature ?? 0.9,
-    'market.agfCeilingPct': settings.agfCeilingPct ?? 16,
-    'market.surpriseSens': settings.surpriseSensitivity ?? 72,
+    'market.agfCeilingPct': settings.agfCeilingPct ?? 28,
+    'market.surpriseSens': settings.surpriseSensitivity ?? 42,
     'form.kosuGormeSens': settings.kosuGormeSensitivity ?? 74,
     'speed.galopSharpness': settings.gallopSharpnessWeight ?? 70,
     'people.conditionFitSens': settings.conditionFitSensitivity ?? 74,
-    'market.chalkPenalty': settings.chalkPenaltyStrength ?? 62,
+    'market.chalkPenalty': settings.chalkPenaltyStrength ?? 38,
   };
   return new ParamStore(DEFAULT_TJK_PARAM_SPECS, merged);
 }
